@@ -3,7 +3,6 @@
 #include "../../core/GpuProfiler.h"
 #include "../../core/DxvkCompute.h"	// UNOFFICIAL 2026-10-25 (NVR DXVK)
 #include "../../core/Diagnostics.h"	// UNOFFICIAL 2026-11-01 the report burst's VL stages (only while Diagnostics::VLCapturing)
-#include "../../core/RtFogVisibility.h"	// UNOFFICIAL 2026-11-07 (ptaaa-fog) RT fog visibility
 
 static void ReadLook(const char* section, VolumetricLightEffect::LookStruct& look) {
 	look.Strength = std::clamp(TheSettingManager->GetSettingF(section, "Strength"), 0.0f, 10.0f);
@@ -42,32 +41,8 @@ void VolumetricLightEffect::RegisterConstants() {
 }
 
 float VolumetricLightEffect::GridDistance() const {	// UNOFFICIAL 2026-11-07 (ptaaa-fog): as UpdateConstants' Data.w
-	const float expanded = RtFogVisibility::ExpandedGridDistance();	// UNOFFICIAL 2026-11-13 (rtvol2) Expanded: its own reach
-	if (expanded > 0.0f) return expanded;
 	const float day = std::clamp(TheShaderManager->GameState.isDayTime, 0.0f, 1.0f);
 	return std::lerp(Settings.Night.MaxDistance, Settings.Day.MaxDistance, day);
-}
-
-// UNOFFICIAL 2026-11-13 (rtvol2) [Shaders.VolumetricLight.RT] Expanded (core/RtFogVisibility.h ExpandedLook): while the last trace was the
-// expanded one, the grid reaches its distance at its density (scaled by night as the Night section scales the day's), and GridData z / w
-// carry the height falloff and the sun glow to the grid and every composite that reads it (this .fx, the Vulkan VolumetricLight passes,
-// the fog's FogGridAir / FogGridLight, D3D9 and Vulkan). z, w 0: exactly the old formulas.
-void VolumetricLightEffect::ApplyExpandedLook() {
-	Constants.GridData.z = 0.0f;
-	Constants.GridData.w = 0.0f;
-	expandedComposite = false;
-	RtFogVisibility::Look look;
-	if (!RtFogVisibility::ExpandedLook(look)) return;
-	const float day = std::clamp(TheShaderManager->GameState.isDayTime, 0.0f, 1.0f);
-	const float nightScale = Settings.Day.Density > 1.0e-6f ? std::lerp(Settings.Night.Density, Settings.Day.Density, day) / Settings.Day.Density : 1.0f;
-	Constants.Data.w = look.distance;
-	Constants.Data.z = look.density * nightScale * 0.001f;
-	expandedComposite = true;	// this effect's own composite draws the light this frame (the fog's has no room for these terms)
-	// the height falloff: the grid (GridLight, GridAirAt) and the march (MarchPS: its lit and all-air shares both), so FSR / DLSS frames
-	// (a RenderScale rect: the march runs) get it too
-	Constants.GridData.z = look.heightInv;
-	// the tight lobe: its g in hundredths as the whole part, its share (at most 0.9) as the fraction
-	if (look.glow > 0.0f) Constants.GridData.w = floorf(std::clamp(look.sharpness, 0.6f, 0.95f) * 100.0f + 0.5f) + std::clamp(look.glow, 0.0f, 0.9f);
 }
 
 void VolumetricLightEffect::RegisterTextures() {
@@ -84,9 +59,6 @@ void VolumetricLightEffect::RegisterTextures() {
 	TheTextureManager->InitTexture("TESR_VolumetricLightGrid", &Textures.GridTexture, &Textures.GridSurface, gw * 8, gh * 8, D3DFMT_A16B16G16R16F);
 	TheTextureManager->InitTexture("TESR_VolumetricLightGridTemp", &Textures.GridTempTexture, &Textures.GridTempSurface, gw * 8, gh * 8, D3DFMT_A16B16G16R16F);
 	Constants.GridLayout = D3DXVECTOR4((float)gw, (float)gh, 1.0f / (gw * 8), 1.0f / (gh * 8));
-	// UNOFFICIAL 2026-11-07 (ptaaa-fog) the traced sun visibility per cell, the same layout (core/RtFogVisibility.h; 1.8 MB at 1440p). Made
-	// whatever the settings (the RT core copies into it only while it traces; TESR_VolumetricLightRt.x 0 = never read)
-	TheTextureManager->InitTexture("TESR_RtFogVisibility", &Textures.RtVisibilityTexture, &Textures.RtVisibilitySurface, gw * 8, gh * 8, D3DFMT_R16F);
 }
 
 // UNOFFICIAL 2026-10-18: one line on what the march's history did since the last report (only when it drew; the froxel grid has none).
@@ -104,9 +76,9 @@ void VolumetricLightEffect::UpdateConstants() {
 	const LookStruct& d = Settings.Day;
 	const LookStruct& n = Settings.Night;
 
-	// Fade: the sun shadows' own fade (ShadowFade.x, 1 = no shadows: sunrise, sunset, a dim moon), less in rain, as set.
-	const ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
-	float fade = 1.0f - std::clamp(shadows->Constants.ShadowFade.x, 0.0f, 1.0f);
+	// Fade: was the sun shadows' own fade; native D3D9 fork (2026-11-27): no sun shadow maps to march through, so 0 (the effect never
+	// draws: ShouldRender), less in rain, as set.
+	float fade = 0.0f;
 	fade *= std::lerp(1.0f, Settings.RainStrength, std::clamp(TheShaderManager->Effects.Rain->Constants.RainAnimator.GetValue(), 0.0f, 1.0f));
 
 	Constants.Data.x = std::lerp(n.Strength, d.Strength, day);
@@ -117,7 +89,8 @@ void VolumetricLightEffect::UpdateConstants() {
 	Constants.Data2.y = std::lerp(n.Anisotropy, d.Anisotropy, day);
 	Constants.Data2.z = fade;
 	Constants.Data3.y = Settings.BlurRadius;
-	ApplyExpandedLook();	// UNOFFICIAL 2026-11-13 (rtvol2): Data.z / w and GridData.z / w; nothing (z, w 0) while it is off
+	Constants.GridData.z = 0.0f;	// (the removed RT Expanded look's height falloff and sun glow: off)
+	Constants.GridData.w = 0.0f;
 
 	// The grid's lit share is scaled to about 1 for a view through the whole grid (the half-float grid would round the
 	// small per-cell values of thin air away), and divided back out where it is read.
@@ -129,9 +102,9 @@ void VolumetricLightEffect::UpdateConstants() {
 }
 
 bool VolumetricLightEffect::ShouldRender() {
-	const ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
-	return TheShaderManager->GameState.isExterior && !TheShaderManager->GameState.isUnderwater &&
-		shadows && shadows->Constants.ShadowFade.y > 0.0f &&	// the sun's shadow maps are drawn this frame
+	// Native D3D9 fork (2026-11-27): the rays march through the sun's shadow maps, which are gone: never drawn (as with the sun
+	// shadows off before, when ShadowFade.y stayed 0).
+	return false && TheShaderManager->GameState.isExterior && !TheShaderManager->GameState.isUnderwater &&
 		Constants.Data2.z > 0.001f && (Constants.Data.x > 0.0f || Constants.Data.y > 0.0f) &&
 		Textures.MarchSurface && Textures.BlurSurface && Textures.TempSurface && Textures.HistorySurface;
 }
@@ -143,9 +116,7 @@ void VolumetricLightEffect::RenderBuffers(IDirect3DDevice9* Device) {
 	// UNOFFICIAL 2026-11-01 the report burst's VL stages (core/Diagnostics.cpp): while a burst captures, this frame's values and each
 	// stage's output (shrunk on the GPU into the burst frame's slot). Outside a burst this is false and nothing of it runs.
 	const bool report = Diagnostics::VLCapturing;
-	// UNOFFICIAL 2026-11-07 (ptaaa-fog) the traced sun visibility in the air (core/RtFogVisibility.h), when the RT core traced it this frame
-	// (x 0: the cascades, as before). Both paths read it: the grid's cells and the march's samples.
-	Constants.Rt = RtFogVisibility::Constant(Constants.Data.w);
+	Constants.Rt = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);	// (TESR_VolumetricLightRt x 0: the cascades; the RT fog visibility is removed)
 	if (CompositeTechnique() == 8) {
 		if (report) {	// (the grid has no march stages: only that it ran)
 			Diagnostics::VLValues values;
@@ -328,7 +299,7 @@ bool VolumetricLightEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface
 	const bool frame = techniqueIndex == 0 || techniqueIndex == 8;	// the composites write the frame; the rest the effect's own buffers
 	if (!frame && RenderTarget != RenderedSurface) return false;
 	IDirect3DTexture9* depth = TheShaderManager->Effects.CombineDepth ? TheShaderManager->Effects.CombineDepth->Textures.CombinedDepthTexture : nullptr;
-	IDirect3DTexture9* atlas = TheShaderManager->Effects.ShadowsExteriors ? TheShaderManager->Effects.ShadowsExteriors->ShadowAtlasTexture : nullptr;
+	IDirect3DTexture9* atlas = nullptr;	// (no sun shadow atlas)
 	// UNOFFICIAL 2026-11-05 (alpha cutouts under the game's MSAA): the composites also read TESR_SkyCoverage (core/SkyCoverage.h), as their
 	// D3D9 shaders do (Includes/MsaaSkyEdge.hlsl). Without the game's MSAA it is never made nor read: the depth stands in for the binding.
 	IDirect3DBaseTexture9* skyCoverage = depth;
@@ -341,12 +312,12 @@ bool VolumetricLightEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface
 	UINT count = 0;
 	switch (techniqueIndex) {
 	case 0: textures[0] = TheTextureManager->RenderedTexture; textures[1] = depth; textures[2] = Textures.BlurTexture; textures[3] = skyCoverage; count = 4; break;
-	// (UNOFFICIAL 2026-11-07 ptaaa-fog) March and GridLight also read the traced visibility (binding 2; only while TESR_VolumetricLightRt.x > 0)
-	case 1: textures[0] = depth; textures[1] = atlas; textures[2] = Textures.RtVisibilityTexture; count = 3; break;
+	// (binding 2: the removed RT fog visibility, a placeholder never read while TESR_VolumetricLightRt.x is 0)
+	case 1: textures[0] = depth; textures[1] = atlas; textures[2] = depth; count = 3; break;
 	case 2: textures[0] = Textures.TempTexture; count = 1; break;
 	case 3: textures[0] = Textures.MarchTexture; textures[1] = Textures.HistoryTexture; count = 2; break;
 	case 4: textures[0] = Textures.MarchTexture; count = 1; break;
-	case 5: textures[0] = atlas; textures[1] = fogNoise; textures[2] = Textures.RtVisibilityTexture; count = 3; break;	// the noise is bound whether or not the fog volume reads it
+	case 5: textures[0] = atlas; textures[1] = fogNoise; textures[2] = depth; count = 3; break;	// the noise is bound whether or not the fog volume reads it
 	case 6: textures[0] = Textures.GridTexture; count = 1; break;
 	case 7: textures[0] = Textures.GridTempTexture; count = 1; break;
 	case 8: textures[0] = TheTextureManager->RenderedTexture; textures[1] = depth; textures[2] = Textures.GridTexture; textures[3] = skyCoverage; count = 4; break;

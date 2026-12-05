@@ -18,14 +18,10 @@
 #include "DeferredFog.h"
 #include "LandLight.h"	// UNOFFICIAL 2026-11-15 the land's own sun (batch 3)
 #include "DeferredDistant.h"	// UNOFFICIAL 2026-11-14 DeferredDistant (DS_DEPTH_AGREE)
-#include "SunFadeDeferred.h"	// UNOFFICIAL 2026-11-15 fd-smoothsun (the sun steps' fade in this pass)
 #include "ShaderRecord.h"
-#include "RtSunShadows.h"
 #include "FailOnce.h"	// UNOFFICIAL 2026-11-16 fd-batchB: the pass's real failures retried after the next cell change
 #include "FdTestFault.h"	// UNOFFICIAL 2026-11-16 fd-batchB (test only: DebugVar4 901 / 902)
-#include "ForwardCloudShadows.h"	// UNOFFICIAL 2026-11-16 fd-batchB: c169 for this pass (item 22)
 #include "MaterialSSSProto.h"	// UNOFFICIAL 2026-11-25 MaterialSSS Phase 2
-#include "ScreenSpaceShadows.h"	// UNOFFICIAL 2026-11-26 Bottled Shaders Screen-Space Shadows (GPL-3.0 + Bend Apache-2.0)
 #include <unordered_set>
 
 namespace DeferredSun {
@@ -192,7 +188,7 @@ namespace DeferredSun {
 	inline unsigned long long StatCompute = 0;
 	// Cached compile-time flags (set once in LoadShaders) + SettingsRevision cache for BeginFrame/Wanted
 	inline bool ForwardShadowsCompiled = true, ContactHardeningCompiled = false, CharMapCompiled = false;
-	inline bool RtSunCompiled = false, RtSunFirstCompiled = false, SlackCapAllCompiled = false;
+	inline bool SlackCapAllCompiled = false;
 	inline bool SkylightingMode1 = false, LinearCompiled = true, DepthAgreeCompiled = false;
 	inline struct CachedSettings {
 		bool valid = false;
@@ -298,16 +294,10 @@ namespace DeferredSun {
 		DepthAgreeCompiled = DeferredDistant::CompiledIn();
 		if (DepthAgreeCompiled) overrides[n++] = { "DS_DEPTH_AGREE", "1" };
 		const int core = n;	// (fd-lampfit: the test-only parts below are the ones the fallback after the compile leaves out)
-		// UNOFFICIAL 2026-11-15 DeferredRtSunFirst ([Main.Main.Quality], restart, test only; docs/next/FD-GI-RESULTS.md): where RT sun shadows'
-		// ForwardLookup fully replaces the cascades (the point seen by the trace, inside 85 % of its range), the pass reads the traced visibility
-		// and skips the cascades' filter; elsewhere GetSunShadow as before (DeferredSun.hlsl DS_RT_SUN_FIRST; nothing without RT_SUN_FORWARD)
-		RtSunFirstCompiled = TheSettingManager->GetSettingI("Main.Main.Quality", "DeferredRtSunFirst") != 0;
-		if (RtSunFirstCompiled) overrides[n++] = { "DS_RT_SUN_FIRST", "1" };
-		ForwardShadowsCompiled = TheSettingManager->GetSettingI("Shaders.ShadowsExteriors.Main", "ForwardShadows") != 0;
+		ForwardShadowsCompiled = false;	// (native D3D9 fork, 2026-11-27: no sun shadows, no shadow atlas, no character map, no clouds' lookup)
 		ContactHardeningCompiled = TheSettingManager->GetSettingI("Shaders.ContactHardening.Status", "Enabled") != 0;
-		CharMapCompiled = TheSettingManager->GetSettingI("Shaders.ShadowsExteriors.ShadowMaps", "CharacterShadowMap") != 0;
-		RtSunCompiled = RtSunShadows::ForwardCompiled();
-		SlackCapAllCompiled = TheSettingManager->GetSettingI("Shaders.ShadowsExteriors.Main", "CasterReachEverywhere") != 0;
+		CharMapCompiled = false;
+		SlackCapAllCompiled = false;
 		SkylightingMode1 = TheSettingManager->GetSettingI("Shaders.PBR.Main", "SkylightingMode") != 0;
 		LinearCompiled = TheSettingManager->GetSettingI("Shaders.PBR.Linear", "Enabled") != 0;
 		// UNOFFICIAL 2026-11-15 DeferredSkin (core/DeferredSkin.h, DeferredSun.hlsl FD_SKIN): the skin's own sun on the deferred skin's pixels
@@ -317,7 +307,7 @@ namespace DeferredSun {
 		tmpl.Name = "DeferredSun";
 		Pass = (ShaderRecordPixel*)ShaderRecord::LoadShader("DeferredSun.pso", NULL, tmpl, "Deferred\\Sun\\", overrides);
 		// UNOFFICIAL 2026-11-15 fd-lampfit (docs/next/FD-LAMPFIT.md): in DeferredRenderer 2 a sun pass that does not load turns the whole renderer
-		// forward, so a test-only part (DeferredRtSunFirst, DeferredSkin, DeferredHair) never may: without it the pass is compiled again (its own
+		// forward, so a test-only part (DeferredSkin, DeferredHair) never may: without it the pass is compiled again (its own
 		// cache folder), the skin and hair it leaves out draw forward (their records are decided after this, at the game shaders' load), and ONE
 		// line says so. Nothing changes where the full pass loads.
 		if (!Pass && n > core) {
@@ -330,7 +320,7 @@ namespace DeferredSun {
 				LightFreeRecords::HairWanted = 0;	// (the HAIR records stay forward)
 				EffectStatus::Level("DeferredSun.pso", "loaded without its test-only parts (see the DeferredSun line)", false);	// (ShaderRecord's FAILED line for the full one)
 				Logger::Log("[WARNING] UNOFFICIAL DeferredSun: the sun pass did not load with its test-only parts (%s%s%s): compiled without them, they stay off this session "
-					"(the skin and hair draw forward); the deferred renderer stays on", TheSettingManager->GetSettingI("Main.Main.Quality", "DeferredRtSunFirst") ? "DeferredRtSunFirst " : "",
+					"(the skin and hair draw forward); the deferred renderer stays on", "",
 					skin ? "DeferredSkin " : "", hair ? "DeferredHair" : "");
 			}
 		}
@@ -343,29 +333,12 @@ namespace DeferredSun {
 			Logger::Log("[ERROR] UNOFFICIAL DeferredSun: the sun pass (Shaders\\DeferredSun.hlsl) did not load: the lighting-free records' pixels get no sun");
 			return;
 		}
-		// UNOFFICIAL 2026-11-15 fd-smoothsun (core/SunFadeDeferred.h): the same pass with the sun steps' fade (Includes/Shadow.hlsl
-		// SUN_CROSSFADE_PASS), drawn only while a fade runs (Apply). A second record rather than the fade in the one: compiled in, the fade
-		// costs even while it does not run (frame replay, og-ground, GTX 1070 native 1080p: the pass 0.91 -> 1.08 ms with the fade's branch never
-		// taken; docs/next/FD-SMOOTHSUN-RESULTS.md).
-		if (SunFadeDeferred::CompiledIn()) {
-			static D3DXMACRO fadeOverrides[sizeof(overrides) / sizeof(overrides[0]) + 2] = {};
-			for (int i = 0; i < n; i++) fadeOverrides[i] = overrides[i];
-			const int m = SunFadeDeferred::AppendDefines(fadeOverrides, n);
-			fadeOverrides[m] = { NULL, NULL };
-			ShaderTemplate fadeTmpl = {};
-			fadeTmpl.Name = "DeferredSun";
-			PassFade = (ShaderRecordPixel*)ShaderRecord::LoadShader("DeferredSun.pso", NULL, fadeTmpl, "Deferred\\SunFade\\", fadeOverrides);
-			if (PassFade) PassFade->ClearSamplers = false;
-			Logger::Log(PassFade ? "UNOFFICIAL DeferredSun: the sun pass with the sun steps' fade loaded (SUN_CROSSFADE_PASS)" :
-				"[WARNING] UNOFFICIAL DeferredSun: the sun pass with the sun steps' fade did not load: the sun shadows step as before (the 15-degree glide)");
-		}
 	}
 
 	// Once a frame (Render.cpp, with DeferredLamps::BeginFrame).
 	inline void BeginFrame() {
 		FdTestFault::BeginFrame();	// (2026-11-16 fd-batchB, test only: DebugVar4)
 		Live = Wanted() && CapturedNormals::AlbedoCompiledIn() && CapturedNormals::MaterialCompiledIn() && !CapturedNormals::Failed;
-		SunFadeDeferred::PassLive = Live && PassFade;	// (2026-11-15 fd-smoothsun: the sun steps by half a degree while this pass draws it)
 		if (!WantedAtStartup()) return;
 		if (HandlesFrom != LightFreeRecords::Records.size()) {	// records are made as the game's shaders load
 			Handles.clear();
@@ -388,10 +361,10 @@ namespace DeferredSun {
 		LandLight::ReadColor = SettingForce::Mode() >= 2 || cfg.enabled;
 		if (LinearScene::DrawWatch == &LandDrawWatch || LinearScene::DrawWatch == &ObjectDrawWatch) LinearScene::DrawWatch = nullptr;	// (no watch across frames)
 		DebugView = cfg.debugView;
-		DeferredDistant::ComputeHandlesStoredCurve = Live && DebugView == 0 && !ComputeFailed && !SunFadeDeferred::Fading && !SkylightingMode1 &&
+		DeferredDistant::ComputeHandlesStoredCurve = Live && DebugView == 0 && !ComputeFailed && !SkylightingMode1 &&
 			DxvkCompute::PassesOnRect() && DxvkCompute::Available() && !DxvkCompute::KeptOnD3D9("DeferredSun") &&
 			cfg.nvrDxvkDeferred != 0;
-		Shadows = cfg.shadows;
+		Shadows = false;	// (native D3D9 fork: no sun shadows; [Shaders.ShadowsExteriors.Deferred] Shadows is not read)
 		LandCrackShadow = cfg.landCrackShadow;
 		AuthoredHighlight = cfg.authoredHighlight;
 		MatchSunDisc = cfg.matchSunDisc;
@@ -475,7 +448,7 @@ namespace DeferredSun {
 	// Eliminates saving/restoring 224 pixel constants, 208 sampler states, 15 render states, DeferredFog::FrameCopy,
 	// and DEPTH output while supporting both full resolution and RenderScale < 1.0 natively.
 	inline bool TryApplyCompute(IDirect3DDevice9* d, IDirect3DSurface9* target, const D3DSURFACE_DESC& t, bool linearDepth, const NiDirectionalLight* sun) {
-		if (ComputeFailed || Vm.on || SunFadeDeferred::Fading || SkylightingMode1 || (!LinearScene::Linear && DebugView != 0)) return false;
+		if (ComputeFailed || Vm.on || SkylightingMode1 || (!LinearScene::Linear && DebugView != 0)) return false;
 		if (!DxvkCompute::PassesOnRect() || !DxvkCompute::Available() || DxvkCompute::KeptOnD3D9("DeferredSun")) return false;
 		const CachedSettings& cfg = SyncSettings();
 		if (cfg.nvrDxvkDeferred == 0) return false;
@@ -635,12 +608,6 @@ namespace DeferredSun {
 			copyBytes(cb.charShadowCenter, "TESR_CharShadowCenter", 16);
 			copyBytes(cb.charShadowData, "TESR_CharShadowData", 16);
 		}
-		if (RtSunCompiled) {
-			copyBytes(cb.rtSunRowX, "TESR_RtSunRowX", 16);
-			copyBytes(cb.rtSunRowY, "TESR_RtSunRowY", 16);
-			copyBytes(cb.rtSunRowW, "TESR_RtSunRowW", 16);
-			copyBytes(cb.rtSunData, "TESR_RtSunData", 16);
-		}
 
 		// Non-PCF shadow mode fallback (if any non-standard configuration ever reaches here)
 		if (Shadows && ForwardShadowsCompiled && cb.shadowForwardData[0] == 0.0f &&
@@ -648,15 +615,11 @@ namespace DeferredSun {
 			return false;
 		}
 
-		IDirect3DBaseTexture9* atlasTex = namedTex("TESR_ShadowAtlas");
-		IDirect3DBaseTexture9* charTex = CharMapCompiled ? namedTex("TESR_CharShadowMap") : nullptr;
-		IDirect3DBaseTexture9* cloudTex = (ForwardShadowsCompiled && ForwardCloudShadows::Active) ? namedTex("TESR_CloudShadow") : nullptr;
-		IDirect3DBaseTexture9* rtSunTex = RtSunCompiled ? namedTex("TESR_RtSunForward") : nullptr;
-
-		if (cloudTex) {
-			memcpy(cb.cloudSun, ForwardCloudShadows::Data, 16);
-		}
-		const float foliageW = ForwardCloudShadows::FoliageW(Pass && Pass->CloudSunReg && ForwardCloudShadows::Active);
+		// (native D3D9 fork: no shadow atlas, character map or clouds' lookup; the foliage's cloud strength 0)
+		IDirect3DBaseTexture9* atlasTex = nullptr;
+		IDirect3DBaseTexture9* charTex = nullptr;
+		IDirect3DBaseTexture9* cloudTex = nullptr;
+		const float foliageW = 0.0f;
 
 		const NiPoint3& dir = sun->direction;
 		D3DXVECTOR3 toSun(-dir.x, -dir.y, -dir.z);
@@ -711,20 +674,16 @@ namespace DeferredSun {
 		if (ForwardShadowsCompiled && atlasTex) flags |= 1u << 9u;
 		if (ContactHardeningCompiled && atlasTex) flags |= 1u << 10u;
 		if (CharMapCompiled && charTex && atlasTex) flags |= 1u << 11u;
-		if (RtSunCompiled && rtSunTex) flags |= 1u << 12u;
-		if (RtSunCompiled && RtSunFirstCompiled && rtSunTex) flags |= 1u << 13u;
 		if (cfg.smithMode == 1) flags |= 1u << 14u;
 		else if (cfg.smithMode == 2) flags |= 1u << 15u;
 		else flags |= 1u << 16u;
 		if (ForwardShadowsCompiled && cloudTex) flags |= 1u << 17u;
 		if (SlackCapAllCompiled) flags |= 1u << 18u;
 		if (LinearScene::Linear) flags |= 1u << 19u;
-		const bool sssOn = !Vm.on && ScreenSpaceShadows::MadeThisSpan();
 		{
 			const int sssMode = MaterialSSSProto::EffectiveMode();
 			if (sssMode >= 1 && sssMode <= 3) flags |= 1u << 20u; // UNOFFICIAL 2026-11-25 MaterialSSS Phase 2
 			if (TheShaderManager && TheShaderManager->GameState.isExterior) flags |= 1u << 21u;
-			if (sssOn) flags |= 1u << 22u; // UNOFFICIAL 2026-11-26 Bottled Shaders Screen-Space Shadows
 		}
 
 		ID3D9NvrExt* ext = DxvkCompute::Extension();
@@ -740,10 +699,10 @@ namespace DeferredSun {
 			{ 4, NVR_EXT_BIND_SAMPLED_IMAGE,  atlasTex ? atlasTex : depthTex,   0, 0, 0, FALSE },
 			{ 5, NVR_EXT_BIND_SAMPLED_IMAGE,  charTex ? charTex : depthTex,     0, 0, 0, FALSE },
 			{ 6, NVR_EXT_BIND_SAMPLED_IMAGE,  cloudTex ? cloudTex : depthTex,   0, 0, 0, FALSE },
-			{ 7, NVR_EXT_BIND_SAMPLED_IMAGE,  rtSunTex ? rtSunTex : depthTex,   0, 0, 0, FALSE },
+			{ 7, NVR_EXT_BIND_SAMPLED_IMAGE,  depthTex,                         0, 0, 0, FALSE },
 			{ 8, NVR_EXT_BIND_STORAGE_IMAGE,  target,                           0, 0, 0, FALSE },
 			{ 9, NVR_EXT_BIND_STORAGE_IMAGE,  skinSpecTarget,                   0, 0, 0, FALSE },
-			{ 10, NVR_EXT_BIND_SAMPLED_IMAGE, (sssOn && ScreenSpaceShadows::Texture) ? static_cast<IDirect3DBaseTexture9*>(ScreenSpaceShadows::Texture) : depthTex, 0, 0, 0, FALSE },
+			{ 10, NVR_EXT_BIND_SAMPLED_IMAGE, depthTex,                         0, 0, 0, FALSE },	// (was the screen-space shadows' mask)
 			{ 0, NVR_EXT_BIND_UNIFORM_BUFFER, ComputeUbo,                       0, 0, sizeof(cb), FALSE },
 			{ 0, NVR_EXT_BIND_SAMPLER,        DxvkCompute::LinearClamp(),       0, 0, 0, FALSE },
 			{ 1, NVR_EXT_BIND_SAMPLER,        DxvkCompute::PointClamp(),        0, 0, 0, FALSE },
@@ -771,7 +730,6 @@ namespace DeferredSun {
 			Logger::Log("[WARNING] UNOFFICIAL DeferredSun: compute dispatch failed (%08lX); falling back to D3D9 pass", hr);
 			return false;
 		}
-		if (sssOn) ScreenSpaceShadows::MarkUsed();
 		StatPasses++;
 		StatCompute++;
 		if (fogExact) StatFogExact++;
@@ -821,7 +779,7 @@ namespace DeferredSun {
 		// UNOFFICIAL 2026-11-23 Interior DeferredSun fold: indoors on Vulkan compute, pass directional fill params to
 		// DeferredLamps so both interior directional lighting and froxel lamps run in a single compute dispatch.
 		if (TheShaderManager && !TheShaderManager->GameState.isExterior && !Vm.on && DebugView == 0 &&
-			!SunFadeDeferred::Fading && !SkylightingMode1 && !ComputeFailed &&
+			!SkylightingMode1 && !ComputeFailed &&
 			!DxvkCompute::KeptOnD3D9("DeferredSun") && DeferredLamps::CanFoldInteriorDir(d, t)) {
 			const NiPoint3& dir = sun->direction;
 			D3DXVECTOR3 toSun(-dir.x, -dir.y, -dir.z);
@@ -904,24 +862,13 @@ namespace DeferredSun {
 		// the pass's TESR_ constants and samplers, by name (the G-buffer, the depth, the cascades, the cloud / character / RT sun maps, the
 		// PBR and land knobs); the registered textures re-read from their slots first (they are remade on a resolution change, and this record
 		// is not in the shader collections ShaderManager::ClearShaderSamplers walks)
-		// (2026-11-15 fd-smoothsun) the record with the sun steps' fade while one runs (SunFadeDeferred::Fading, set with the shadow maps' sun
-		// before the frame's world is drawn)
-		// (fd-batch8 merge) DeferredFirstPerson's run (Vm.on) takes the same record as the world's in the same frame: the view model reads the
-		// same world-camera-relative cascades, so the gun fades from the old maps to the new ones with the ground it stands over (its own sun
-		// map, c206-c214, is set after SetCT below either way; the fade's rows are c146-c166 / c170-c173 and s10, which it does not touch)
-		ShaderRecordPixel* const pass = SunFadeDeferred::Fading && PassFade ? PassFade : Pass;
+		ShaderRecordPixel* const pass = Pass;
 		for (UInt32 i = 0; i < pass->TextureShaderValuesCount; i++) {
 			TextureRecord* rec = pass->TextureShaderValues[i].Texture;
 			if (rec && rec->TextureRef) rec->Texture = *rec->TextureRef;
 		}
 		pass->SetCT();
-		// UNOFFICIAL 2026-11-16 fd-batchB (deferred gaps audit item 22): ForwardCloudShadows' c169 for THIS pass. SetCT sends it through
-		// ForwardCloudShadows::ForShader, whose strength is 0 when the last object pass drawn was a plant's with PlantShadows off (PassPlant):
-		// the whole frame's cloud shadow then came and went with the last object drawn. Here the frame's own strength, whatever was drawn last
-		// (put back with the other pixel constants below). Plants with PlantShadows off: their pixels are told apart in the shader (batch D).
-		ForwardCloudShadows::SendFrame(d);	// (2026-11-16 fast-restart: always; strength 0 while off)
-		// (2026-11-16 fast-restart) the foliage records' clouds: with ForwardShadows on, as every pixel's; off: none (SunFar shades them, as before)
-		const float foliageW = ForwardCloudShadows::FoliageW(pass->CloudSunReg && ForwardCloudShadows::Active);
+		const float foliageW = 0.0f;	// (native D3D9 fork: no clouds' lookup on the foliage)
 		// the pass's own (c6-c9)
 		const NiPoint3& dir = sun->direction;
 		D3DXVECTOR3 toSun(-dir.x, -dir.y, -dir.z);
@@ -989,13 +936,9 @@ namespace DeferredSun {
 			FillSheenConst(Vm.on, dsSheen);
 			d->SetPixelShaderConstantF(18, dsSheen, 1);
 		}
-		// UNOFFICIAL 2026-11-26 Screen-Space Shadows (core/ScreenSpaceShadows.h): this span's mask (TESR_ScreenSpaceShadows, bound by name on s13
-		// by SetCT) taken by the world's pass; never by the first-person pass (the view model is not in the depth the march read)
 		{
-			const bool sss = !Vm.on && ScreenSpaceShadows::MadeThisSpan();
-			const float sssConst[4] = { sss ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f };
+			const float sssConst[4] = {};	// c19: no screen-space shadows' mask (native D3D9 fork)
 			d->SetPixelShaderConstantF(19, sssConst, 1);
-			if (sss) ScreenSpaceShadows::MarkUsed();	// the old contact pass stands aside this frame (EffectChain.cpp)
 		}
 		LogLight(toSun, sun, landFresh);
 		const float one[4] = { 1.0f, 0.0f, 0.0f, 0.0f };

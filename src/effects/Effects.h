@@ -1,7 +1,7 @@
 #pragma once
 
 #include "AmbientOcclusion/AmbientOcclusion.h"
-#include "ShadowsExteriors/ShadowsExterior.h"
+#include "../core/OrthoMap.h"	// the top-down map (what is left of ShadowsExteriors; not an effect)
 #include "AvgLuma/AvgLuma.h"
 #include "SkyView/SkyView.h"
 #include "AmbientLight/AmbientLight.h"
@@ -26,11 +26,6 @@
 #include "Sharpening/Sharpening.h"
 #include "BounceLight/BounceLight.h"
 #include "Specular/Specular.h"
-#include "SunShadows/SunShadows.h"
-#include "SunFar/SunFar.h"	// UNOFFICIAL 2026-10-19 terrain + cloud shadows
-#include "PointShadows/PointShadows.h"
-#include "PointShadows2/PointShadows2.h"
-#include "ShadowsInteriors/ShadowsInteriors.h"
 #include "SnowAccumulation/SnowAccumulation.h"
 #include "Snow/Snow.h"
 #include "Underwater/Underwater.h"

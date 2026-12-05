@@ -23,9 +23,9 @@
 //     3. DeferredSun::Apply and DeferredLamps::Apply again (Vm.on: the first-person camera's ray mapping, its own projection for the depth
 //        test, the lamps placed as the game places them for first person, the sun's shadow through ViewModelShadows' map, positions from the
 //        G-buffer's camera distance, the stencil test on the mark) into a light target (fp16, cleared over the view model's box);
-//     4. the resolve: the frame (the stored curve by now: LinearScene encoded it at the world's end) at the mark gets enc(dec(frame) + light)
+//     3. the resolve: the frame (the stored curve by now: LinearScene encoded it at the world's end) at the mark gets enc(dec(frame) + light)
 //        (the deferred lamp pass's own copy-path formula), from a copy of the frame over the box;
-//     5. the stencil bits 0x7F back to 0 (bit 0x80 stays WeaponMask's).
+//     4. the stencil bits 0x7F back to 0 (bit 0x80 stays WeaponMask's).
 // The lamp lists: DeferredLamps' froxel lists were made for the world camera's tiles. The pixel's tile is the world camera's tile of the same
 // direction: the first-person camera turns with the world camera (0x00874C10 copies its rotation) and sits at the world eye (checked, below),
 // so the screen share is rescaled about the centre by tan(fp half fov) / tan(world half fov) through DL_View, and DL_Right.w / DL_Up.w take
@@ -52,6 +52,7 @@
 #include "ScopeOverlay.h"
 
 namespace DeferredFirstPerson {
+	inline constexpr DWORD kMark = 0x40, kClearMask = 0x7F;	// the view-model mark's stencil bit; the bits cleared after the passes (0x80 is WeaponMask's)
 	inline const char* kSection = "Main.Main.Quality";
 	inline int Wanted = -1;
 	inline bool WantedAtStartup() {
@@ -100,47 +101,12 @@ namespace DeferredFirstPerson {
 		// c0: x gamma, y 1/gamma, z 1=linear, w 1=GearWeather ambient update; c1: flat ambient + sky scale; c2..c10: sky SH; c11: CopyTex box UVs.
 		static const char* kResolve =
 			"sampler2D F : register(s0); sampler2D L : register(s1);"
-			"sampler2D OA : register(s2); sampler2D OM : register(s3);"
-			"sampler2D NA : register(s4); sampler2D NM : register(s5); sampler2D GN : register(s6);"
-			"float4 G : register(c0); float4 A : register(c1); float4 SH[9] : register(c2); float4 B : register(c11);"
-			"float3 DecN(float2 e) {"
-			"  float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));"
-			"  float t = saturate(-n.z);"
-			"  n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);"
-			"  return normalize(n);"
-			"}"
+			"float4 G : register(c0);"
 			"float4 main(float2 uv : TEXCOORD0) : COLOR0 {"
 			"  float4 u = float4(uv, 0, 0);"
 			"  float3 s = max(tex2Dlod(F, u).rgb, 0.0);"
 			"  float3 l = max(tex2Dlod(L, u).rgb, 0.0);"
 			"  float3 sLin = G.z > 0.5 ? s : pow(s, G.x);"
-			"  [branch] if (G.w > 0.5 && uv.x >= B.x && uv.y >= B.y && uv.x <= B.z && uv.y <= B.w) {"
-			"    float4 oa = tex2Dlod(OA, u); float4 om = tex2Dlod(OM, u);"
-			"    float4 na = tex2Dlod(NA, u); float4 nm = tex2Dlod(NM, u);"
-			"    float oMet = saturate((om.r - floor(om.r + 0.004)) / 0.49);"
-			"    float nMet = saturate((nm.r - floor(nm.r + 0.004)) / 0.49);"
-			"    float oRgh = om.b < -1.5 ? -2.0 - om.b : (om.b < 0.0 ? 1.0 : om.b);"
-			"    float nRgh = nm.b < -1.5 ? -2.0 - nm.b : (nm.b < 0.0 ? 1.0 : nm.b);"
-			"    float chg = dot(abs(na.rgb - oa.rgb), 1.0) + abs(nMet - oMet) + abs(nRgh - oRgh);"
-			"    [branch] if (om.r > 0.5 && chg > 1e-4) {"
-			"      float3 N = DecN(tex2Dlod(GN, u).rg);"
-			"      float3 shE = SH[0].rgb + SH[1].rgb * N.y + SH[2].rgb * N.z + SH[3].rgb * N.x"
-			"        + SH[4].rgb * (N.x * N.y) + SH[5].rgb * (N.y * N.z) + SH[6].rgb * (3.0 * N.z * N.z - 1.0)"
-			"        + SH[7].rgb * (N.x * N.z) + SH[8].rgb * (N.x * N.x - N.y * N.y);"
-			"      float3 skyTerm = pow(max(shE, 0.0), G.x * 0.5) * A.w;"
-			"      float3 ambE = A.rgb + skyTerm;"
-			"      float3 oDiff = oa.rgb * (1.0 - oMet);"
-			"      float3 nDiff = na.rgb * (1.0 - nMet);"
-			"      if (max(ambE.r, max(ambE.g, ambE.b)) < 1e-4) {"
-			"        float3 est = sLin / max(oDiff, 0.06);"
-			"        ambE = clamp(est, 0.015, 0.35);"
-			"      }"
-			"      float metFade = oMet > 0.02 ? lerp(1.0, saturate(nMet / oMet), 0.65 * oMet) : 1.0;"
-			"      float glossGain = saturate(oRgh - nRgh) * (1.0 - nRgh);"
-			"      float3 skySheen = skyTerm * (0.14 * glossGain * (0.4 + 0.6 * saturate(N.z)));"
-			"      sLin = max(sLin * metFade + ambE * (nDiff - oDiff), 0.0) + skySheen;"
-			"    }"
-			"  }"
 			"  float3 outLin = sLin + l;"
 			"  return float4(G.z > 0.5 ? outLin : pow(max(outLin, 0.0), G.y), 1.0);"
 			"}";
@@ -335,11 +301,10 @@ namespace DeferredFirstPerson {
 		// DeferredSun: the DD block, the depth terms, the view model's sun map (the light's view x projection: the true point; w 0.5 = this map)
 		memcpy(DeferredSun::Vm.frame, Frame, sizeof(Frame));
 		DeferredSun::Vm.depth[0] = proj[0]; DeferredSun::Vm.depth[1] = proj[1];
-		const ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
-		const bool map = MapMade && shadows && ViewModelLight::Frame == (unsigned)TheFrameRateManager->FrameNumber;
+		// (native D3D9 fork: no view model sun map; w 0 = none)
 		memcpy(DeferredSun::Vm.charM, &ViewModelLight::ViewProj, sizeof(DeferredSun::Vm.charM));
-		if (shadows) { memcpy(DeferredSun::Vm.charCenter, &shadows->Constants.CharacterCenter, 16); memcpy(DeferredSun::Vm.charData, &shadows->Constants.CharacterData, 16); }
-		if (!map) DeferredSun::Vm.charData[3] = 0.0f;
+		memset(DeferredSun::Vm.charCenter, 0, sizeof(DeferredSun::Vm.charCenter));
+		memset(DeferredSun::Vm.charData, 0, sizeof(DeferredSun::Vm.charData));
 		return nullptr;
 	}
 
@@ -435,7 +400,7 @@ namespace DeferredFirstPerson {
 			DiagLines++;
 			const D3DXMATRIX& rp = NiDX9Renderer::GetSingleton()->projMatrix;
 			Logger::Log("UNOFFICIAL DeferredFirstPerson: frame %u: eye off the world eye + offset %.3f units, forward cosine %.6f, offset (%.1f %.1f %.1f) | tan fp %.4f / %.4f, world %.4f / %.4f | "
-				"depth terms %.6g %.6g, the renderer's projection now %.6g %.6g | deferred binds: lamps %u, sun %u | box %ld,%ld-%ld,%ld of %ux%u | parts %d (nearest bound %.1f units from the eye), weather %s (%.2f %.2f %.2f %.2f) | sun map %s",
+				"depth terms %.6g %.6g, the renderer's projection now %.6g %.6g | deferred binds: lamps %u, sun %u | %ux%u | sun map %s",
 				(unsigned)TheFrameRateManager->FrameNumber, EyeOff, Turn, Offset.x, Offset.y, Offset.z, Frame[0].w, Frame[1].w, fabsf(TheRenderManager->InvProjMatrix._11), fabsf(TheRenderManager->InvProjMatrix._22),
 				proj[0], proj[1], rp._33, rp._43, DeferredLamps::DeferredBindsThisSpan, DeferredSun::LightFreeBindsThisSpan, box.left, box.top, box.right, box.bottom, t.Width, t.Height,
 				GearWeather::PartCount, GearWeather::NearestPart, GearWeather::Live ? "live" : "off", GearWeather::Sent[0], GearWeather::Sent[1], GearWeather::Sent[2], GearWeather::Sent[3],
@@ -458,7 +423,7 @@ namespace DeferredFirstPerson {
 		// 2. the weather on the gear (its own targets: the G-buffer's albedo and material)
 		const bool gwApplied = GearWeather::Apply(d, Frame, Eye, box);
 		d->SetRenderTarget(1, nullptr);
-		// 3. the light passes into the light target, at the mark only. The target is cleared at the mark (a stencil-tested quad, not the box:
+		// 2. the light passes into the light target, at the mark only. The target is cleared at the mark (a stencil-tested quad, not the box:
 		// a marked pixel outside the parts' bounds must not keep an old frame's light)
 		d->SetRenderTarget(0, LightSurf);
 		Quad(d, screen, t.Width, t.Height, 0.0f, D3DCMP_ALWAYS, D3DCMP_EQUAL, GearWeather::kMark, GearWeather::kMark, 0, D3DSTENCILOP_KEEP, D3DSTENCILOP_KEEP, 0xF, NullPS);
@@ -490,7 +455,7 @@ namespace DeferredFirstPerson {
 		}
 		DeferredLamps::SkinSpecSurface = skinSpec;
 		DeferredSun::Vm.on = DeferredLamps::Vm.on = false;
-		{	// 4. the resolve over the frame (its copy over the box: a target is not read while bound)
+		{	// 3. the resolve over the frame (its copy over the box: a target is not read while bound)
 			static GpuTimer resolveTimer("First person: deferred resolve");
 			GpuProfileScope gpu(resolveTimer, d);
 			d->StretchRect(target, NULL, FrameSurf, NULL, D3DTEXF_NONE);	// (the whole frame, as the world lamp pass's copy path: no pixel left to the bounds)

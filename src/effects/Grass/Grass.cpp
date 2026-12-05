@@ -5,7 +5,6 @@
 #include "../../core/GrassWind.h"	// UNOFFICIAL 2026-10-20 [Shaders.Grass.Wind]: gusts rolling across the field along the weather's wind
 #include "../../core/PlantWind.h"	// UNOFFICIAL 2026-10-20 [Shaders.Plants.Wind]: the plants in the same wind
 #include "GpuGrass.h"	// UNOFFICIAL 2026-10-27 [Shaders.Grass.GPUGrass] (NVR DXVK 1.7-grass)
-#include "../../core/GrassShadows.h"	// UNOFFICIAL 2026-10-27 [Shaders.Grass.Main] CastShadows
 #include "../../core/FrameClock.h"
 #include "../../core/FlashlightDeferred.h"	// UNOFFICIAL 2026-11-04 the deferred flashlight on the grass (UpdateLights)
 #include "../../core/FlashlightLamp.h"		// UNOFFICIAL 2026-11-20 skip the flashlight's game lamp when walking ShadowSceneNode::lights
@@ -46,7 +45,6 @@ void GrassShaders::UpdateSettings() {
 	NewGrass::ReadSettings();	// UNOFFICIAL 2026-10-18 NewGrass (core/NewGrass.h): live
 	GrassWind::ReadSettings();	// UNOFFICIAL 2026-10-20 (live)
 	GpuGrass::ReadSettings();	// UNOFFICIAL 2026-10-27 GPU grass (live)
-	GrassShadows::ReadSettings();	// UNOFFICIAL 2026-10-27 grass sun shadows (live)
 
 	// UNOFFICIAL 2026-11-04, from Physically-Based-Reloaded (effects/Grass.cpp).
 	Constants.Brightness.x = std::clamp(TheSettingManager->GetSettingF("Shaders.Grass.Main", "Brightness"), 0.0f, 4.0f);

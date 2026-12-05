@@ -35,11 +35,6 @@ uniform sampler2D DepthMap : register(s4);
 uniform sampler2D TESR_samplerWater : register(s5) < string ResourceName = "Water\water_NRM.dds"; > = sampler_state { ADDRESSU = WRAP; ADDRESSV = WRAP; ADDRESSW = WRAP; MAGFILTER = ANISOTROPIC; MINFILTER = ANISOTROPIC; MIPFILTER = ANISOTROPIC; } ;
 uniform sampler2D TESR_RippleSampler : register(s6) < string ResourceName = "Precipitations\ripples.dds"; > = sampler_state { ADDRESSU = WRAP; ADDRESSV = WRAP; MAGFILTER = LINEAR; MINFILTER = LINEAR; MIPFILTER = LINEAR; };
 
-// UNOFFICIAL 2026-10-31 RT water reflections (Includes/Water.hlsl getRTWaterReflection)
-#define RT_WATER
-uniform float4 TESR_RTWaterData : register(c40); // x 1 = last frame's RT reflection holds the water, y 1 = no planar map this frame, z strength
-uniform row_major float4x4 TESR_RTWaterReproject : register(c41); // camera-relative world now -> that frame's clip space
-uniform sampler2D TESR_ReflectionsBuffer : register(s7) = sampler_state { ADDRESSU = CLAMP; ADDRESSV = CLAMP; MAGFILTER = LINEAR; MINFILTER = LINEAR; MIPFILTER = NONE; };
 
 #include "Includes/Helpers.hlsl"
 #include "Includes/Water.hlsl"
@@ -81,7 +76,7 @@ PS_OUTPUT main(PS_INPUT pa) {
     float lod_refraction_coeff = (saturate(flat_dist * 0.002) * (-4 + VarAmounts.w)) + 4;
     float refraction_coeff = lerp((water_depth.y * depth_fog) * lod_refraction_coeff, lod_refraction_coeff, lodfade);
     float4 reflection_pos = getReflectionSamplePosition(pa, surface_normal, refraction_coeff * exterior_refraction_modifier);
-    float4 refl_c = getRTWaterReflection(pa, surface_normal, refraction_coeff * exterior_refraction_modifier, linearize(tex2Dproj(ReflectionMap, reflection_pos)), lin_horizon_color);
+    float4 refl_c = linearize(tex2Dproj(ReflectionMap, reflection_pos));
     float4 refraction_pos = reflection_pos;
     refraction_pos.y = refraction_pos.w - reflection_pos.y;
     float3 refracted_depth = tex2Dproj(DepthMap, refraction_pos).rgb;

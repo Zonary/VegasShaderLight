@@ -381,5 +381,5 @@ public:
 	SettingsWeatherMap				SettingsWeather;	// [Weathers.*]
 
 private:
-	void					FilterMenuSections(StringList* sections, const char* parent);	// hides advanced shadow pages below Custom quality
+	void					FilterMenuSections(StringList* sections, const char* parent);	// leaves the old shadow entries out of the Shaders list
 };

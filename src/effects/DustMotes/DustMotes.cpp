@@ -94,7 +94,7 @@ void DustMotesEffect::PickLamps() {
 	Candidate found[ShadowCubeMapsMax + TrackedLightsMax];
 	int count = 0;
 	ShaderManager* sm = TheShaderManager;
-	const float radiusMult = (std::max)(sm->Effects.ShadowsExteriors->Settings.Interiors.LightRadiusMult, 0.01f);
+	const float radiusMult = ShaderManager::LampReachMult;	// (LightPosition.w = the lamp's reach x this)
 	const D3DXVECTOR4& eye = TheRenderManager->CameraPosition;
 	const float reachOut = Settings.MaxDistance;
 	seenLamps = 0;
@@ -117,7 +117,6 @@ void DustMotesEffect::PickLamps() {
 		const float cover = std::clamp((radius - (std::max)(0.0f, distance - reachOut)) / radius, 0.0f, 1.0f);
 		found[count++] = { D3DXVECTOR4(rel.x, rel.y, rel.z, radius), linear, luminance * (0.25f + cover) };
 	};
-	for (int s = 0; s < ShadowCubeMapsMax; s++) consider(sm->BatchLightPosition[s], sm->BatchLightColor[s]);
 	for (int t = 0; t < TrackedLightsMax; t++) consider(sm->LightPosition[t], sm->LightColor[ShadowCubeMapsScreen + t]);
 	std::sort(found, found + count, [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
 	const int used = (std::min)(count, LampsMax);

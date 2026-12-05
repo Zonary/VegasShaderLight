@@ -112,12 +112,6 @@
     <ClInclude Include="..\src\effects\Normals\Normals.h">
       <Filter>Effects</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\effects\PointShadows\PointShadows.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\PointShadows2\PointShadows2.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
     <ClInclude Include="..\src\effects\POM\POM.h">
       <Filter>Effects</Filter>
     </ClInclude>
@@ -128,12 +122,6 @@
       <Filter>Effects</Filter>
     </ClInclude>
     <ClInclude Include="..\src\effects\Grass\GpuGrass.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\ShadowsInteriors\ShadowsInteriors.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\ShadowsExteriors\ShadowsExterior.h">
       <Filter>Effects</Filter>
     </ClInclude>
     <ClInclude Include="..\src\effects\Sharpening\Sharpening.h">
@@ -152,12 +140,6 @@
       <Filter>Effects</Filter>
     </ClInclude>
     <ClInclude Include="..\src\effects\Terrain\LandHeights.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\TerrainShadows\TerrainShadows.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\SunFar\SunFar.h">
       <Filter>Effects</Filter>
     </ClInclude>
     <ClInclude Include="..\src\effects\Bodycam\Bodycam.h">
@@ -188,9 +170,6 @@
       <Filter>Effects</Filter>
     </ClInclude>
     <ClInclude Include="..\src\effects\Specular\Specular.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\SunShadows\SunShadows.h">
       <Filter>Effects</Filter>
     </ClInclude>
     <ClInclude Include="..\src\effects\Terrain\Terrain.h">
@@ -361,6 +340,12 @@
     <ClInclude Include="..\src\core\ShaderRecord.h">
       <Filter>Core</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\core\OrthoMap.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\core\GamePass.h">
+      <Filter>Core</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\core\ShadowManager.h">
       <Filter>Core</Filter>
     </ClInclude>
@@ -480,12 +465,6 @@
     <ClCompile Include="..\src\effects\POM\POM.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\effects\PointShadows2\PointShadows2.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\PointShadows\PointShadows.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
     <ClCompile Include="..\src\effects\Precipitations\Rain.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
@@ -493,12 +472,6 @@
       <Filter>Effects</Filter>
     </ClCompile>
     <ClCompile Include="..\src\effects\Grass\GpuGrass.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\ShadowsExteriors\ShadowsExterior.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\ShadowsInteriors\ShadowsInteriors.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
     <ClCompile Include="..\src\effects\Sharpening\Sharpening.cpp">
@@ -517,12 +490,6 @@
       <Filter>Effects</Filter>
     </ClCompile>
     <ClCompile Include="..\src\effects\Terrain\LandHeights.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\TerrainShadows\TerrainShadows.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\SunFar\SunFar.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
     <ClCompile Include="..\src\effects\Bodycam\Bodycam.cpp">
@@ -684,6 +651,9 @@
     <ClCompile Include="..\src\core\ShaderRecord.cpp">
       <Filter>Core</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\core\OrthoMap.cpp">
+      <Filter>Core</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\core\ShadowManager.cpp">
       <Filter>Core</Filter>
     </ClCompile>
@@ -743,9 +713,6 @@
     </ClCompile>
     <ClCompile Include="..\src\core\UpscalerFsr31.cpp">
       <Filter>Core</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\SunShadows\SunShadows.cpp">
-      <Filter>Effects</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>

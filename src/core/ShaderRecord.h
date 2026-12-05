@@ -61,8 +61,6 @@ public:
 	static void				CreateFolders(const std::string& Path);
 	// UNOFFICIAL 2026-11-17 fast-restart (ShaderRecord.cpp): a record with the clouds' lookup that did not compile is remembered by its exact
 	// preprocessed text (<cache entry>.hlsl.nocloud), so the next start goes straight to its build without the lookup.
-	static bool				KnownCloudFailure(const std::string& PreprocessedPath, ID3DXBuffer* Source);
-	static void				NoteCloudFailure(const std::string& PreprocessedPath, ID3DXBuffer* Source);
 	// UNOFFICIAL 2026-11-24 fd-complete (docs/next/FD-COMPLETE.md P3): any record whose compile FAILED with a compiler error is remembered the
 	// same way (<cache entry>.hlsl.failed: a header line, then the exact text), so the next start does not spend seconds compiling the same
 	// text again (players: the outdoor glass records' NoCloud builds, 5 s each at every start). 0 = not known, 1 = failed, 2 = failed out of
@@ -105,11 +103,8 @@ public:
 	bool					HasTerrainBlendDepth = false;	// UNOFFICIAL: the land shaders with terrain blending compiled in (Terrain.h)
 	bool					HasDisplaceDepth = false;		// UNOFFICIAL 2026-10-27: land pixel shaders with displacement ObjectBlend's s6 (Terrain.h)
 	bool					ClearSamplers;
-	bool					PointShadowForward = false;	// UNOFFICIAL: compiled with INTERIOR_SHADOWS (PointShadowForward.h)
 	bool					UsedOnce = false;			// UNOFFICIAL: SetCT ran once this session (ShaderWarmUp.h)
 	bool					IsLandLight = false;			// UNOFFICIAL 2026-10-25: a land pixel shader reading the game's SunDir in c18 (LandLight.h)
-	bool					CloudSunReg = false;
-	bool					CloudSunFoliage = false;		// UNOFFICIAL 2026-11-16 fast-restart: ... and it is a grass or SpeedTree leaf pixel shader (its strength follows PlantShadows)			// UNOFFICIAL 2026-11-04 ForwardCloudShadows: declares NVR_CloudSun (c169, pixel) or NVR_CloudSunVS (c240-c241, vertex)
 	unsigned char			DisplaceFamily = 0;			// UNOFFICIAL 2026-10-28: registered for tessellation under this family (DxvkCompute::DisplaceBind)
 };
 

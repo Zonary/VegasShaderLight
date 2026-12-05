@@ -227,7 +227,7 @@ namespace DeferredTransparents {
 			told = true;
 			Logger::Log("UNOFFICIAL DeferredTransparents: %u forward+ records (%u unshadowed), %u did not load; the lamp table %s, its tile rows %s, the atlas %s",
 				Loaded, Unshadowed, Refused, ManyLamps::FroxelRows() ? "with froxel lists" : "WITHOUT froxel lists (nothing to read: off)",
-				ManyLamps::TileRowsWanted() ? "made" : "NOT made (no header: off)", PointShadowForward::AtlasRuns() ? "made" : "not made (unshadowed)");
+				ManyLamps::TileRowsWanted() ? "made" : "NOT made (no header: off)", "not made (unshadowed: no lamp shadows in this build)");
 		}
 		// (2026-11-16) outdoors too, in mode 2 with the outdoor records (the renderer live: the lamp pass makes the exterior table)
 		const bool exterior = TheShaderManager->GameState.isExterior;
@@ -322,6 +322,19 @@ namespace DeferredTransparents {
 	}
 
 	// SetShadersHook, after the game's bind: a forward+ record bound gets the table, the atlas and the lamp shadows' parameters.
+	// A texture on a stage, clamped, unfiltered or linear, no mips, no sRGB (was PointShadowForward::Bind, removed with the shadows).
+	inline void BindClamped(DWORD stage, IDirect3DBaseTexture9* texture, bool device, bool point) {
+		TheRenderManager->renderState->SetTexture(stage, texture);
+		if (device) TheRenderManager->device->SetTexture(stage, texture);
+		const DWORD filter = point ? D3DTEXF_POINT : D3DTEXF_LINEAR;
+		const DWORD states[][2] = { { D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP }, { D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP },
+			{ D3DSAMP_ADDRESSW, D3DTADDRESS_CLAMP }, { D3DSAMP_MAGFILTER, filter }, { D3DSAMP_MINFILTER, filter },
+			{ D3DSAMP_MIPFILTER, D3DTEXF_NONE }, { D3DSAMP_SRGBTEXTURE, FALSE } };
+		for (const auto& s : states)
+			if (TheRenderManager->renderState->GetSamplerState(stage, (D3DSAMPLERSTATETYPE)s[0]) != s[1])
+				TheRenderManager->SetSamplerState(stage, (D3DSAMPLERSTATETYPE)s[0], s[1]);
+	}
+
 	inline void OnBind(IDirect3DPixelShader9* handle) {
 		BoundOurs = Live && handle && Handles.count(handle) != 0;
 		BoundSpecular = BoundOurs && SpecularHandles.count(handle) != 0;
@@ -329,18 +342,14 @@ namespace DeferredTransparents {
 		const bool own = handle && ((Hair::Live && Hair::Handles.count(handle) != 0) || (DeferredFoliage::LampsLive && DeferredFoliage::LampHandles.count(handle) != 0) ||
 			(Decals::Live && Decals::Handles.count(handle) != 0));	// (2026-11-25 batch 6: the decals' records bind as the hair's)
 		if (!BoundOurs && !own) return;
-		PointShadowForward::Bind(3, ManyLamps::Table, true, true);
+		BindClamped(3, ManyLamps::Table, true, true);
 		// Outdoor forward+ records (RecordsExterior) compile SHADOW_CLOUD_SAMPLE with TESR_CloudShadow on s8 and have no lamp shadow
 		// atlas (TABLE_LAMP_SHADOWS_ON is unset without INTERIOR_SHADOWS); overwriting s8 with ManyLamps::Table or atlas blew out
 		// CloudSunAt() on outdoor alpha-blended meshes (Issue 2, ForwardShadows ON).
 		if (!(BoundOurs && ExteriorHandles.count(handle) != 0)) {
-			PointShadowForward::Bind(own ? 12 : 8, PointShadowForward::AtlasTexture ? (IDirect3DBaseTexture9*)PointShadowForward::AtlasTexture : (IDirect3DBaseTexture9*)ManyLamps::Table, true, false);
-			float k[2][4] = {};
-			if (PointShadowForward::Active && PointShadowForward::AtlasTexture) memcpy(k[0], PointShadowForward::Params, sizeof(k[0]));	// x 0: TableLampShadow lights every lamp
-			k[1][1] = PointShadowForward::NearFade;
-			k[1][3] = PointShadowForward::Quality;
+			BindClamped(own ? 12 : 8, ManyLamps::Table, true, false);	// (no shadow atlas: a bound placeholder)
+			const float k[2][4] = {};	// c180 x 0: TableLampShadow lights every lamp (no lamp shadows in this build)
 			TheRenderManager->device->SetPixelShaderConstantF(180, &k[0][0], 2);
-			memcpy(PointShadowForward::Uploaded[6], k, sizeof(k));	// (its cache of c174-c189 in step: c180, c181)
 		}
 	}
 
@@ -365,7 +374,7 @@ namespace DeferredTransparents {
 	// Render.cpp's pass hooks, early: the lamp passes (and after a SPECULAR base the highlight passes) of an object lit by forward+ this frame.
 	inline bool Skip(const void* passPtr, bool world) {
 		if (!Live || !InList || !world || !passPtr) return false;
-		const PointShadowForward::RenderPassView* pass = (const PointShadowForward::RenderPassView*)passPtr;
+		const GamePass::RenderPassView* pass = (const GamePass::RenderPassView*)passPtr;
 		const PassSums::Kind kind = PassSums::KindOf(pass->passEnum);
 		if (kind == PassSums::None) return false;
 		const int slot = Find(pass->geometry, false);
@@ -377,7 +386,7 @@ namespace DeferredTransparents {
 	// Render.cpp's pass hooks, after the game drew the pass.
 	inline void AfterDraw(const void* passPtr, bool world) {
 		if (!BoundOurs || !InList || !world || !passPtr) return;
-		const PointShadowForward::RenderPassView* pass = (const PointShadowForward::RenderPassView*)passPtr;
+		const GamePass::RenderPassView* pass = (const GamePass::RenderPassView*)passPtr;
 		StatDraws++;
 		if (PassSums::KindOf(pass->passEnum) != PassSums::None || !pass->geometry) return;
 		const int slot = Find(pass->geometry, true);

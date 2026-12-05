@@ -26,8 +26,6 @@ namespace SettingForce {
 		{ "Main.Main.Misc", "FoldFog", 1, 1 },
 		{ "Main.Main.Misc", "LampTableStandalone", 1, 1 },
 		{ "Main.Main.Misc", "LampTableFast", 1, 1 },
-		{ "Shaders.ShadowsInteriors.Forward", "Enabled", 1, 1 },
-		{ "Shaders.ShadowsInteriors.Atlas", "Enabled", 1, 1 },
 		{ "Shaders.ShadowsInteriors.Deferred", "Enabled", 1, 1 },
 		{ "Shaders.ShadowsInteriors.Deferred", "UnshadowedLamps", 1, 1 },
 		{ "Shaders.ShadowsInteriors.Deferred", "LightFreeRecords", 1, 2 },

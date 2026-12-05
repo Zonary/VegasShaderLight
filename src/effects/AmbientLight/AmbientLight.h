@@ -25,8 +25,7 @@ public:
 	bool				buffersTried = false;
 	CachedHandle		paramLayout, paramFlags, paramTemporal, paramReproject, paramReach;
 	CachedHandle		paramSunFarFlags;	// UNOFFICIAL 2026-10-19 SunFar (NVR_SunFarFlags)
-	CachedHandle		paramGI;			// UNOFFICIAL 2026-11-03 NVR_ALGI: the RT bounce light in the D3D9 passes (Render)
-	CachedHandle		paramRT;			// UNOFFICIAL 2026-11-13 NVR_ALRT: the RT occlusion in the D3D9 Estimate (Render)
+	CachedHandle		paramGI;			// UNOFFICIAL 2026-11-03 NVR_ALGI: z = ComputeGI's bounce in the D3D9 Apply (Render)
 	CachedHandle		paramBump;			// NVR_ALBump: DeferredBumpedNormals shading normals bound for GI Apply
 	CachedHandle		paramScene;					// UNOFFICIAL 2026-10-18 (ambfix): NVR_ALScene, the scene's own light
 	CachedHandle		techSky;					// UNOFFICIAL 2026-10-20 (skyamb) Skylighting: technique AmbientLightSky
@@ -40,37 +39,14 @@ public:
 	int					historyIndex = 0;		// the one holding last frame's
 	bool				historyValid = false;
 	bool				exteriorBalance = true;	// UNOFFICIAL 2026-11-11 (sungi) [Shaders.AmbientLight.Main] ExteriorBalance (Apply)
-	bool				giGrassBlur = true;	// UNOFFICIAL 2026-11-13 [Shaders.AmbientLight.Main] GIGrassBlur (Blur: the loose blur back where the depth is busy)
-	bool				giSingleHistory = true;	// UNOFFICIAL 2026-11-11 (sungi) [Shaders.AmbientLight.Main] GISingleHistory (GI accumulate)
-	float				debugGIExposure = 1.0f;	// UNOFFICIAL 2026-11-12 [Shaders.AmbientLight.Main] DebugGIExposure (0.01-64; 1 = off): a factor on the bounce-light test views 13-15 only (Render)
-	float				ambientReplace = 0.0f;	// UNOFFICIAL 2026-11-11 (sungi p2) [Shaders.AmbientLight.Main] AmbientReplace (0-1; 0 = off)
-	float				ambientFloor = 0.15f;	// UNOFFICIAL 2026-11-11 (sungi p2) [Shaders.AmbientLight.Main] AmbientFloor (0-1)
-	// UNOFFICIAL 2026-11-12 (sungi nights) [Shaders.AmbientLight.Main] AmbientReplaceNight / AmbientFloorNight (-1 = the day value; 0-1): the two at night,
-	// blended by the game's day-night curve; AmbientReplaceNow / AmbientFloorNow are the values in use outdoors (Render, AmbientReplaceActive)
-	float				ambientReplaceNight = -1.0f, ambientFloorNight = -1.0f;
-	float				AmbientReplaceNow() const;
-	float				AmbientFloorNow() const;
-	// UNOFFICIAL 2026-11-12 (sungi p4) SunGI ([Shaders.AmbientLight.Main] SunGI, in memory only): UpdateSettings keeps the toml's keys apart from the values in use
-	// (gridBounceKey / ambientReplaceKey; ambientReplace and gridBounce are the values in use) and SunGIFrame, once a frame, applies the parts that depend on
-	// the RT core running (the grid fallback) and on being outdoors; sunGiForced = SunGI has Status Enabled on (the user's switch is off): ShouldRender then
-	// keeps the effect off indoors.
+	float				debugGIExposure = 1.0f;	// UNOFFICIAL 2026-11-12 [Shaders.AmbientLight.Main] DebugGIExposure (0.01-64; 1 = off): a factor on the bounce-light test view 13 only (Render)
+	// UNOFFICIAL 2026-11-12 (sungi p4) SunGI ([Shaders.AmbientLight.Main] SunGI, in memory only): UpdateSettings keeps the toml's GridBounce apart
+	// (gridBounceKey; gridBounce is the value in use) and SunGIFrame, once a frame, applies the part that depends on being outdoors (the grid bounce);
+	// sunGiForced = SunGI has Status Enabled on (the user's switch is off): ShouldRender then keeps the effect off indoors.
 	bool				sunGi = false, sunGiForced = false, settingsOutdoors = true;
-	float				gridBounceKey = 0.0f, ambientReplaceKey = 0.0f, ambientReplaceSunGI = 0.8f;
+	float				gridBounceKey = 0.0f;
 	int					sunGiState = 0;
 	void				SunGIFrame();
-	// UNOFFICIAL 2026-11-12 RoomGI ([Shaders.AmbientLight.Main] RoomGI, in memory only): SunGI's interior counterpart, on the same plumbing. UpdateSettings keeps
-	// the toml's keys apart (interiorBalanceKey, albedoBufferKey, ambientReplaceInteriorKey); RoomGIFrame (from SunGIFrame, once a frame) puts the forced values
-	// in use only while the player is indoors AND the RT core runs (roomGiOn), else the keys: without the ray-traced bounce nothing is new. AmbientReplaceInterior
-	// / AmbientFloorInterior: AmbientReplace / AmbientFloor indoors (Render: NVR_ALInterior.x = 1 + replace x (1 - floor), NVR_ALRoom.x = 1 - the ambient scale).
-	bool				roomGi = false, roomGiForced = false, roomGiOn = false;
-	bool				interiorBalanceKey = true, albedoBufferKey = false;
-	float				ambientReplaceInterior = 0.0f, ambientReplaceInteriorKey = 0.0f, ambientFloorInterior = 0.3f;
-	int					roomGiState = 0;
-	bool				roomShareSet = false;	// NVR_ALRoom was set last frame (Render sets it back to 0 once after)
-	CachedHandle		paramRoom;
-	void				RoomGIApply(bool room);
-	void				RoomGIFrame(bool outdoors, bool rt);
-	bool				AmbientReplaceActive() const;	// UNOFFICIAL 2026-11-11 (sungi p2) outdoors and AmbientReplace > 0 (AmbientOcclusion forces the sky-miss weight)
 	bool				temporal = true;
 	D3DXMATRIX			lastView, lastInvView, lastProj;
 	D3DXVECTOR4			lastCameraPos = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -115,8 +91,7 @@ public:
 	bool				albedoBuffer = false;
 	float				albedoFallbackCap = 0.12f;	// UNOFFICIAL 2026-11-10 AlbedoFallbackCap: the guessed colour's cap where the albedo buffer has no texel (0 = the old 0.6)
 	bool				albedoLogged = false;
-	bool				giD3D9Logged = false;	// UNOFFICIAL 2026-11-03 RT GI on the D3D9 passes: logged once
-	int					aoD3D9Logged = -1;		// UNOFFICIAL 2026-11-13 RT occlusion on the D3D9 Estimate: the state last logged
+	bool				giD3D9Logged = false;	// UNOFFICIAL 2026-11-03 ComputeGI's bounce in the D3D9 Apply: logged once
 	// UNOFFICIAL 2026-10-21 (alrocks; the occlusion cut off hard along low-poly rocks' triangle edges): NormalSmoothing (half-resolution
 	// texels the normal is averaged over after Prepare, 0 off) and HorizonBias (degrees above the tangent plane each horizon starts, 0 off); NVR_ALEdges.
 	int					normalSmoothing = 36;
@@ -195,7 +170,7 @@ public:
 	UINT				gridRenderedFrame = 0;		// UNOFFICIAL 2026-10-19: FrameNumber of the last finished grid (Reflections' GridFallback)
 	float				gridSunTexel = 1.0f;		// world units per sun map texel
 	D3DXMATRIX			gridSunToGrid, gridToSun;
-	ShadowsExteriorEffect::ShadowMapSettings gridSunMap = {};
+	ShadowMapSettings	gridSunMap = {};
 	CachedHandle		paramGridOrigin, paramGridData, paramGridLight, paramGridSunToGrid, paramGridToSun;
 
 	void	EnsureGridBuffers();
@@ -224,12 +199,12 @@ public:
 	// ExtFailed, logged once) = that pass's D3D9 draw. AmbientLightBlurCompute / AmbientLightSmoothCompute keep their passes when on.
 	enum ExtShader { ExtPrepare, ExtSmooth, ExtEstimate, ExtBlur, ExtAccumulate, ExtStats, ExtReduce, ExtApply, ExtScreen, ExtInject, ExtPropagate,
 		ExtGILight, ExtGIEstimate0, ExtGIEstimate1, ExtGIEstimate2, ExtGIAccumulate, ExtGIApply,
-		ExtEstimateRT, ExtShaderCount };	// ExtGI*: ComputeGI (below); ExtEstimateRT: UNOFFICIAL 2026-10-28 (fork RT) [Shaders.AmbientOcclusion.RT]
+		ExtShaderCount };	// ExtGI*: ComputeGI (below)
 	ExtPass				extPasses[ExtShaderCount][NVR_EXT_MAX_TARGETS];	// per target count
 	ExtUniformBuffer	extUniforms;
 	CachedHandle		extHandles[41];
 	bool	ExtOn() const;
-	bool	ExtOnRect() const;	// UNOFFICIAL 2026-11-03: ExtOn's rule in a RenderScale rect frame (the RT estimate only)
+	bool	ExtOnRect() const;	// UNOFFICIAL 2026-11-03: ExtOn's rule in a RenderScale rect frame (the Apply passes)
 	bool	ExtDraw(ExtShader Shader, IDirect3DSurface9* const* Targets, UINT TargetCount, IDirect3DBaseTexture9* const* Textures, UINT Variant, const D3DVIEWPORT9& Viewport);
 
 	// UNOFFICIAL 2026-10-27 (NVR DXVK, deep/fork2-ssgi) [Shaders.AmbientLight.Main] ComputeGI: needs NVR DXVK with NvrDxvkPasses on (does

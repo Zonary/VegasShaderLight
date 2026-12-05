@@ -35,7 +35,6 @@
 #include "FlashlightLamp.h"	// UNOFFICIAL 2026-11-04 the flashlight's game lamp: which objects the G-buffer holds
 #include "WaterMask.h"	// UNOFFICIAL 2026-11-12 PTGrassOwnPixel: grass without records goes into the path tracer's mask of the game's own pixels
 #include "GpuProfiler.h"	// UNOFFICIAL ShadowContrast step timer	// UNOFFICIAL 2026-10-29 lean hook: AfterStateBlock
-#include "RtCore.h"	// UNOFFICIAL 2026-11-15 RT master switches (RtCore::Gated: the grass records for the RT GI)
 
 namespace RtPathTrace { bool Replacing(); }	// UNOFFICIAL 2026-11-12 (core/RtPathTrace.h): the foliage records are written only while it is true
 
@@ -71,9 +70,7 @@ namespace CapturedNormals {
 	//    finds the span open. Every grass draw AFTER the list (the fading tufts; everything with terrain blending on or DrawFirst off):
 	//    the three targets are bound again, not cleared, for the grass writer draws alone into the span's own scene target (GrassLateDraw),
 	//    and taken off (and resolved again under the game's MSAA) at the first other draw or Clear (GrassLateEnd).
-	// Only while the path tracer replaces the picture (RtPathTrace::Replacing, read once a frame): the raster frame's readers of these
-	// buffers (the deferred flashlight, which would light the grass a second time next to the grass's own beam; snow; AmbientLight's
-	// bounce) see exactly what they saw before. (The same day, second pass: the grass's also for the RT GI; see GrassOwnBeam.) Not written: the game's own 1POINT grass shaders (grass by a lamp), GPU grass strands,
+	// The grass's records are written only for the readers that want them (SunGI's bounce, SunFar's shadows, DeferredFoliage). Not written: the game's own 1POINT grass shaders (grass by a lamp), GPU grass strands,
 	// NewGrass blades, and anything on native D3D9 with the game's MSAA (no span there).
 	inline std::unordered_set<IDirect3DPixelShader9*> GrassWriters, LeafWriters;
 	inline void NoteGrassWriter(IDirect3DPixelShader9* handle) { if (handle) GrassWriters.insert(handle); }
@@ -1847,49 +1844,37 @@ namespace CapturedNormals {
 			GrassArmed = GrassLateOk = false; GrassLateTarget = nullptr;
 			GrassOwnOk = false; GrassOwnTarget = nullptr; GrassPass = false;	// (PTGrassOwnPixel)
 			{ SettingManager::Configuration::ConfigNode gk; GrassKey = TheSettingManager->Config.FillNode(&gk, "Main.Main.Quality", "CapturedGrass") && gk.BoolValue; }	/* UNOFFICIAL 2026-11-12: a missing key (an older defaults file): off. The defaults file's value was false for a day (an RTX run of the first records: bright speckles that changed every frame; cause and fix in GrassOwnBeam's comment above, the colour in GRASS23x000TMS.pso), true since the same evening (ptgrass: without the records what a blade's pixel becomes depends on the view angle, see RtViewModel.h "grass") */ LeafKey = QualityKeyOn("CapturedLeaves"); CoverageOn = QualityKeyOn("CapturedCoverage");
-			const bool traced = AlbedoCompiledIn() && RtPathTrace::Replacing();
-			// UNOFFICIAL 2026-11-12 CapturedGrass, second pass: also for the raster frame's RT GI (the SunGI switch, which sets SunGIWantsAlbedo,
-			// or [Shaders.AmbientOcclusion.RT] Enabled + GI): its bounce takes the grass's own colour, and its rays (and every other
-			// reader of TESR_NormalsBuffer) the tuft's normal instead of the depth-rebuilt one. Not while the grass lights itself by the
+			// UNOFFICIAL 2026-11-12 CapturedGrass, second pass: for SunGI's bounce (SunGIWantsAlbedo): its bounce takes the grass's own colour,
+			// and every reader of TESR_NormalsBuffer the tuft's normal instead of the depth-rebuilt one. Not while the grass lights itself by the
 			// deferred flashlight's beam (the light pass would light its records too). The keys are read only with CapturedGrass on.
 			bool forGI = false, beam = false;
-			if (GrassKey && !traced && AlbedoCompiledIn() && !GrassWriters.empty()) {
-				// (2026-11-15 RT master switches: the RT AO + GI keys count as off while RtCore::Gated; SunGI's switch keeps its own fallback rule)
-				forGI = SunGIWantsAlbedo || (!RtCore::Gated() && TheSettingManager->GetSettingI("Shaders.AmbientOcclusion.RT", "Enabled") != 0 && TheSettingManager->GetSettingI("Shaders.AmbientOcclusion.RT", "GI") != 0);
+			if (GrassKey && AlbedoCompiledIn() && !GrassWriters.empty()) {
+				forGI = SunGIWantsAlbedo;
 				if (forGI && GrassOwnBeam) { forGI = false; beam = true; GrassBeamFrames++; }
 			}
-			// UNOFFICIAL 2026-11-13 PTAlbedoCoverage ([Main.Main.RayTracing], a missing key: on; RtPathTrace.comp gAlbedoCover has the capture's
-			// numbers): with the game's MSAA the grass is drawn with transparency multisampling, a card covering 1-3 of a pixel's 4 samples far
-			// round the tuft. With grass records every such pixel's record is the MEAN of the grass's and the land's (class 5-6 from 7 and 4,
-			// a mixed distance and normal, alpha 1): a third of the picture seen from above came out as dark half-grass surfaces. No grass
-			// records for the path tracer then: the land leaves the covered samples unwritten, the trace takes every partly written pixel
-			// as the game's own (its anti-aliased blend), and the grass drawn after the land goes into the mask (PTGrassOwnPixel).
-			bool msaaOwn = false;
-			if (traced && AlbedoMsaa) { SettingManager::Configuration::ConfigNode ck; msaaOwn = !TheSettingManager->Config.FillNode(&ck, "Main.Main.RayTracing", "PTAlbedoCoverage") || ck.BoolValue; }
-			GrassNow = ((traced && !msaaOwn) || forGI) && GrassKey && !GrassWriters.empty();
-			// (2026-11-17 fast-restart) for SunFar's shadows: the tuft's normal (see SunFarDrew). Not under path tracing (its own rules above), nor
-			// while the grass lights itself by the deferred flashlight's beam (as forGI), nor with CapturedGrassNormals off (nothing would merge it).
+			GrassNow = forGI && GrassKey && !GrassWriters.empty();
+			// (2026-11-17 fast-restart) for SunFar's shadows: the tuft's normal (see SunFarDrew). Not while the grass lights itself by the deferred flashlight's beam (as forGI), nor with CapturedGrassNormals off (nothing would merge it).
 			SunFarRecent = SunFarDrew; SunFarDrew = false;
-			GrassForSunFar = SunFarRecent && !traced && !GrassOwnBeam && GrassKey && AlbedoCompiledIn() && !GrassWriters.empty() && QualityKeyOn("CapturedGrassNormals");
+			GrassForSunFar = SunFarRecent && !GrassOwnBeam && GrassKey && AlbedoCompiledIn() && !GrassWriters.empty() && QualityKeyOn("CapturedGrassNormals");
 			if (GrassForSunFar) GrassNow = true;
 			GrassLateWanted = GrassNow;	// (2026-11-14 DeferredFoliage: the late grass's records for these readers only; 2026-11-17: and SunFar)
-			if (FoliageDeferred && !GrassWriters.empty()) GrassNow = true;	// UNOFFICIAL 2026-11-14 DeferredFoliage (never while traced: DeferredFoliage::BeginFrame)
-			GrassOwnOn = traced && WaterMask::GrassOn && !WaterMask::Failed;	// UNOFFICIAL 2026-11-12 PTGrassOwnPixel (the key: RtPathTrace.cpp's settings read)
-			GrassForGI = GrassNow && !traced;
+			if (FoliageDeferred && !GrassWriters.empty()) GrassNow = true;	// UNOFFICIAL 2026-11-14 DeferredFoliage
+			GrassOwnOn = false;	// (the removed path tracer's PTGrassOwnPixel)
+			GrassForGI = GrassNow;
 			GrassMergeNow = GrassNow && QualityKeyOn("CapturedGrassNormals");
-			LeafNow = (traced && LeafKey && !LeafWriters.empty()) || (FoliageDeferred && !LeafWriters.empty());	// (2026-11-14 DeferredFoliage)
+			LeafNow = FoliageDeferred && !LeafWriters.empty();	// (2026-11-14 DeferredFoliage)
 			{	// one line when the grass records' state changes (at most 24 a session: the flashlight can switch it often)
-				const int state = !GrassKey ? 0 : GrassWriters.empty() || !AlbedoCompiledIn() ? 1 : msaaOwn ? 6 : traced ? 2 : forGI ? 3 : beam ? 4 : GrassForSunFar ? 7 : 5;
+				const int state = !GrassKey ? 0 : GrassWriters.empty() || !AlbedoCompiledIn() ? 1 : forGI ? 3 : beam ? 4 : GrassForSunFar ? 7 : 5;
 				if (state != GrassState && (state != 0 || GrassState > 0) && GrassStateLogs < 24) {
 					GrassStateLogs++;
 					static const char* const text[] = { "off (the key)",
 						"on, but cannot run: no grass shader was compiled with the records (needs [Main.Main.Quality] CapturedNormals, MaterialBuffer and AlbedoBuffer at startup, and Vegas Shaders' grass shaders)",
-						"WRITTEN for the path tracer", "WRITTEN for the RT GI (no path tracing: the bounce's colour and the rays' normal on grass)",
+						"(unused)", "WRITTEN for SunGI (the bounce's colour and the normal on grass)",
 						"on, but not written now: the deferred flashlight lights the grass itself (its light pass would light the records too)",
-						"on, but not written now: nothing reads them (no path tracing, no RT GI / SunGI)",
-						"on, but NOT written under path tracing with the game's MSAA (PTAlbedoCoverage): a grass card covers a share of a pixel's samples far round the tuft, and a record averaged with the land's is neither. The grass is the game's own anti-aliased pixel there",
+						"on, but not written now: nothing reads them (no SunGI)",
+						"(unused)",
 						"WRITTEN for SunFar's shadows (2026-11-17: the tuft's own normal in the normals buffer, so a cloud's or a mountain's shadow shades the grass as the ground)" };
-					Logger::Log("CapturedGrass: grass records %s%s", text[state], state == 2 || state == 3 || state == 7 ? (GrassMergeNow ? "; the grass's own normal goes into the normals buffer (CapturedGrassNormals on)" : "; CapturedGrassNormals is OFF: grass pixels keep the normal rebuilt from depth (noisy)") : "");
+					Logger::Log("CapturedGrass: grass records %s%s", text[state], state == 3 || state == 7 ? (GrassMergeNow ? "; the grass's own normal goes into the normals buffer (CapturedGrassNormals on)" : "; CapturedGrassNormals is OFF: grass pixels keep the normal rebuilt from depth (noisy)") : "");
 				}
 				GrassState = state;
 			}
@@ -2186,7 +2171,7 @@ namespace CapturedNormals {
 		if (SpanTarget) { SpanTarget->Release(); SpanTarget = nullptr; }
 	}
 	// UNOFFICIAL 2026-11-14 GBufferView ([Main.Main.Quality] GBufferView, live, test only; needs GBufferV2): the G-buffer one channel at a time
-	// over the finished picture (after the post chain, EffectChain PostStep_RtSunDebug). 0 off; 1 albedo (linear, shown with a 1 / 2.2 curve);
+	// over the finished picture (after the post chain, EffectChain PostStep_GBufferView). 0 off; 1 albedo (linear, shown with a 1 / 2.2 curve);
 	// 2 shading normal (world axes as rgb; where the record has none, the smooth normal at a third of its brightness); 3 smooth normal
 	// (COLOR3); 4 roughness (grey; blue = none); 5 metal (orange over grey); 6 shading model as colours (1 object grey, 2 gear blue, 3 cloth
 	// purple, 4 land brown, 5 plants green, 6 skin pink, 7 grass light green, 8 hair yellow, 9 eye cyan, 10 unlit white); 7 specular bit
@@ -2231,7 +2216,7 @@ namespace CapturedNormals {
 		ViewPS = FullScreenShader(d, kPS, "GBufferView", ViewFailed);
 		if (ViewPS) Logger::Log("UNOFFICIAL GBufferView: the G-buffer viewer loaded ([Main.Main.Quality] GBufferView 1-11, test only)");
 	}
-	// After the post chain (EffectChain PostStep_RtSunDebug): over the whole target while [Main.Main.Quality] GBufferView is 1-11.
+	// After the post chain (EffectChain PostStep_GBufferView): over the whole target while [Main.Main.Quality] GBufferView is 1-11.
 	inline void ViewRender(IDirect3DDevice9* d, IDirect3DSurface9* target) {
 		if (!ViewPS || !target || !Texture || Data.x <= 0.0f) return;
 		const int view = TheSettingManager->GetSettingI("Main.Main.Quality", "GBufferView");

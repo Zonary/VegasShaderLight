@@ -263,12 +263,9 @@ public:
 		return LampFalloffAtStartup(LampFalloffMatch) ? "1" : "0";
 	}
 
-	// UNOFFICIAL 2026-10-29 ShadowContrast (ObjectTemplate.hlsl, [Shaders.ShadowsInteriors.Forward] ShadowContrast): compiled into the
-	// one-pass lamp shader only when above 0 at startup (as ShaderRecord::BuildDefines read it); then live.
-	static bool	ShadowContrastCompiledIn() {
-		static const bool on = TheSettingManager->GetSettingF("Shaders.ShadowsInteriors.Forward", "ShadowContrast") > 0.0f;
-		return on;
-	}
+	// UNOFFICIAL 2026-10-29 ShadowContrast (ObjectTemplate.hlsl): the lamp shadows' contrast. Native D3D9 fork (2026-11-27): never compiled
+	// in (no lamp shadows; [Shaders.ShadowsInteriors.Forward] went with them; 0, its default, was off).
+	static bool	ShadowContrastCompiledIn() { return false; }
 
 	void	UpdateConstants(), RegisterConstants(), UpdateSettings();
 };

@@ -1,5 +1,8 @@
 # Snow (falling snow, screen-space volume)
 
+**Native D3D9 fork (2026-11-28): no shadows.** The shadow effects (ShadowsExteriors, ShadowsInteriors, SunFar, PointShadows, CloudShadows, ContactHardening) are gone from this build. The roof test uses OrthoMap (`Ortho->Texture`), unchanged in look.
+
+
 ## 1. Purpose
 While it snows outdoors, the picture gets drifting snowflakes laid over the whole view. Flakes are drawn in layers at increasing distance from the camera, so near snow is large and sparse and far snow is fine and dense. A flake only shows where the sun's shadow map says the point is open to the sky, so snow falls through open air and stops at roofs and under overhangs. Each lit flake lightens the scene toward a sun-coloured tint. The rest of the picture is left alone.
 

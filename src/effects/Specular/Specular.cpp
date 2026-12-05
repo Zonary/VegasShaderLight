@@ -1,5 +1,4 @@
 #include "Specular.h"
-#include "../../core/RtPathTrace.h"	// UNOFFICIAL 2026-11-03 PTReplace (Replacing)
 #include "../../core/DxvkCompute.h"	// UNOFFICIAL 2026-10-25 (NVR DXVK)
 #include "../../core/RenderRect.h"	// UNOFFICIAL 2026-10-27 RenderScale v2
 
@@ -43,7 +42,6 @@ void SpecularEffect::RegisterTextures() {
 }
 
 bool SpecularEffect::ShouldRender() {
-	if (RtPathTrace::Replacing()) return false;	// UNOFFICIAL 2026-11-03 PTReplace: the path traced frame has its own highlights (PTSpecular)
 	return TheShaderManager->GameState.isExterior && !TheShaderManager->GameState.isUnderwater;
 };
 
@@ -53,7 +51,7 @@ bool SpecularEffect::ShouldRender() {
 void SpecularEffect::BindExtras(IDirect3DDevice9* Device, bool on) {
 	AmbientOcclusionEffect* ao = TheShaderManager->Effects.AmbientOcclusion;
 	IDirect3DTexture9* sky = on && ao ? ao->SkyReflectionTexture() : nullptr;
-	IDirect3DTexture9* sunFar = on && TheShaderManager->Effects.SunFar ? TheShaderManager->Effects.SunFar->FactorTexture() : nullptr;
+	IDirect3DTexture9* sunFar = nullptr;	// (SunFar went with the shadows)
 	if (D3DXHANDLE handle = Effect ? ParameterHandle(paramExtra, "NVR_SpecularExtra") : NULL) {
 		D3DXVECTOR4 extra(sky ? 1.0f : 0.0f, ao ? ao->SkyMinReflection : 0.1f, sunFar ? 1.0f : 0.0f, 0.0f);
 		Effect->SetVector(handle, &extra);

@@ -8,7 +8,7 @@
 #include "MixCheck.h"	// UNOFFICIAL 2026-10-30 NvrDxvkMixCheck
 #include <atomic>
 #include "ShaderWarmUp.h"
-#include "PointShadowForward.h"
+#include "GamePass.h"	// the game's render pass record (was PointShadowForward.h)
 #include "ManyLamps.h"	// UNOFFICIAL 2026-10-27 ManyLampsOnePass
 #include "DeferredLamps.h"	// UNOFFICIAL 2026-10-31 DeferredLamps
 #include "DeferredRenderer.h"	// UNOFFICIAL 2026-11-14 full deferred renderer phase 2
@@ -17,7 +17,6 @@
 #include "DeferredDistant.h"	// UNOFFICIAL 2026-11-14 DeferredDistant (DISTANT_GBUFFER for the far land)
 #include "LandLamps.h"	// UNOFFICIAL 2026-10-30 LandAllLamps
 #include "ShaderPrecompile.h"
-#include "LateInteriors.h"	// UNOFFICIAL 2026-11-16 fast-restart (a freed shader leaves the late list)
 #include "TestTools.h"	// NVR_TEST_TOOLS (FailShaders)
 #include "RegisterClash.h"	// UNOFFICIAL 2026-10-31 register-clash guard (X4500)
 #include <unordered_set>	// SetCT's once-only "not bound" notes
@@ -25,11 +24,8 @@
 #include "LinearPreDecode.h"	// UNOFFICIAL 2026-10-17
 #include "ReflMaterial.h"	// UNOFFICIAL 2026-10-20 MaterialAware reflections
 #include "AlphaHash.h"	// UNOFFICIAL 2026-11-03 SmoothCutouts (ALPHA_HASH_ON)
-#include "LandLight.h"	// UNOFFICIAL 2026-10-25 (SunFar)
-#include "ForwardCloudShadows.h"	// UNOFFICIAL 2026-11-04 ForwardCloudShadows (FORWARD_CLOUD_SHADOWS)
+#include "LandLight.h"	// UNOFFICIAL 2026-10-25
 #include "ShaderFallback.h"	// UNOFFICIAL 2026-11-12 ShaderFallback (a family too long for the driver goes without optional features)
-#include "RtSunShadows.h"	// UNOFFICIAL 2026-11-13 RT sun shadows' ForwardLookup (RT_SUN_FORWARD)
-#include "SunFadeDeferred.h"	// UNOFFICIAL 2026-11-15 fd-smoothsun (the forward records' SUN_CROSSFADE)
 #include "GameShaderPairs.h"	// UNOFFICIAL 2026-11-13 GameShaderPairs (a freed shader leaves its list of the game's shaders)
 // Small helpers for the shader loader: a template's define list is searched by name, and a held interface
 // is released and cleared in one step.
@@ -58,20 +54,6 @@ bool hasDefine(const ShaderTemplate& Template, const char* Name) {
 	return false;
 }
 
-// UNOFFICIAL 2026-11-16 fast-restart (core/ForwardCloudShadows.h): the preprocessed source holds the clouds' lookup (Includes/Shadow.hlsl
-// NVR_CloudSun, the land's NvrCloudSun, TerrainTemplate's vertex NVR_CloudSunVS, DeferredSun's): compiled into every outdoor record now.
-bool cloudCodeIn(ID3DXBuffer* source) {
-	if (!source) return false;
-	const char* text = (const char*)source->GetBufferPointer();
-	const char* end = text + source->GetBufferSize();
-	static const char key[] = "NVR_CloudSun";
-	static const char land[] = "NvrCloudSun";
-	return std::search(text, end, key, key + sizeof(key) - 1) != end || std::search(text, end, land, land + sizeof(land) - 1) != end;
-}
-bool overridesName(const D3DXMACRO* overrides, const char* name) {
-	for (const D3DXMACRO* o = overrides; o && o->Name; o++) if (!strcmp(o->Name, name)) return true;
-	return false;
-}
 
 // Logs the compiler's messages and gives them to RegisterClash (null: nothing).
 void logCompilerMessages(ID3DXBuffer* messages, const char* shaderName) {
@@ -168,21 +150,6 @@ bool ShaderProgram::FileExists(const char* FilePath) {
 /*
 * True when the cached preprocessed source is present and equal to this build's.
 */
-// UNOFFICIAL 2026-11-17 fast-restart (the bench, heavy settings: Wetness Effects, Puddles, MicroShadow and Terrain Blending): a record that runs
-// out of temp registers with the clouds' lookup compiled in (X4505) was compiled twice (default flags, PREFER_FLOW_CONTROL) and failed again
-// at EVERY start, about 5 s each on the main thread, before its build without the lookup loaded from the cache (NoCloud): a minute and more
-// per start with those settings. The failing text is written next to the cache entry; while the record's text is exactly that, LoadShader
-// and the compile workers go straight to the build without the lookup. Any change to the text (a setting, a new build) compiles it again.
-bool ShaderProgram::KnownCloudFailure(const std::string& PreprocessedPath, ID3DXBuffer* Source) {
-	return cloudCodeIn(Source) && CheckPreprocessResult((PreprocessedPath + ".nocloud").c_str(), Source);
-}
-void ShaderProgram::NoteCloudFailure(const std::string& PreprocessedPath, ID3DXBuffer* Source) {
-	if (!cloudCodeIn(Source)) return;
-	std::ofstream file(PreprocessedPath + ".nocloud", std::ios::out | std::ios::binary);
-	const std::string portable = PortableSource(Source);
-	file.write(portable.data(), portable.size());
-}
-
 // UNOFFICIAL 2026-11-24 fd-complete (ShaderRecord.h): a failed compile remembered by its exact text. Only a real compiler error is
 // remembered ("error X...": not an empty message, as an out-of-memory D3DX call in a crowded 32-bit address space can give), never the
 // register clash X4500 (RegisterClash handles that one at every start).
@@ -411,42 +378,9 @@ void ShaderRecord::BuildDefines(ShaderTemplate& Template, const D3DXMACRO* Overr
 
 	if (TheRenderManager->IsReversedDepth()) AppendDefine("REVERSED_DEPTH", "");
 
-	// Forward sun shadows. Read straight from the setting manager rather than from the
-	// ShadowsExteriors effect, because shaders can be loaded before that effect is built.
-	//
-	// This governs whether the forward path is compiled in at all, so that builds which do not
-	// want it pay nothing for it. Whether it RUNS is a separate, runtime decision made by
-	// TESR_ShadowForwardData -- see ShadowsExteriorEffect::UpdateSettings. Changing the setting
-	// alters the preprocessed source, so CheckPreprocessResult recompiles on next load.
-	const bool forwardShadows = TheSettingManager->GetSettingI("Shaders.ShadowsExteriors.Main", "ForwardShadows") != 0;
-	AppendDefine("FORWARD_SHADOWS", forwardShadows ? "1" : "0");
-
-	// UNOFFICIAL sun shadow cross-fade (SunSmoothing CrossFade): compiled in only when on, so that otherwise the
-	// shaders are exactly what they were. Read here for the same reason as FORWARD_SHADOWS; takes effect on restart.
-	// UNOFFICIAL optional contact-hardening sun shadows: compiled in only when on at startup, like SUN_CROSSFADE.
-	AppendDefine("CONTACT_HARDENING", TheSettingManager->GetSettingI("Shaders.ContactHardening.Status", "Enabled") &&
-		!ShaderFallback::Dropped(ShaderFallback::LandContactHardening, fallbackFamily) ? "1" : "0");	// (2026-11-12 ShaderFallback: the land's last drop)
-	// UNOFFICIAL 2026-10-22 CasterReachEverywhere, a TEST switch: CharacterShadowReach's slack cap (Includes/Shadow.hlsl ShadowSlackCap)
-	// compiled into every forward shader instead of the skin shaders only. Off (the default): the other shaders are exactly what they were.
-	AppendDefine("SHADOW_SLACK_CAP_ALL", TheSettingManager->GetSettingI("Shaders.ShadowsExteriors.Main", "CasterReachEverywhere") ? "1" : "0");
-	// UNOFFICIAL 2026-10-15: interior forward lamp shadows with smooth edges (Includes/PointShadowForward.hlsl)
-	AppendDefine("POINT_SHADOW_SMOOTH", TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "SmoothEdges") ? "1" : "0");
-	// UNOFFICIAL 2026-10-21 (deep/lampedge) EvenTaps: High/Ultra's extra taps spread evenly; MagnifiedSoftness above 0: lamp shadow edges
-	// at least that soft where the shadow map is magnified on screen. Each defined only when on, so that off the define list and the
-	// shaders are exactly what they were (the list is near its 38-entry cap: 29 + 6 template defines + these two).
-	if (TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "EvenTaps"))
-		AppendDefine("POINT_SHADOW_EVEN", "1");
-	// TexelFilter: the lamp shadows filtered as the sun's PCF (texel-aligned quadratic B-spline); MagnifiedSoftness is not needed with it
-	// (and not compiled in: the six-lamp shaders have no room for both).
-	const bool texelFilter = TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "TexelFilter") != 0;
-	if (texelFilter)
-		AppendDefine("POINT_SHADOW_TEXEL", "1");
-	else if (TheSettingManager->GetSettingF("Shaders.ShadowsInteriors.Forward", "MagnifiedSoftness") > 0.0f)
-		AppendDefine("POINT_SHADOW_MAG", "1");
-	// UNOFFICIAL 2026-10-28 RT lamp shadows (core/RtLampShadows.h): only when on at startup AND NVR DXVK can trace, so that otherwise
-	// the define list and the shaders are exactly what they were.
-	if (RtLampShadows::CompiledIn)
-		AppendDefine("POINT_SHADOW_RT", "1");
+	// Native D3D9 fork (2026-11-28): no sun or lamp shadows. The templates' shadow code is compiled out (0).
+	AppendDefine("FORWARD_SHADOWS", "0");
+	AppendDefine("CONTACT_HARDENING", "0");
 
 	// UNOFFICIAL CubeReflections (Includes/LiveCube.hlsl): metal and the env-map pass read the live surroundings cube only when
 	// compiled in, which is when either setting is above 0 at startup, so that otherwise those shaders are exactly what they were.
@@ -538,11 +472,6 @@ void ShaderRecord::BuildDefines(ShaderTemplate& Template, const D3DXMACRO* Overr
 		if (CapturedNormals::V2CompiledIn()) CapturedNormals::BumpCompiled = false;
 		if (CapturedNormals::PtCodesCompiled) AppendDefine("CAPTURED_PT", CapturedNormals::BumpCompiled ? "2" : "1");
 	}
-#if NVR_TEST_TOOLS
-	// UNOFFICIAL 2026-10-31 LampCapsCensus ([Main.Main.Misc], development builds; Includes/PointShadowForward.hlsl LAMP_CAPS_VIEW, the lamps without a
-	// shadow source as debug view 4): defined only when on at startup, so that otherwise the define list and the shaders are exactly as before.
-	if (TheSettingManager->GetSettingI("Main.Main.Misc", "LampCapsCensus")) AppendDefine("LAMP_CAPS_VIEW", "1");
-#endif
 
 	// UNOFFICIAL physical sky (Includes/Atmosphere.hlsl, SKY.pso): compiled in only when on at startup, so that otherwise the
 	// sky shader is exactly what it was. Its other settings are live (SkyShaders::UpdateSettings).
@@ -570,9 +499,6 @@ void ShaderRecord::BuildDefines(ShaderTemplate& Template, const D3DXMACRO* Overr
 	// UNOFFICIAL 2026-10-30 LandAllLamps (core/LandLamps.h, TerrainTemplate.hlsl): every land shader with lamps compiled for 24. Defined only
 	// when on at startup, so that otherwise the land shaders (and the cache's keys) are exactly as before.
 	if (LandLamps::CompiledIn()) AppendDefine("LAND_ALL_LAMPS", "1");
-	// UNOFFICIAL 2026-10-30 ShadowAtlas (core/ShadowAtlas.h, PointShadowForward.hlsl): the lamp shadows read from one octahedral atlas.
-	// Defined only when on at startup (otherwise the shaders and the cache's keys are as before).
-	if (PointShadowForward::AtlasWanted()) AppendDefine("POINT_SHADOW_ATLAS", "1");	// (P85: DXVK only, PointShadowForward::AtlasWanted)
 	// UNOFFICIAL 2026-10-17 UnlitShadowSkip (ObjectTemplate.hlsl SunShadowWanted): no forward sun-shadow lookups on object pixels whose
 	// bumped normal faces away from the sun (the sun adds exactly nothing there). Compile time, like LAMP_REACH_SKIP.
 	AppendDefine("UNLIT_SHADOW_SKIP", TheSettingManager->GetSettingI("Shaders.PBR.Main", "UnlitShadowSkip") ? "1" : "0");
@@ -652,9 +578,7 @@ void ShaderRecord::BuildDefines(ShaderTemplate& Template, const D3DXMACRO* Overr
 	// UNOFFICIAL 2026-11-16 FarCoverage (Includes/AlphaHash.hlsl AlphaCutCoverage): far cut-outs keep their coverage; likewise only when on at startup.
 	if (AlphaHash::CoverageCompiledIn()) AppendDefine("ALPHA_COVERAGE_ON", "1");
 
-	// (2026-11-15 fd-smoothsun) not while the deferred sun pass carries the fade itself (core/SunFadeDeferred.h): the forward records then
-	// keep their constant and sampler room (Terrain Blending, Wetness Effects, RT sun shadows' ForwardLookup) and take each step as it comes
-	AppendDefine("SUN_CROSSFADE", SunFadeDeferred::ForwardCrossFade() ? "1" : "0");
+	AppendDefine("SUN_CROSSFADE", "0");	// (native D3D9 fork: no sun shadows to cross-fade)
 
 	// Which skylighting model is compiled in. 0 = spherical harmonic irradiance, 1 = the older
 	// single directional sample. Compile time rather than a runtime branch: ps_3_0 flattens
@@ -663,32 +587,8 @@ void ShaderRecord::BuildDefines(ShaderTemplate& Template, const D3DXMACRO* Overr
 	AppendDefine("SKYLIGHTING_MODE",
 		TheSettingManager->GetSettingI("Shaders.PBR.Main", "SkylightingMode") ? "1" : "0");
 
-	// Shadow atlas encoding: 0 = VSM, 1 = EVSM2, 2 = EVSM4. Compile time for the same reason as
-	// above -- Shadow.hlsl's GetSunShadow and ShadowMap.pso both branch on it with #if, not a
-	// runtime read, since ps_3_0 would otherwise flatten all three variants into every shadowed
-	// pixel. Read straight from the setting manager rather than from the ShadowsExteriors
-	// effect, same reasoning as FORWARD_SHADOWS above.
-	//
-	// Must mirror ShadowsExteriorEffect::UpdateSettingsFromQuality's Quality -> Mode mapping:
-	// Quality 0/1 -> VSM, 2 -> EVSM2, 3 -> EVSM4. Quality 4 (Custom) reads Mode directly, same
-	// as UpdateSettingsFromQuality does for that case. Previously this was never defined, so it
-	// silently fell back to Shadow.hlsl's own "#ifndef SHADOW_FIXED_MODE -> 2" default: every
-	// shader was compiled assuming EVSM4 regardless of Quality, so GetSunShadow's
-	// "TESR_ShadowFormatData.x != SHADOW_FIXED_MODE" check only ever matched at Quality 3/Full,
-	// and forward shadows silently no-op'd (return unshadowed) at every other quality level.
-	// UNOFFICIAL 2026-10-27: always 3 (PCF), as ShadowsExteriorEffect::UpdateSettingsFromQuality forces it (user: "force pcf from now on
-	// no other options"); Quality and the old Mode setting no longer pick VSM / EVSM.
+	// The ortho map's caster shader (ShadowMap.pso) is built for the plain-depth format (the old PCF mode 3).
 	AppendDefine("SHADOW_FIXED_MODE", "3");
-	// UNOFFICIAL 2026-10-23 CharacterObjectReach: CharacterShadowReach's slack cap compiled into the object pixel shaders for the draws
-	// flagged as an actor's head, hair, face mask or headgear (ObjectTemplate.hlsl, Includes/Shadow.hlsl SHADOW_SLACK_CAP_ACTOR). Defined
-	// only when on, and last, so that off the list and the shaders are exactly what they were and it never pushes another define out.
-	if (TheSettingManager->GetSettingI("Shaders.ShadowsExteriors.Main", "CharacterObjectReach"))
-		AppendDefine("SHADOW_CHARACTER_OBJECTS", "1");
-	// UNOFFICIAL 2026-10-23 CharacterShadowMap ([Shaders.ShadowsExteriors.ShadowMaps]; Includes/Shadow.hlsl CharacterMapShadow): the
-	// player's own sun shadow map, read by the skin shaders and the object pixel shaders. Defined only when on, and last, as above.
-	// (ShadowsExteriorEffect::RegisterTextures reads the same setting for CharacterMapCompiled.)
-	if (TheSettingManager->GetSettingI("Shaders.ShadowsExteriors.ShadowMaps", "CharacterShadowMap"))
-		AppendDefine("CHARACTER_SHADOW_MAP", "1");
 	// UNOFFICIAL 2026-11-04 ForwardCloudShadows ([Shaders.VolumetricClouds.Main] ForwardShadows; Includes/Shadow.hlsl, core/ForwardCloudShadows.h): the
 	// volumetric clouds' shadow in the surface shaders. (2026-11-16 fast-restart, docs/next/FAST-RESTART.md) No define any more: Shadow.hlsl
 	// compiles it into every outdoor record and the setting switches it live, so neither it nor the clouds' own switch changes a shader's text.
@@ -710,10 +610,6 @@ void ShaderRecord::BuildDefines(ShaderTemplate& Template, const D3DXMACRO* Overr
 	// carries a shadow position in COLOR1, which DXVK does not clamp). Defined only when on, and last, as above.
 	if (DxvkCompute::DisplaceObjectsLayout())
 		AppendDefine("NVR_DISPLACE_OBJECTS", "1");
-	// UNOFFICIAL 2026-11-13 RT sun shadows' ForwardLookup (core/RtSunShadows.h; Includes/Shadow.hlsl RT_SUN_FORWARD): the sun lookup reads
-	// the traced visibility in Mode 1. Only with RT sun shadows on at startup on the DXVK fork. Defined only when on, and last, as above.
-	if (RtSunShadows::ForwardCompiled())
-		AppendDefine("RT_SUN_FORWARD", "1");
 
 }
 
@@ -733,7 +629,6 @@ ShaderRecord* ShaderRecord::LoadShader(const char* Name, const char* SubPath, Sh
 	// UNOFFICIAL 2026-11-12 ShaderFallback: the template as given, for the retry without an optional feature (BuildDefines fills Template)
 	const ShaderTemplate fallbackTemplate = Template;
 	bool retryFallback = false;
-	bool cloudRetry = false;	// UNOFFICIAL 2026-11-16 fast-restart: did not compile / was refused with the clouds' lookup: made again without it
 	// UNOFFICIAL 2026-11-18 ShaderFallback for compile failures: it did not compile (here, on a worker, or known from an earlier start), and
 	// whether that was X4505 (out of temp registers: the only failure a shorter shader cures; a typo in an edited include is not one). A
 	// record with levels of its own (a cache sub-folder or overrides: lamp shadows, light-free, NoCloud ...) is its caller's to shorten.
@@ -844,11 +739,8 @@ ShaderRecord* ShaderRecord::LoadShader(const char* Name, const char* SubPath, Sh
 			}
 		}
 
-		// (2026-11-17 fast-restart) this exact text did not compile with the clouds' lookup before: straight to the build without it (below)
-		const bool knownCloudFailure = !precompiled && (recompile || !function) && !overridesName(Overrides, "FORWARD_CLOUD_SHADOWS") && KnownCloudFailure(preprocessedPath, source);
-		if (knownCloudFailure) cloudRetry = compileFailed = true;
 		// (2026-11-24 fd-complete) this exact text failed to compile at an earlier start: not compiled again (the fallbacks below act as then)
-		const int knownFailure = !precompiled && (recompile || !function) && !knownCloudFailure ? KnownFailure(preprocessedPath, source) : 0;
+		const int knownFailure = !precompiled && (recompile || !function) ? KnownFailure(preprocessedPath, source) : 0;
 		if (knownFailure) {
 			compileFailed = true;
 			CompileOutOfRegisters = outOfRegisters = knownFailure == 2;
@@ -856,7 +748,7 @@ ShaderRecord* ShaderRecord::LoadShader(const char* Name, const char* SubPath, Sh
 			Logger::Log("UNOFFICIAL %s%s: this exact text did not compile at an earlier start (%s): not compiled again (any change to it compiles it again)",
 				SubPath ? SubPath : "", Name, knownFailure == 2 ? "X4505, out of temp registers" : "a compiler error");
 		}
-		if (!precompiled && (recompile || !function) && !knownCloudFailure && !knownFailure) {
+		if (!precompiled && (recompile || !function) && !knownFailure) {
 			// compile if option was enabled or compiled version not found
 			CompileProgress::Begin();
 			CompileProgress::NoteCurrent(Name);
@@ -890,9 +782,7 @@ ShaderRecord* ShaderRecord::LoadShader(const char* Name, const char* SubPath, Sh
 				registerClash = messages && strstr((const char*)messages->GetBufferPointer(), "X4500") != nullptr;
 			}
 			if (!binary && !registerClash) NoteFailure(preprocessedPath, source, messages ? (const char*)messages->GetBufferPointer() : nullptr);	// (2026-11-24 fd-complete)
-			if (!binary && !registerClash) cloudRetry = cloudCodeIn(source) && !overridesName(Overrides, "FORWARD_CLOUD_SHADOWS");	// (2026-11-16 fast-restart)
-			if (cloudRetry) NoteCloudFailure(preprocessedPath, source);	// (2026-11-17: not compiled again at the next start)
-			if (!binary && !cloudRetry) EffectStatus::Level(Name, "FAILED to compile (the game's own shader draws instead)", false);
+			if (!binary) EffectStatus::Level(Name, "FAILED to compile (the game's own shader draws instead)", false);
 			if (binary) {
 				function = binary->GetBufferPointer();
 				std::ofstream binaryFile(binaryPath, std::ios::out | std::ios::binary);
@@ -1050,17 +940,13 @@ ShaderRecord* ShaderRecord::LoadShader(const char* Name, const char* SubPath, Sh
 					// draws as a result: the line was "ERROR:", which no tool and no HEARTBEAT count picked up. D3DFail counts every one.
 					const bool ownLevels = CacheSubPath != nullptr || Overrides != nullptr;
 					EffectStatus::D3DFail(pixelProfile ? "CreatePixelShader refused a shader (too long for the driver)" : "CreateVertexShader refused a shader (too long for the driver)", (long)created);
-					// (2026-11-16 fast-restart) the clouds' lookup goes first, before any feature or level of the caller's: without it the record is
-					// exactly what it was before it was compiled in always (ForwardShadows off), and nothing visible is lost while it is off
-					cloudRetry = cloudCodeIn(source) && !overridesName(Overrides, "FORWARD_CLOUD_SHADOWS");
-					if (!ownLevels && !cloudRetry) retryFallback = ShaderFallback::OnRefused(Template.Name, runtimeSlots);
+					if (!ownLevels) retryFallback = ShaderFallback::OnRefused(Template.Name, runtimeSlots);
 					Logger::Log("%s Failed to create DirectX shader for %s (%s): the device refused it (hr 0x%08X), %u instruction slots (%u as the runtime counts them, cap %u%s)%s",
-						retryFallback || ownLevels || cloudRetry ? "[WARNING]" : "[ERROR]", Name, binaryPath.c_str(), (unsigned)created, slots, runtimeSlots,
+						retryFallback || ownLevels ? "[WARNING]" : "[ERROR]", Name, binaryPath.c_str(), (unsigned)created, slots, runtimeSlots,
 						ShaderFallback::Cap(!pixelProfile), overForcedCap ? ", forced by ShaderSlotCapOverride: the device was not asked" : "",
-						cloudRetry ? "; made again without the clouds' lookup (ForwardCloudShadows)" :
 						retryFallback ? "; its family is built again without an optional feature (ShaderFallback)" :
 						ownLevels ? "; a record with levels of its own: its caller decides" : ": the game's own shader draws instead");
-					if (!retryFallback && !ownLevels && !cloudRetry) EffectStatus::Level(Name, "REFUSED by the device (too long): the game's own shader draws instead", false);
+					if (!retryFallback && !ownLevels) EffectStatus::Level(Name, "REFUSED by the device (too long): the game's own shader draws instead", false);
 					ReportError(created);
 					delete record;
 					record = nullptr;
@@ -1071,38 +957,9 @@ ShaderRecord* ShaderRecord::LoadShader(const char* Name, const char* SubPath, Sh
 
 	loadClock.LogTime("ShaderRecord::LoadShader");
 
-	// (2026-11-16 fast-restart) a worker's compile that failed comes here with no bytecode and no record: the same test
-	if (!record && !retryFallback && !cloudRetry && !binary && source && !registerClash) {
-		cloudRetry = cloudCodeIn(source) && !overridesName(Overrides, "FORWARD_CLOUD_SHADOWS");
-		if (cloudRetry && !KnownCloudFailure(preprocessedPath, source)) NoteCloudFailure(preprocessedPath, source);	// (2026-11-17)
-	}
 	for (ID3DXBuffer* buffer : { source, binary, messages })
 		if (buffer) buffer->Release();
-	// UNOFFICIAL 2026-11-16 fast-restart (core/ForwardCloudShadows.h): with the clouds' lookup it did not compile or the device refused it: the
-	// same record without it (FORWARD_CLOUD_SHADOWS 0: exactly as it was built before the lookup was compiled in always), in its own cache
-	// folder (Cache\NoCloud\...). If that loads, ForwardShadows works as off this session (so no surface goes without the clouds' shadow).
-	if (cloudRetry) {
-		std::vector<D3DXMACRO> cloudOff;
-		for (const D3DXMACRO* o = Overrides; o && o->Name; o++) cloudOff.push_back(*o);
-		cloudOff.push_back({ "FORWARD_CLOUD_SHADOWS", "0" });
-		cloudOff.push_back({ NULL, NULL });
-		const std::string sub = std::string("NoCloud\\") + (CacheSubPath ? CacheSubPath : SubPath ? SubPath : "");
-		Logger::Log("[WARNING] UNOFFICIAL ForwardCloudShadows: %s%s did not %s with the clouds' lookup compiled in: made again without it", SubPath ? SubPath : "",
-			Name, binary ? "load" : "compile (known from an earlier start, or now)");
-		ShaderRecord* plain = LoadShader(Name, SubPath, fallbackTemplate, sub.c_str(), cloudOff.data());
-		if (plain) ForwardCloudShadows::NoteMissing(Name);
-		// UNOFFICIAL 2026-11-18 (a co-developer: terrain blending + Puddles on DXVK, X4505): it did not compile without the lookup either.
-		// As a refused shader: its family loses the next optional feature (ShaderFallback order) and this one is made again; only when
-		// nothing is left does the game's own shader draw it. (Before, the land with those settings was the game's: no feature was dropped
-		// for a compile failure, and the deferred land record, made only after this one, was never tried.)
-		else if (compileFailed && !callerLevels && CompileOutOfRegisters && ShaderFallback::OnCompileFailed(fallbackTemplate.Name)) {	// (the NoCloud build's own X4505)
-			Logger::Log("[WARNING] %s did not compile with the clouds' lookup or without it (X4505 above: out of temp registers): its family is built again without an optional feature (ShaderFallback)", Name);
-			FallbackPrepareFamily(fallbackTemplate.Name);
-			return LoadShader(Name, SubPath, fallbackTemplate, CacheSubPath, Overrides);
-		}
-		return plain;
-	}
-	// (2026-11-18) the same for a record without the clouds' lookup in its source
+	// (2026-11-18) it did not compile, out of temp registers: its family loses an optional feature (ShaderFallback) and it is made again
 	if (!record && !retryFallback && compileFailed && outOfRegisters && !callerLevels && ShaderFallback::OnCompileFailed(fallbackTemplate.Name)) {
 		Logger::Log("[WARNING] %s did not compile (X4505 above: out of temp registers): its family is built again without an optional feature (ShaderFallback)", Name);
 		retryFallback = true;
@@ -1143,7 +1000,6 @@ void ShaderRecord::CreateCT(ID3DXBuffer* ShaderSource, ID3DXConstantTable* Const
 		ConstantTable->GetConstantDesc(handle, &constDesc, &descCount);
 		if (!strcmp(constDesc.Name, "SunDir") && constDesc.RegisterSet == D3DXRS_FLOAT4 && constDesc.RegisterIndex == 18) sunDir18 = true;
 		if (!strcmp(constDesc.Name, "TESR_TerrainSkyData")) terrainSky = true;
-		if (!strcmp(constDesc.Name, "NVR_CloudSun") || !strcmp(constDesc.Name, "NVR_CloudSunVS")) CloudSunReg = true;	// UNOFFICIAL 2026-11-04 ForwardCloudShadows
 		if (memcmp(constDesc.Name, "TESR_", 5) != 0) continue; // Only treat constants named with TESR prefix
 		if (constDesc.RegisterSet == D3DXRS_FLOAT4) newFloats++;
 		if (constDesc.RegisterSet == D3DXRS_SAMPLER) newSamplers++;
@@ -1152,7 +1008,6 @@ void ShaderRecord::CreateCT(ID3DXBuffer* ShaderSource, ID3DXConstantTable* Const
 	TextureShaderValuesCount += newSamplers;
 
 	IsLandLight = sunDir18 && terrainSky && Name && strstr(Name, ".pso");
-	CloudSunFoliage = CloudSunReg && Name && (!_strnicmp(Name, "GRASS", 5) || !_strnicmp(Name, "STLEAF", 6));	// UNOFFICIAL 2026-11-16 fast-restart
 
 	TimeLogger tableClock;
 	// Arrays only for the kinds the shader has (a shader without TESR_ samplers keeps a null table).
@@ -1329,9 +1184,6 @@ void ShaderRecord::SetCT() {
 	// UNOFFICIAL 2026-10-25 (LandLight.h): the light vector the last land draw lit with, then this bind's own turn.
 	if (LandLight::Pending) LandLight::Read();
 	if (IsLandLight) LandLight::Pending = true;
-	// UNOFFICIAL 2026-11-04 ForwardCloudShadows: the clouds' constants with the shader, not only in the object pass hook: draws that do not
-	// come through RenderPassStandardHook (and the land's lamp-shadow constants, c168-c172, PointShadowForward::BindTerrain) left c169 stale.
-	if (CloudSunReg) ForwardCloudShadows::ForShader(TheRenderManager->device, CloudSunFoliage);
 
 	// Pixel records start from empty stages (vertex records leave them alone).
 	for (int stage = 0; ClearSamplers && stage < 16; stage++) TheRenderManager->renderState->SetTexture(stage, nullptr);
@@ -1523,16 +1375,6 @@ void NiD3DPixelShaderEx::SetupShader(IDirect3DPixelShader9* BoundHandle) {
 		}
 	}
 
-	// UNOFFICIAL 2026-10-30 RT lamp shadows ExteriorForward: outdoors, the lit shader's lamp-shadow record while the traced lamps are live
-	if (PointShadowForward::ExteriorActive && Player->GetWorldSpace()) {
-		auto found = PointShadowForward::ExteriorRecords.find(this);
-		if (found != PointShadowForward::ExteriorRecords.end()) {
-			ShaderHandle = found->second->ShaderHandle;
-			ShaderRecordPixel::Current = found->second;
-			if (BoundHandle != ShaderHandle) found->second->SetCT();
-			return;
-		}
-	}
 	// UNOFFICIAL 2026-11-14 full deferred renderer (core/DeferredRenderer.h): every lit family's deferred record while the main list's G-buffer is
 	// bound (indoors; mode 2 outdoors too once DeferredSun is ready). Off: nothing.
 	if (ShaderRecordPixel* deferred = DeferredRenderer::Live ? DeferredRenderer::Choose(this, Player->GetWorldSpace() != nullptr) : nullptr) {
@@ -1577,39 +1419,8 @@ void NiD3DPixelShaderEx::SetupShader(IDirect3DPixelShader9* BoundHandle) {
 		ShaderHandle = record->ShaderHandle;
 		ShaderRecordPixel::Current = record;
 		if (BoundHandle != ShaderHandle) record->SetCT();
-		if (GpuTimer::Enabled && !inWorldspace && record->PointShadowForward) InteriorRecordCensus::Count(Name, CapturedNormals::InSpan);	// (2026-11-16 fast-restart, log only)
 	}
 	else useGameShader();
-}
-
-// UNOFFICIAL 2026-11-16 fast-restart (core/LateInteriors.h): the Interior-record census, log only (F10 on).
-namespace InteriorRecordCensus {
-	static std::unordered_map<std::string, unsigned long long> ByName;
-	static unsigned long long Binds = 0, InSpan = 0, Swaps = 0;
-	static unsigned Frames = 0, LiveFrames = 0;
-	void Count(const char* shaderName, bool inSpan) {
-		Binds++;
-		if (inSpan) InSpan++;
-		if (shaderName) ByName[shaderName]++;
-	}
-	void Swap() { Swaps++; }
-	void Frame(bool interior, bool rendererLive) {
-		if (!GpuTimer::Enabled || !interior) { Frames = LiveFrames = 0; Binds = InSpan = Swaps = 0; ByName.clear(); return; }
-		if (rendererLive) LiveFrames++;
-		if (++Frames < 240) return;
-		std::vector<std::pair<unsigned long long, std::string>> top;
-		for (const auto& [name, n] : ByName) top.emplace_back(n, name);
-		std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-		std::string names;
-		for (size_t i = 0; i < top.size() && i < 16; i++) {
-			char item[64]; sprintf_s(item, "%s%s %.1f", i ? ", " : "", top[i].second.c_str(), top[i].first / (double)Frames);
-			names += item;
-		}
-		Logger::Log("INTERIOR RECORDS %u frames indoors (the deferred renderer live in %u), per frame: Interior-record binds %.1f (inside the G-buffer span %.1f, "
-			"outside it %.1f), blended draws swapped to an Interior record %.2f; %u shaders bound one: %s", Frames, LiveFrames, Binds / (double)Frames,
-			InSpan / (double)Frames, (Binds - InSpan) / (double)Frames, Swaps / (double)Frames, (unsigned)top.size(), names.empty() ? "none" : names.c_str());
-		Frames = LiveFrames = 0; Binds = InSpan = Swaps = 0; ByName.clear();
-	}
 }
 
 
@@ -1628,7 +1439,6 @@ ShaderRecordPixel* NiD3DPixelShaderEx::GetShaderRecord(ShaderRecordType Variant)
 void __fastcall NiD3DPixelShaderEx::Free(NiD3DPixelShaderEx* Shader) {
 	if (!ShaderOwnership::Ours(Shader)) { ThisCall(0xE89970, Shader); return; }	// (2026-11-03) as the vertex version
 	ShaderOwnership::Forget(Shader);
-	LateInteriors::Forget(Shader);	// UNOFFICIAL 2026-11-16 fast-restart (its lamp-shadow records are not made later)
 	GameShaderPairs::Forget(Shader->ShaderHandleBackup);	// UNOFFICIAL 2026-11-13 (its handle goes with it)
 	Shader->DisposeShader();
 	if (ShaderCollection* family = TheShaderManager->GetShaderCollection(Shader->Name)) {

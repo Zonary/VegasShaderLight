@@ -84,10 +84,10 @@ bool UnderwaterEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* Re
 	// TESR_NormalsBuffer the normals', TESR_PointShadowBuffer the exterior shadows').
 	auto combineDepth = TheShaderManager->Effects.CombineDepth;
 	auto normals = TheShaderManager->Effects.Normals;
-	auto shadows = TheShaderManager->Effects.ShadowsExteriors;
+	OrthoMap* ortho = TheShaderManager->Ortho;	// (its 1x1 "no shadow" TESR_PointShadowBuffer)
 	IDirect3DBaseTexture9* depth = combineDepth ? combineDepth->Textures.CombinedDepthTexture : nullptr;
 	IDirect3DBaseTexture9* normalsTexture = normals ? normals->Textures.NormalsTexture : nullptr;
-	IDirect3DBaseTexture9* shadowMap = shadows ? shadows->Textures.ShadowPassTexture : nullptr;
+	IDirect3DBaseTexture9* shadowMap = ortho ? ortho->NoShadowTexture : nullptr;
 	IDirect3DBaseTexture9* blueNoise = ExtFileTexture("TESR_BlueNoiseSampler");
 	IDirect3DBaseTexture9* caustics = ExtFileTexture("TESR_CausticsSampler");
 	if (!depth || !normalsTexture || !shadowMap || !blueNoise || !caustics || !TheTextureManager->SourceTexture || !TheTextureManager->RenderedTexture) return false;

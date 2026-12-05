@@ -169,11 +169,9 @@ public:
 		int		Albedo = 0;			// RRAlbedo: 0 flat grey 0.5, 1 the picture's own chroma at a fixed luminance, 2 TESR_AlbedoBuffer where written (2026-10-31 AlbedoBuffer)
 		float	Roughness = 0.6f;	// RRRoughness [0-1]: where no TESR_MaterialBuffer roughness exists
 		int		Normals = 0;		// RRNormals: 0 camera-relative world space, 1 view space
-		bool	MirrorMotion = false;	// UNOFFICIAL 2026-11-15 (rt-denoise-inputs) [Main.Main.RayTracing] RRMirrorMotion: PSR motion at flat path-traced mirrors
 	};
 	RRSettingsStruct	RRSettings;
 	bool				rrAlbedoMissingLogged = false;	// UNOFFICIAL 2026-10-31 AlbedoBuffer: RRAlbedo 2 without the buffer, said once
-	float				rrPtGuideMode = 0.0f;	// UNOFFICIAL 2026-11-07 (ptaaa-denoiser) the guides from the path tracer: 0 none, 1 diffuse, 2 + specular (each change logged)
 	// True when this frame's RR point will try: RR wanted and ready, and the frame checks known at the start of the pre-tonemap chain pass
 	// (the frame chain by its setting: it begins later). Asked once a frame there, before the RT point (ShaderManager.cpp), and handed to
 	// the upscaler (Upscaler::RayReconstructionPlan) for the RT denoisers' WantsRaw; the RR point runs only in a frame this said yes to.
@@ -259,10 +257,6 @@ private:
 	ID3D9NvrExtPipeline*	rrGuides = nullptr;
 	ExtPass			rrComposite;
 	ExtUniformBuffer	rrPrepUniforms, rrGuidesUniforms;
-	ID3D9NvrExtPipeline*	rrGuidesMirror = nullptr;	// UNOFFICIAL 2026-11-15 (rt-denoise-inputs) DlssRRGuides-mirror.spv (RRMirrorMotion), made on its first use
-	ExtUniformBuffer	rrGuidesMirrorUniforms;
-	bool		rrMirrorTried = false;
-	UInt32		rrMirrorLogs = 0;
 	bool		rrTried = false;		// RR's pipelines created (or failed) once
 	bool		rrFailed = false;		// RR is off for the session (logged)
 	UInt32		rrLogged = 0;			// the frame checks' reasons already logged (each once)

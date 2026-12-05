@@ -138,7 +138,6 @@ public:
 	void					ReloadShaders();	// UNOFFICIAL 2026-10-25 (test only): every replaced game shader loaded again ('reloadshaders')
 	ShaderCollection*		GetShaderCollection(const char* shaderName);
 	float					GetTransitionValue(float dayValue, float nightValue, float interiorValue);
-	bool					ShouldRenderShadowMaps();	// whether the shadow pass runs this frame
 	void					RenderEffects(IDirect3DSurface9* renderTarget);
 	void					RenderEffectsPreTonemapping(IDirect3DSurface9* renderTarget);
 	void					RenderEffectToRT(IDirect3DSurface9* renderTarget, EffectRecord* effect, bool clearRenderTarget, UINT techniqueIndex = 0);
@@ -150,14 +149,9 @@ public:
 	void					PreStep_SceneInProbes(ChainContext& ctx);
 	void					PreStep_DepthAndNormals(ChainContext& ctx);
 	void					PreStep_ObjectMotion(ChainContext& ctx);
-	void					PreStep_LampVisibility(ChainContext& ctx);
 	void					PreStep_DepthNormalProbes(ChainContext& ctx);
-	void					PreStep_SunDepthFit(ChainContext& ctx);
 	void					PreStep_OrthoProbe(ChainContext& ctx);
-	void					PreStep_ShadowPlan(ChainContext& ctx);
-	void					PreStep_RtCore(ChainContext& ctx);
-	void					PreStep_ShadowPasses(ChainContext& ctx);
-	void					PreStep_SunFarFactor(ChainContext& ctx);
+	void					PreStep_BackDepth(ChainContext& ctx);
 	void					PreStep_ChainBegin(ChainContext& ctx);
 	void					PreStep_MaterialCapture(ChainContext& ctx);
 	void					PreStep_SkinScattering(ChainContext& ctx);
@@ -165,7 +159,6 @@ public:
 	void					PreStep_VolumetricClouds(ChainContext& ctx);
 	void					PreStep_AmbientLightTakeover(ChainContext& ctx);
 	void					PreStep_CompositePlan(ChainContext& ctx);
-	void					PreStep_ShadowApply(ChainContext& ctx);
 	void					PreStep_CoverMapUpdate(ChainContext& ctx);
 	void					PreStep_SnowAccumulation(ChainContext& ctx);
 	void					PreStep_AmbientOcclusion(ChainContext& ctx);
@@ -209,8 +202,7 @@ public:
 	void					PostStep_Bodycam(ChainContext& ctx);
 	void					PostStep_Dream(ChainContext& ctx);
 	void					PostStep_SkyDither(ChainContext& ctx);
-	void					PostStep_SunDepthFitView(ChainContext& ctx);
-	void					PostStep_RtSunDebug(ChainContext& ctx);
+	void					PostStep_GBufferView(ChainContext& ctx);
 	void					PostStep_Debug(ChainContext& ctx);
 	void					PostStep_CoverMapDebug(ChainContext& ctx);
 	void					PostStep_FlickerWatch(ChainContext& ctx);
@@ -244,12 +236,6 @@ public:
 		SpecularEffect*			Specular;
 		SnowEffect*				Snow;
 		SnowAccumulationEffect*	SnowAccumulation;
-		ShadowsExteriorEffect*	ShadowsExteriors;
-		ShadowsInteriorsEffect*	ShadowsInteriors;
-		PointShadowsEffect*		PointShadows;
-		PointShadows2Effect*	PointShadows2;
-		SunShadowsEffect*		SunShadows;
-		SunFarEffect*			SunFar;				// UNOFFICIAL 2026-10-19: the land's and the clouds' shadows (SunFar.h)
 		UnderwaterEffect*		Underwater;
 		VolumetricFogEffect*	VolumetricFog;
 		WaterLensEffect*		WaterLens;
@@ -301,6 +287,7 @@ public:
 	};
 
 	EffectsStruct			Effects;		// filled by RegisterEffect at startup
+	OrthoMap*				Ortho = nullptr;	// the top-down map (core/OrthoMap.h): made in Initialize, before the effects
 	ShadersStruct			Shaders;		// filled by RegisterShaderCollection at startup
 	EffectsList				EffectsNames;	// lookup by name for the menu and commands
 	ShaderList				ShaderNames;	// (families, likewise)
@@ -326,11 +313,10 @@ public:
 	D3DXVECTOR4				VolumetricData;		// xyz march light position, w first person strength floor
 	D3DXMATRIX				SpotLightWorldToLightMatrix[SpotLightsMax];
 	D3DXVECTOR4				LightPosition[TrackedLightsMax],
-							LightColor[TrackedLightsMax + ShadowCubeMapsScreen],	// PointShadows.fx TESR_LightColor[24]: 12 shadow lamps, then the tracked ones
+							LightColor[TrackedLightsMax + ShadowCubeMapsScreen],	// TESR_LightColor[24]: 12 unused (the old shadow lamps, zero), then the tracked ones
 							LightAttenuation[TrackedLightsMax];
-	D3DXVECTOR4				BatchLightPosition[ShadowCubeMapsMax];	// UNOFFICIAL ExteriorLightPoints: every shadow slot's lamp (w radius)
-	D3DXVECTOR4				BatchLightColor[ShadowCubeMapsMax];		// ... and colour (w dimmer); zero = none
-	void					RenderPointShadowBatches();
-	D3DXVECTOR4				ExtraLights[ExtraLightsMax];	// UNOFFICIAL: PointShadows.fx TESR_ExtraLights: position, w = radius x 8 + weight (0 ends the list)
+	// A lamp's reach in the tracked list (w of LightPosition): the game's radius times this (the old [Shaders.ShadowsInteriors.Main]
+	// LightRadiusMult default; the shadows that read the setting are gone).
+	static constexpr float	LampReachMult = 1.5f;
 };
 

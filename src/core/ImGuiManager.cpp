@@ -15,13 +15,6 @@
 #include "FailOnce.h"	// UNOFFICIAL 2026-11-02 RetryFailedEffects: the status bar lists the parts switched off
 #include "InstallCheck.h"	// 2026-11-03: the install self-check (main-menu notice, Help > Install check, Copy bug report)
 #include "DeepProbe.h"		// UNOFFICIAL 2026-11-21: Help > Performance probe... (full DLL/script/draw census)
-#include "RtCore.h"			// 2026-11-05: the Ray tracing page's status lines
-#include "RtSunShadows.h"
-#include "RtLampShadows.h"
-#include "RtPathTrace.h"
-#include "RtAmbient.h"
-#include "RtFogVisibility.h"	// UNOFFICIAL 2026-11-13: the Ray tracing page's "Light shafts" status line
-#include "PtApplies.h"	// UNOFFICIAL 2026-11-12: what each effect does while the path traced picture replaces the scene (the notes)
 #include "../effects/Reflections/Reflections.h"
 #include "../effects/AmbientOcclusion/AmbientOcclusion.h"
 #include "../effects/AmbientLight/AmbientLight.h"
@@ -34,13 +27,11 @@
 #include <algorithm>
 #include <share.h>	// _SH_DENYNO (Copy bug report reads the open log)
 #include "ShaderFallback.h"	// UNOFFICIAL 2026-11-12 ShaderFallback: its notices, shown with the install check's
-#include "SunFadeDeferred.h"	// UNOFFICIAL 2026-11-15 fd-smoothsun (the SunSmoothing notes)
 #include "ShelvedEffects.h"	// UNOFFICIAL 2026-11-16: shelved effects have no page, row or search entry in a release build
 #include "SettingForce.h"	// UNOFFICIAL 2026-11-16: keys the deferred renderer sets (on or off) show greyed, at the value in effect
 #include "CompileProgress.h"	// UNOFFICIAL 2026-11-20: close startup shader-compile overlay once the first frame arrives
 #include "DistantLandProto.h"	// UNOFFICIAL 2026-11-25 device reset release
 #include "DistantLandTerrain.h"	// UNOFFICIAL 2026-11-25 device reset release
-#include "MaterialSSSProto.h"	// UNOFFICIAL 2026-11-25 device reset release
 #include "DxvkLoader.h"
 
 // The settings overlay (ImGui on the game's D3D9 device). Layout, top to bottom: a menu bar (File / View / Tools and the
@@ -77,7 +68,6 @@ namespace {
 		bool devOptions = false;		// UNOFFICIAL 2026-10-25: [Main.Menu.Developer] DeveloperOptions, read every drawn frame
 		bool advanced = false;			// 2026-11-05: [Main.Menu.Developer] AdvancedSettings, read every drawn frame
 		bool showInternal = false;		// UNOFFICIAL 2026-11-12: [Main.Menu.Developer] ShowInternal (typed into the settings file), read every drawn frame
-		bool ptNotes = true;			// UNOFFICIAL 2026-11-12: [Main.Menu.Developer] PathTracingNotes (View > Path tracing notes), read every drawn frame
 		bool devWarnAsk = false;		// UNOFFICIAL 2026-11-12: View > Developer options was switched on: open its warning next to the main window
 		bool devWarned = false;			// that warning was answered with "Show them" this session (it is shown once)
 		bool testResetAsk = false;		// UNOFFICIAL 2026-11-12: View > Reset test and internal settings was picked: open its box
@@ -288,12 +278,6 @@ static void RevertSessionValues() {
 static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 	// A console command posted by Dev Tools runs here, outside any frame (see MenuTools.cpp)
 	if (MenuTools::HandleWindowMessage(msg, lParam)) return 0;
-
-	// UNOFFICIAL 2026-11-07 (rt-shutdown): the window closing (Alt+F4, the X, Windows logging off) may end the game without xNVSE's
-	// ExitGame messages: the RT helper's shutdown first (RtCore::Shutdown; nothing when RT never ran, ~5 s at most). These arrive
-	// through the game's message pump on its main thread, outside a frame. (A WM_CLOSE the game then ignored leaves RT off.)
-	if (msg == WM_CLOSE || msg == WM_DESTROY || (msg == WM_ENDSESSION && wParam))
-		RtCore::Shutdown(msg == WM_CLOSE ? "the game window is closing (WM_CLOSE)" : msg == WM_DESTROY ? "the game window is closing (WM_DESTROY)" : "Windows is ending the session");
 
 	if (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE) SetOverlayVisible(false);
 
@@ -564,7 +548,6 @@ static bool FollowDeviceState() {
 			ImGui_ImplDX9_InvalidateDeviceObjects();
 			DistantLandTerrain::OnDeviceLost();
 			DistantLandProto::ReleaseDefaultPool();
-			MaterialSSSProto::ReleaseDefaultPool();
 		}
 		gOverlay.deviceLost = true;
 		return false;
@@ -622,16 +605,12 @@ static bool ShouldHideSection(const std::string& name) {
 // Keys never drawn as rows: the old text menu's colours (TextColor*, TextShadow*), the LUT names (the LUT page has pickers for
 // them), the New-in-patch and developer lists, and the sidebar width (set by dragging the sidebar's edge).
 static bool ShouldHideKey(const char* key) {
-	// 2026-11-11: the path tracer's three internal comparison keys, and the key that shows them (RtPathTrace.h InternalTools)
-	if (!strcmp(key, "InternalTools")) return true;
-	if ((!strcmp(key, "ReferencePT") || !strcmp(key, "PTReplace") || !strcmp(key, "PTDenoise")) && !RtPathTrace::InternalTools()) return true;
 	if (!strncmp(key, "TextColor", 9) || !strncmp(key, "TextShadow", 10)) return true;
 	static const std::unordered_set<std::string> kRowless = {
 		"DayLUT", "NightLUT", "InteriorLUT",
 		"NewSince", "NewInclude", "NewExclude", "NewDiagnostics",
 		"DevOnly", "SidebarWidth",
 		"Internal", "ShowInternal",	// UNOFFICIAL 2026-11-12: the Internal list and the file-only key that shows its settings
-		"RTInteriors", "RTExteriors",	// UNOFFICIAL 2026-11-15: the RT master switches, drawn at the top of the Ray tracing page (DrawRtSpaceSwitches)
 	};
 	return kRowless.count(key) != 0;
 }
@@ -764,17 +743,15 @@ struct PickerWrites {
 
 static const char* const kScopeAllEffects = "Main.Main.Misc:RenderEffects";
 static const char* const kScopeMaxQuality = "Main.Main.Quality:MaxQuality";
-static const char* const kScopeAoMode = "@AmbientLight, @AmbientOcclusion, Shaders.AmbientOcclusion.RT:Enabled, Shaders.AmbientOcclusion.RT:OcclusionOnD3D9, "
-	"Shaders.AmbientOcclusion.GTAO:Enabled";
-static const char* const kScopeSkyMode = "Shaders.AmbientOcclusion.Skylighting:Enabled, Shaders.AmbientOcclusion.RT:Sky";
-static const char* const kScopeGiMode = "@AmbientLight, @BounceLight, Shaders.AmbientLight.Main:ComputeGI, Shaders.AmbientOcclusion.RT:GI, "
+static const char* const kScopeAoMode = "@AmbientLight, @AmbientOcclusion, Shaders.AmbientOcclusion.GTAO:Enabled";
+static const char* const kScopeSkyMode = "Shaders.AmbientOcclusion.Skylighting:Enabled";
+static const char* const kScopeGiMode = "@AmbientLight, @BounceLight, Shaders.AmbientLight.Main:ComputeGI, "
 	"Shaders.AmbientLight.Main:GridBounce, Shaders.AmbientLight.Main:GridLamps";
 static const char* const kScopeAaMode = "Main.Main.ReducedQuality:FXAA, @SMAA, @TAA, Shaders.TAA.FSR:Enabled, Shaders.TAA.DLSS:Enabled";
 
 // Kept in the file for old setups but read by nothing (the code that read them is commented out): drawn greyed, not hidden.
 static bool IsInertSetting(const char* section, const char* key) {
-	const bool shadowMaps = !strcmp(section, "Shaders.ShadowsExteriors.ShadowMaps");
-	return shadowMaps && (!strcmp(key, "Mipmaps") || !strcmp(key, "Anisotropy"));
+	return false;	// (none now: the sun shadow maps' Mipmaps / Anisotropy went with the shadows)
 }
 
 // A tooltip of wrapped text, about 28 characters of the current font wide per em.
@@ -803,21 +780,8 @@ static const RestartSetting kRestartSettings[] = {
 	{ "Main.Main.Performance",                "ParallelShaderCompile", RestartRule::Changed },
 	{ "Main.Main.Performance",                "ShaderWarmUp",       RestartRule::Changed },	// runs once, at the main menu
 	{ "Main.Main.Performance",                "SlimDepthBuffer",    RestartRule::Changed },	// depth texture format (CombineDepth)
-	{ "Shaders.ShadowsExteriors.Main",        "ForwardShadows",     RestartRule::TurnOn },
-	{ "Shaders.ShadowsExteriors.SSShadows",   "Enabled",            RestartRule::TurnOn },	// UNOFFICIAL 2026-11-26 Bottled Shaders / Bend SSS texture at start
 	{ "Main.Main.Performance",                "NvrDxvkDisplacement", RestartRule::TurnOn },	// land shaders registered as they load ([Shaders.Terrain.Displacement] Enabled is live)
-	{ "Shaders.ShadowsExteriors.SunSmoothing","CrossFade",          RestartRule::Changed },
-	{ "Shaders.ShadowsExteriors.SunSmoothing","DeferredFade",       RestartRule::TurnOn },	// UNOFFICIAL 2026-11-15 fd-smoothsun (compiled into the deferred sun pass at startup)
-	{ "Shaders.ContactHardening.Status",      "Enabled",            RestartRule::TurnOn },
-	{ "Shaders.ShadowsInteriors.Forward",     "Enabled",            RestartRule::TurnOn },	// hooks + shader overrides at start
-	{ "Shaders.ShadowsInteriors.Forward",     "SmoothEdges",        RestartRule::Changed },
-	{ "Shaders.ShadowsInteriors.Forward",     "EvenTaps",           RestartRule::Changed },	// POINT_SHADOW_EVEN (deep/lampedge)
-	{ "Shaders.ShadowsInteriors.Forward",     "MagnifiedSoftness",  RestartRule::TurnOn },	// POINT_SHADOW_MAG when above 0 at start; 0 is live
-	{ "Shaders.ShadowsInteriors.Forward",     "TexelFilter",        RestartRule::Changed },	// POINT_SHADOW_TEXEL (deep/lampedge)
-	{ "Shaders.ShadowsInteriors.RT",          "Enabled",            RestartRule::Changed },	// POINT_SHADOW_RT (RtLampShadows.h); Live is live
-	{ "Shaders.ShadowsInteriors.Main",        "ShadowCubeMapSize",  RestartRule::Changed },	// cube maps made at start (ShadowManager)
 	{ "Shaders.AmbientLight.Main",           "LowScaleFullRes",    RestartRule::Changed },	// UNOFFICIAL 2026-11-01: buffers made at start (AmbientLight.cpp EnsureBuffers)
-	{ "Shaders.ShadowsInteriors.Atlas",       "NearCubeSize",       RestartRule::Changed },	// UNOFFICIAL 2026-11-01: cube slots 0-7 made at start (ShadowsExterior.cpp)
 	{ "Shaders.PBR.Main",                     "LampReachSkip",      RestartRule::Changed },
 	{ "Shaders.PBR.Main",                     "UnlitShadowSkip",    RestartRule::Changed },
 	{ "Shaders.PBR.Main",                     "SmithCorrelated",    RestartRule::Changed },
@@ -857,9 +821,6 @@ static const RestartSetting kRestartSettings[] = {
 	{ "Shaders.Skin.Main",                    "OverrideVanillaPlusSkin", RestartRule::Changed },	// picks the SKIN shader files at start (with Vanilla Plus Skin installed)
 	// UNOFFICIAL 2026-11-07 (perf-ptcost) the path tracer's images made at the RT helper's start (RtPathTrace.cpp Setup): turned on later they
 	// wait for the next helper start (a game restart, or reloadshaders); RtPathTrace keeps its other features running meanwhile
-	{ "Main.Main.RayTracing",                 "PTRestirGI",         RestartRule::TurnOn },
-	{ "Main.Main.RayTracing",                 "PTDenoiseSplit",     RestartRule::TurnOn },
-	{ "Main.Main.RayTracing",                 "PTCacheEntriesLog2", RestartRule::Changed },
 	// Renderer, pipelines, hooks and scene setup read at start
 	{ "Main.Main.Quality",                    "DeferredRenderer",   RestartRule::Changed },
 	{ "Main.Main.Quality",                    "DeferredSkin",       RestartRule::Changed },
@@ -867,7 +828,6 @@ static const RestartSetting kRestartSettings[] = {
 	{ "Main.Main.Quality",                    "DeferredTransparents", RestartRule::Changed },
 	{ "Main.Main.Quality",                    "DeferredFirstPerson", RestartRule::Changed },
 	{ "Main.Main.Quality",                    "DeferredFoliageLamps", RestartRule::Changed },
-	{ "Main.Main.Quality",                    "DeferredRtSunFirst", RestartRule::Changed },
 	{ "Main.Main.Quality",                    "DeferredADFog",      RestartRule::Changed },
 	{ "Main.Main.Quality",                    "CapturedBumpNormals", RestartRule::Changed },
 	{ "Main.Main.Misc",                       "ForceMSAA",          RestartRule::Changed },
@@ -878,26 +838,9 @@ static const RestartSetting kRestartSettings[] = {
 	{ "Shaders.TAA.Cutouts",                  "FarCoverage",        RestartRule::Changed },
 	{ "Shaders.Flashlight.Deferred",          "ShadowMapSize",      RestartRule::Changed },
 	{ "Shaders.PipboyFit.Main",               "Enabled",            RestartRule::Changed },
-	{ "Shaders.ShadowsExteriors.ShadowMaps",  "CharacterShadowMap", RestartRule::Changed },
-	{ "Shaders.ShadowsExteriors.Main",        "CharacterObjectReach", RestartRule::Changed },
-	{ "Shaders.ShadowsInteriors.RT",          "Exteriors",          RestartRule::Changed },
-	{ "Shaders.ShadowsInteriors.RT",          "ManyLights",         RestartRule::TurnOn },
-	{ "Shaders.ShadowsInteriors.RT",          "ShadowDenoiser",     RestartRule::TurnOn },
-	{ "Shaders.ShadowsInteriors.RT",          "DenoiseLamps",       RestartRule::TurnOn },
-	{ "Shaders.ShadowsInteriors.RT",          "Denoise",            RestartRule::TurnOn },
-	{ "Shaders.ShadowsInteriors.RT",          "ExteriorForward",    RestartRule::Changed },
-	{ "Shaders.ShadowsInteriors.RT",          "ExteriorManyLights", RestartRule::TurnOn },
-	{ "Shaders.ShadowsInteriors.RT",          "Flashlight",         RestartRule::Changed },
 	{ "Shaders.SnowAccumulation.Main",        "CapturedNormals",    RestartRule::Changed },
 	{ "Shaders.PBR.EnvMaps",                  "FromGameData",       RestartRule::Changed },
 	{ "Shaders.VolumetricFog.Interiors",      "LampHazeShadowCell", RestartRule::Changed },
-	{ "Main.Main.RayTracing",                 "Actors",             RestartRule::Changed },
-	{ "Main.Main.RayTracing",                 "AlphaTested",        RestartRule::Changed },
-	{ "Main.Main.RayTracing",                 "HitTextures",        RestartRule::Changed },
-	{ "Main.Main.RayTracing",                 "AlphaDetail",        RestartRule::Changed },
-	{ "Main.Main.RayTracing",                 "AlbedoDetail",       RestartRule::Changed },
-	{ "Main.Main.RayTracing",                 "RealNormalMaps",     RestartRule::Changed },
-	{ "Main.Main.RayTracing",                 "Grass",              RestartRule::Changed },
 };
 
 static std::unordered_map<std::string, float> s_startupValues;	// "Section.Key" -> its value when the game started
@@ -1002,13 +945,6 @@ static int PendingRestartCount() {
 static bool IsDeadSetting(const char* section, const char* key) {
 	// Nothing in this build reads these (kept in the file for old settings files).
 	static const char* const dead[][2] = {
-		{ "Shaders.ShadowsExteriors.Main", "OrthoMapResolution" },	// the ortho map size is [Shaders.ShadowsExteriors.Ortho] Resolution
-		{ "Shaders.ShadowsExteriors.Main", "OrthoRadius" },			// its reach is [Shaders.ShadowsExteriors.Ortho] Distance
-		{ "Shaders.ShadowsInteriors.Main", "Quality" },				// "Not currently used": only Oblivion's ShadowCube.hlsl read it
-		{ "Shaders.ShadowsInteriors.Main", "TorchesCastShadows" },	// its hook (AddCastShadowFlag) is not installed in New Vegas
-		{ "Shaders.ShadowsInteriors.Main", "UseCastShadowFlag" },	// read into Settings.Interiors, never used
-		{ "Shaders.ShadowsInteriors.Main", "PlayerShadowFirstPerson" },	// the same
-		{ "Shaders.ShadowsInteriors.Main", "PlayerShadowThirdPerson" },	// the same
 		{ "Shaders.Snow.Main", "Flakes" },
 	};
 	for (const auto& d : dead) if (!strcmp(d[0], section) && !strcmp(d[1], key)) return true;
@@ -1025,56 +961,7 @@ static const char* InactiveReason(const char* section, const char* key) {
 
 	if (IsDeadSetting(section, key)) return "Does nothing: nothing in the mod reads this setting (kept for old settings files).";
 
-	// Sun shadows (ShadowsExteriorEffect::UpdateSettings): Quality 0-3 set these themselves; only 4 (Custom) reads them.
-	const bool shadowMaps = sec == "Shaders.ShadowsExteriors.ShadowMaps";
-	const bool forms = sec.rfind("Shaders.ShadowsExteriors.Forms", 0) == 0 && sec != "Shaders.ShadowsExteriors.FormsOrtho";
-	if (shadowMaps || forms) {
-		const int quality = (int)NumericSetting("Shaders.ShadowsExteriors.Main", "Quality");
-		const bool custom = quality < 0 || quality > 3;
-		if (!custom && (forms || is({ "Distance", "CascadeLambda", "SmoothFilter", "LimitFrequency", "CascadeResolution" }))) {
-			sprintf_s(reason, "Not used now: shadow Quality (Shadows Exteriors > Main) is %d, which sets this itself. Only Quality 4 (Custom) reads it.", quality);
-			return reason;
-		}
-	}
-	// UNOFFICIAL 2026-11-15 fd-smoothsun (core/SunFadeDeferred.h): the deferred renderer's half-degree steps replace these
-	if (sec == "Shaders.ShadowsExteriors.SunSmoothing" && SunFadeDeferred::CompiledIn() && is({ "CrossFade", "YawStepSize", "PitchStepSize", "GlideSeconds" }))
-		return "Not used while the deferred renderer draws the sun outdoors: DeferredFade (in this section) moves the shadows in half-degree steps, each faded in. Used indoors and in frames drawn without the deferred renderer.";
-	if (sec == "Shaders.ShadowsExteriors.SunSmoothing" && is({ "CrossFade" }) && NumericSetting("Shaders.ShadowsExteriors.Main", "ForwardShadows") == 0.0f)
-		return "Only used with ForwardShadows on (Shadows Exteriors > Main).";
 
-	// Lamp shadows indoors (PointShadowForward, ShadowsExteriorEffect::UpdateSettings, ShaderManager's darkening pass).
-	if (sec == "Shaders.ShadowsInteriors.Forward" && !is({ "Enabled", "ScopeFix" })) {
-		if (NumericSetting(section, "Enabled") == 0.0f)
-			return "Only used with Forward Enabled on (the first switch in this section); with it off the old screen-space lamp shadows are used.";
-		if (is({ "Quality", "ContactHardening", "ContactHardeningStrength", "ContactHardeningMinSoftness", "LampSize", "MaxSoftness", "InvisibleLightSize" }) && NumericSetting(section, "Softness") <= 0.0f)
-			return "Only used when Softness is above 0: sharp lamp shadows (Softness 0) take a single lookup.";
-		if (is({ "ContactHardeningStrength", "ContactHardeningMinSoftness" }) && NumericSetting(section, "ContactHardening") == 0.0f)
-			return "Only used with ContactHardening on.";
-		if (is({ "EvenTaps", "MagnifiedSoftness", "SmoothEdges" }) && NumericSetting(section, "TexelFilter") != 0.0f)
-			return "Not used with TexelFilter on (it filters every lamp shadow edge the way the sun's shadows are; restart after changing TexelFilter).";
-		if (is({ "TexelFilter" }) && (NumericSetting(section, "Softness") <= 0.0f || NumericSetting(section, "Quality") < 1.0f))
-			return "Only used with Softness above 0 and Quality 1 or more (sharp lamp shadows take a single lookup).";
-		if (is({ "EvenTaps" }) && NumericSetting(section, "Quality") < 2.0f)
-			return "Only changes Quality 2 (High) and 3 (Ultra): Low and Medium have no extra lookups.";
-		if (is({ "MagnifiedSoftness" }) && (NumericSetting(section, "Softness") <= 0.0f || NumericSetting(section, "Quality") < 1.0f))
-			return "Only used with Softness above 0 and Quality 1 or more (sharp lamp shadows take a single lookup).";
-		if (is({ "ContactHardening", "ContactHardeningStrength", "ContactHardeningMinSoftness" }) && NumericSetting(section, "LampSize") > 0.0f)
-			return "Not used while LampSize is above 0 (LampSize decides how soft each shadow is).";
-		if (is({ "MaxSoftness" }) && NumericSetting(section, "LampSize") <= 0.0f && NumericSetting(section, "InvisibleLightSize") <= 0.0f)
-			return "Only used when LampSize or InvisibleLightSize is above 0.";
-		if (is({ "InvisibleLightSize" }) && NumericSetting(section, "InvisibleLightShadowStrength") <= 0.0f)
-			return "Not used while InvisibleLightShadowStrength is 0 (invisible lights then cast no shadow at all).";
-		if (is({ "InvisibleShadowFromLamp" }) && NumericSetting(section, "InvisibleLightShadowStrength") <= 0.0f)
-			return "Not used while InvisibleLightShadowStrength is 0 (invisible lights then cast no shadow at all).";
-		if (is({ "LampModelDistance", "LampModelOwnDistance" }) && NumericSetting(section, "LampModelShadows") != 0.0f)
-			return "Only used with LampModelShadows off.";
-		if (is({ "FixtureDistance" }) && NumericSetting(section, "InvisibleLightShadowStrength") >= 1.0f)
-			return "Only used when InvisibleLightShadowStrength is below 1.";
-		if (is({ "DarkeningBlur", "MaskHalfRes" }) && NumericSetting(section, "KeepDarkening") == 0.0f)
-			return "Only used with KeepDarkening on (with it off the room darkening pass is not drawn).";
-	}
-	if (sec == "Shaders.ShadowsInteriors.Main" && is({ "ContactLength", "ContactThickness", "ContactDistance" }) && NumericSetting(section, "ContactShadows") <= 0.0f)
-		return "Only used when ContactShadows is above 0.";
 	// UNOFFICIAL 2026-10-19 Reflections GridFallback (ReflectionsEffect::GridStep): reads Ambient Light's light grid, made only while it runs with GridBounce.
 	if (sec == "Shaders.Reflections.Main" && is({ "GridFallback", "GridBrightness" }) &&
 		(NumericSetting("Shaders.AmbientLight.Status", "Enabled") == 0.0f || NumericSetting("Shaders.AmbientLight.Main", "GridBounce") <= 0.0f))
@@ -1113,35 +1000,18 @@ static const char* InactiveReason(const char* section, const char* key) {
 			return "Not used while ForceMSAA (Main > Misc) is on: MSAA disables deferred rendering and upscalers.";
 	}
 
-	// Deferred renderer sub-features & GearWeather
+	// Deferred renderer sub-features
 	if (sec == "Main.Main.Quality") {
 		const bool defOff = NumericSetting("Main.Main.Quality", "DeferredRenderer") < 1.0f || NumericSetting("Main.Main.Misc", "ForceMSAA") != 0.0f;
 		if (is({ "DeferredSkin", "DeferredSkinSSS", "DeferredSkinBlur", "DeferredHair", "DeferredTransparents",
 			"DeferredBumpedNormals", "DeferredFirstPerson", "DeferredFoliageLamps", "DeferredReflections",
-			"DeferredALAlbedo", "DeferredALAlbedoGain", "DeferredRRGuides", "DeferredRtSunFirst",
+			"DeferredALAlbedo", "DeferredALAlbedoGain", "DeferredRRGuides",
 			"DeferredTiledLight", "DeferredADFog", "GBufferView" }) && defOff)
 			return "Only used while DeferredRenderer is on (and ForceMSAA is off).";
 		if (is({ "DeferredSkinSSS", "DeferredSkinBlur" }) && NumericSetting("Main.Main.Quality", "DeferredSkin") == 0.0f)
 			return "Only used while DeferredSkin is on.";
 		if (is({ "DeferredALAlbedoGain" }) && NumericSetting("Main.Main.Quality", "DeferredALAlbedo") == 0.0f)
 			return "Only used while DeferredALAlbedo is on.";
-		if (!strncmp(key, "GearWeather", 11)) {
-			if (defOff || NumericSetting("Main.Main.Quality", "DeferredFirstPerson") == 0.0f)
-				return "Requires DeferredRenderer and DeferredFirstPerson to be enabled (restart).";
-			if (strcmp(key, "GearWeather") != 0 && NumericSetting("Main.Main.Quality", "GearWeather") == 0.0f)
-				return "Only used while GearWeather is on.";
-		}
-	}
-	if (sec.rfind("Shaders.WorldSurface.", 0) == 0) {
-		const bool defOff = NumericSetting("Main.Main.Quality", "DeferredRenderer") < 1.0f ||
-			NumericSetting("Main.Main.Misc", "ForceMSAA") != 0.0f;
-		if (defOff)
-			return "Requires DeferredRenderer to be enabled (and ForceMSAA off; restart).";
-		if (sec != "Shaders.WorldSurface.Status" && NumericSetting("Shaders.WorldSurface.Status", "Enabled") == 0.0f)
-			return "Only used while WorldSurface is enabled.";
-		if (sec != "Shaders.WorldSurface.Main" && sec != "Shaders.WorldSurface.Status" &&
-			strcmp(key, "Enabled") != 0 && NumericSetting(sec.c_str(), "Enabled") == 0.0f)
-			return "Only used while this layer is enabled.";
 	}
 
 	// Skin: ScreenSpace blur takes over from per-pixel Scattering; Main/Scattering apply outdoors, Interiors applies indoors
@@ -1165,15 +1035,6 @@ static const char* InactiveReason(const char* section, const char* key) {
 			return "Replaced while Ambient Light is on: Ambient Light handles bounce light. Switch modes on Lighting > Ambient occlusion & bounce light.";
 	}
 
-	// Shadow Darkness / Contrast rules
-	if (sec == "Shaders.ShadowsExteriors.Main" && is({ "Darkness" }) && NumericSetting(section, "ForwardShadows") != 0.0f)
-		return "Not used while ForwardShadows is on: shadows block the sun's light directly instead of darkening the screen.";
-	if (sec == "Shaders.ShadowsInteriors.Main" && is({ "Darkness" }) &&
-		NumericSetting("Shaders.ShadowsInteriors.Forward", "Enabled") != 0.0f && NumericSetting("Shaders.ShadowsInteriors.Forward", "KeepDarkening") == 0.0f)
-		return "Not used while Forward lamp shadows are on with KeepDarkening off: lamps shadow their own light directly.";
-	if (sec == "Shaders.ShadowsInteriors.Forward" && is({ "ShadowContrast" }) &&
-		(NumericSetting("Main.Main.Quality", "DeferredRenderer") >= 1.0f || NumericSetting("Main.Main.Quality", "GBufferV2") != 0.0f))
-		return "Not used while the deferred renderer is active (deferred lighting computes physical lamp shadows directly).";
 
 	// PBR SmithCorrelated is not read by DeferredRenderer mode 2
 	if (sec == "Shaders.PBR.Main" && is({ "SmithCorrelated" }) && NumericSetting("Main.Main.Quality", "DeferredRenderer") >= 2.0f)
@@ -1203,10 +1064,6 @@ static const char* InactiveReason(const char* section, const char* key) {
 	if (sec == "Shaders.Puddles.Main" && !TheSettingManager->GetMenuShaderEnabled("WetnessEffects"))
 		return "Requires WetnessEffects to be enabled (Weather and water > WetnessEffects).";
 
-	// CloudShadows replaced when VolumetricClouds casts shadows
-	if (sec == "Shaders.CloudShadows.Main" && TheSettingManager->GetMenuShaderEnabled("VolumetricClouds") &&
-		NumericSetting("Shaders.VolumetricClouds.Main", "Shadows") > 0.0f)
-		return "Replaced while VolumetricClouds is on with Shadows above 0: volumetric clouds cast their own shadows.";
 
 	// VolumetricClouds PhysicalShadows overrides Shadows darkness/strength (thick clouds block all direct sunlight)
 	if (sec == "Shaders.VolumetricClouds.Main" && is({ "Shadows" }) && NumericSetting(section, "PhysicalShadows") != 0.0f)
@@ -1246,8 +1103,6 @@ static bool IsOnOffInteger(const SettingManager::Configuration::ConfigNode& node
 		{ "Main.Main.Performance", "CubeFaceViewCullCheck" },
 		{ "Shaders.Grass.Wind", "Log" }, { "Shaders.Plants.Wind", "Log" },
 		{ "Shaders.DitherBuster.Main", "DebugView" }, { "Shaders.PBR.Metal", "DebugView" },
-		{ "Shaders.ShadowsExteriors.SunSmoothing", "SmoothSun" }, { "Shaders.ShadowsExteriors.SunSmoothing", "QuantizeSun" },
-		{ "Shaders.CloudShadows.Main", "HazardLog" }, { "Shaders.CloudShadows.Main", "FlickerWatch" },
 		{ "Shaders.HandBlood.Main", "DebugView" }, { "Shaders.WetWorld.Main", "HudDebug" },
 	};
 	for (const auto& o : onOff) if (!strcmp(o[0], node.Section) && !strcmp(o[1], node.Key)) return true;
@@ -1542,21 +1397,13 @@ static const char* const kToneMappers[] = {
 };
 static const char* const kWhenShown[] = { "0 - Always", "1 - Not during dialog", "2 - Only during dialog", "3 - Disabled" };
 static const char* const kExposureModes[] = { "0 - Classic (screen average)", "1 - Eye adaptation (whole view, white balance)" };	// UNOFFICIAL [Shaders.Exposure.Main] Mode
-static const char* const kShadowQualities[] = { "0 - Low", "1 - Medium", "2 - High", "3 - Full", "4 - Custom" };
-static const char* const kShadowFormats[] = { "0 - 16 bit", "1 - 32 bit" };
-static const char* const kCascadeSizes[] = { "0 - 1024", "1 - 1536", "2 - 2048", "3 - 2560", "4 - 3072", "5 - 3584", "6 - 4096" };
 static const char* const kOrthoSizes[] = { "0 - 128", "1 - 256", "2 - 512", "3 - 1024", "4 - 2048" };
 static const char* const kSmaaEdges[] = { "0 - Luma", "1 - Color", "2 - Depth", "3 - Luma + Depth" };
 static const char* const kOffOnRestart[] = { "0 - Off", "1 - On (needs a restart)" };	// fixes-a #11
 static const char* const kFsrVersions[] = { "0 - FSR 2.2.1", "1 - FSR 3.1" };	// UNOFFICIAL 2026-10-28 (core/UpscalerFsr31.cpp)
-static const char* const kPtLevels[] = { "0 - Quality", "1 - Balanced", "2 - Performance" };	// UNOFFICIAL 2026-11-11 PTRealtimeLevel
 static const char* const kDeferredModes[] = { "0 - Off (vanilla forward)", "1 - Indoors only", "2 - Full (outdoors + indoors)" };
 static const char* const kDeferredSkinSSSModes[] = { "0 - Off", "1 - Classic blur", "2 - Burley SSS (sharp highlights)" };
-static const char* const kMaterialSSSModes[] = { "0 - Off", "1 - In-pass scatter & transmission", "2 - In-pass + Burley screen scatter" };
 static const char* const kRealSunPathModes[] = { "0 - Vanilla overhead arc", "1 - Physical tilted arc", "2 - Seasonal calendar tilt" };
-static const char* const kSmokeTests[] = {
-	"0 - Normal", "1 - Smoke in green", "2 - No muzzle flash light", "3 - Smoke not drawn", "4 - Nothing drawn at all",
-};
 
 struct Choices { const char* const* names; int count; };
 
@@ -1570,18 +1417,12 @@ static const Choices* ChoicesFor(const char* section, const char* key) {
 		{ "Shaders.DepthOfField.FirstPersonView.Mode", NAMES(kWhenShown) },
 		{ "Shaders.DepthOfField.ThirdPersonView.Mode", NAMES(kWhenShown) },
 		{ "Shaders.DepthOfField.VanityView.Mode", NAMES(kWhenShown) },
-		{ "Shaders.ShadowsExteriors.Main.Quality", NAMES(kShadowQualities) },
-		{ "Shaders.ShadowsExteriors.ShadowMaps.Format", NAMES(kShadowFormats) },
-		{ "Shaders.ShadowsExteriors.ShadowMaps.CascadeResolution", NAMES(kCascadeSizes) },
 		{ "Shaders.ShadowsExteriors.Ortho.Resolution", NAMES(kOrthoSizes) },
 		{ "Shaders.SMAA.Main.EdgeDetection", NAMES(kSmaaEdges) },
-		{ "Main.GunFX.Main.VolumetricSmokeTest", NAMES(kSmokeTests) },
 		{ "Shaders.PBR.Main.SmithCorrelated", NAMES(kOffOnRestart) },
 		{ "Shaders.TAA.FSR.Version", NAMES(kFsrVersions) },
-		{ "Main.Main.RayTracing.PTRealtimeLevel", NAMES(kPtLevels) },	// UNOFFICIAL 2026-11-11 (the Advanced view's row; the simple view: "Path tracing preset")
 		{ "Main.Main.Quality.DeferredRenderer", NAMES(kDeferredModes) },
 		{ "Main.Main.Quality.DeferredSkinSSS", NAMES(kDeferredSkinSSSModes) },
-		{ "Main.Main.Quality.MaterialSSS", NAMES(kMaterialSSSModes) },
 		{ "Shaders.ShadowsExteriors.Deferred.RealSunPath", NAMES(kRealSunPathModes) },
 	};
 	#undef NAMES
@@ -1618,42 +1459,14 @@ struct ConflictRule {
 };
 static bool SettingOn(const char* section, const char* key) { return TheSettingManager->GetSettingI(section, key) != 0; }
 static bool EffectOn(const char* name) { return TheSettingManager->GetMenuShaderEnabled(name); }
-static bool AnyRtOn() {
-	return SettingOn("Shaders.ShadowsExteriors.RT", "Enabled") || SettingOn("Shaders.ShadowsInteriors.RT", "Enabled") ||
-		SettingOn("Shaders.AmbientOcclusion.RT", "Enabled") || SettingOn("Shaders.AmbientOcclusion.RT", "GI") ||
-		(SettingOn("Shaders.AmbientOcclusion.Skylighting", "Enabled") && SettingOn("Shaders.AmbientOcclusion.RT", "Sky")) ||
-		SettingOn("Shaders.Reflections.RT", "Enabled");
-}
-static bool CloudsCastShadows() { return EffectOn("VolumetricClouds") && TheSettingManager->GetSettingF("Shaders.VolumetricClouds.Main", "Shadows") > 0.0f; }
 
 static const ConflictRule kConflictRules[] = {
-	{ "Shaders.AmbientLight.Main", "ComputeGI", "true",
-		[]() { return SettingOn("Shaders.AmbientOcclusion.RT", "GI"); },
-		"Screen-space bounce light replaces your ray-traced bounce light: the ray-traced one does nothing while this is on." },
-	{ "Shaders.AmbientOcclusion.RT", "GI", "true",
-		[]() { return EffectOn("AmbientLight") && SettingOn("Shaders.AmbientLight.Main", "ComputeGI"); },
-		"Screen-space bounce light (on the Ambient light page) is on and replaces this: ray-traced bounce light does nothing until you turn that off." },
 	{ "Shaders.AmbientOcclusion.Status", "Enabled", "true", []() { return EffectOn("AmbientLight"); },
 		"Ambient light already does ambient occlusion and switches this effect off while it runs: this does nothing unless Ambient light is off." },
 	{ "Shaders.BounceLight.Status", "Enabled", "true", []() { return EffectOn("AmbientLight"); },
 		"Ambient light already does bounce light and switches this effect off while it runs: this does nothing unless Ambient light is off." },
 	{ "Shaders.AmbientLight.Status", "Enabled", "true", []() { return EffectOn("AmbientOcclusion") || EffectOn("BounceLight"); },
 		"Ambient light does ambient occlusion and bounce light itself: the separate Ambient occlusion and Bounce light effects switch off while it runs." },
-	{ "Main.Main.RayTracing", "PTRealtime", "true", []() { return !SettingOn("Main.Main.RayTracing", "PTRealtime"); },	// (2026-11-11: only when it turns ON: the preset choice writes it with every pick)
-		"Path tracing lights the whole picture itself: Ambient light, ambient occlusion and specular highlights switch off, and the path "
-		"tracer's own settings are overridden. It also turns on Grass (near you, up to 1000 units, with See-through meshes on) and "
-		"Distant land in the traced scene. Very heavy: for top graphics cards." },
-	{ "Main.Main.RayTracing", "PTReplace", "true", nullptr,
-		"The path-traced picture replaces the game's: Ambient light, ambient occlusion and specular highlights switch off while it runs." },
-	{ "Shaders.ShadowsExteriors.RT", "Mode", "1", nullptr,
-		"Replace (the default): near you only ray-traced sun shadows are used; the shadow maps take over beyond their range." },
-	{ "Shaders.TAA.DLSS", "RayReconstruction", "true", AnyRtOn,
-		"Ray Reconstruction takes over from Vegas Shaders' own ray-tracing smoothing: those smoothing settings do nothing while it runs." },
-	{ "Shaders.CloudShadows.Main", "Enabled", "true", CloudsCastShadows,
-		"Volumetric clouds cast their own shadows and replace these flat cloud shadows: this does nothing while they do." },
-	{ "Shaders.VolumetricClouds.Status", "Enabled", "true",
-		[]() { return SettingOn("Shaders.CloudShadows.Main", "Enabled") && TheSettingManager->GetSettingF("Shaders.VolumetricClouds.Main", "Shadows") > 0.0f; },
-		"Volumetric clouds cast their own shadows and replace the flat cloud shadows while they are on." },
 	{ "Shaders.VolumetricFog.Main", "LegacyFog", "true", nullptr,
 		"Legacy fog (for old presets) ignores Classic look, the height layer and the current fog's settings." },
 	{ "Shaders.Terrain.Blending", "Enabled", "true", []() { return SettingOn("Shaders.Grass.GPUGrass", "Enabled"); },
@@ -1756,150 +1569,9 @@ struct SimpleRow {
 	const char* Tip;		// the tooltip while Advanced is off (plain words; Advanced shows the setting's own description)
 };
 static const SimpleRow kSimpleRows[] = {
-	// Sun shadows
-	{ "Shaders.ShadowsExteriors.RT", "Enabled", "Ray-traced sun shadows", nullptr, "Sun shadows traced with rays: exact contact shadows and no missing shadows far away. Needs an RTX-class GPU and the DXVK fork." },
-	{ "Shaders.ShadowsExteriors.RT", nullptr, "Quality",
-		"Performance: HalfResolution=true Penumbra=false | Balanced: HalfResolution=false Penumbra=false | High (soft, realistic edges): HalfResolution=false Penumbra=true",
-		"Performance: traced at half resolution (cheaper, softer). Balanced: full resolution. High: edges soften with distance from what casts "
-		"them, as real sun shadows do (the most expensive)." },
-	{ "Shaders.ShadowsExteriors.RT", nullptr, "Near you",
-		"Add to the shadow maps: Mode=0 | Replace the shadow maps: Mode=1",
-		"Add: the traced shadows fill in what the game's shadow maps miss. Replace: near you only the traced shadows are used (sharper, exact)." },
-	{ "Shaders.ShadowsExteriors.RT", "Strength", "Shadow strength", nullptr, "How dark the traced sun shadows are." },
-	// Lamp shadows
-	{ "Shaders.ShadowsInteriors.RT", "Enabled", "Ray-traced lamp shadows", nullptr, "Lamp shadows traced with rays instead of the old shadow maps: sharper and no leaks. Takes effect after a restart." },
-	{ "Shaders.ShadowsInteriors.RT", nullptr, "Shadow edges",
-		"Sharp: LampRadius=0.0 Rays=1 | Soft: LampRadius=4.0 Rays=1 | Soft, less grainy: LampRadius=4.0 Rays=4",
-		"Sharp: hard edges, the cheapest. Soft: lamps have a size, so edges blur with distance (a little grain that the anti-aliasing smooths). "
-		"Soft, less grainy: four rays per lamp (more expensive)." },
-	{ "Shaders.ShadowsInteriors.RT", "Exteriors", "Also outdoors at night", nullptr, "Street lamps outdoors at night cast traced shadows too. Takes effect after a restart." },
-	// Ambient occlusion and bounce light
-	{ "Shaders.AmbientOcclusion.RT", "Enabled", "Ray-traced ambient occlusion", nullptr, "Soft shadows in corners and under objects, worked out with rays instead of from the screen: no halos, nothing vanishes at the screen edge." },
-	{ "Shaders.AmbientOcclusion.RT", "GI", "Ray-traced bounce light", nullptr, "Light bounces off lit surfaces onto nearby ones, tinted by their colour. Turn off Screen-space bounce light, or it replaces this." },
-	{ "Shaders.AmbientOcclusion.RT", nullptr, "Bounce light quality",
-		"Low: GIReuse=8 GISpatial=0 RadianceCache=false CacheExteriors=false | Medium: GIReuse=8 GISpatial=2 RadianceCache=false CacheExteriors=false | "
-		"High: GIReuse=8 GISpatial=2 RadianceCache=true CacheExteriors=false | Ultra: GIReuse=8 GISpatial=2 RadianceCache=true CacheExteriors=true",
-		"Low: one bounce of light. Medium: less grain. High: light also bounces more than once indoors. Ultra: more than once outdoors too "
-		"(expensive)." },
-	{ "Shaders.AmbientOcclusion.RT", "GIStrength", "Bounce light strength", nullptr, "How much bounced light is added. Higher looks more vivid, less realistic." },
-	{ "Shaders.AmbientOcclusion.RT", "GIStrengthNight", "Bounce light strength at night", nullptr, "Outdoors at night, this replaces Bounce light strength. It blends in over dusk and dawn. -1 uses the daytime value." },
-	{ "Shaders.AmbientOcclusion.RT", "GIStrengthInterior", "Bounce light strength indoors", nullptr, "Indoors, this replaces the setting of the same name without Interior. -1 uses that setting indoors too." },
-	{ "Shaders.AmbientOcclusion.RT", "GIClampInterior", "Brightest single bounce indoors", nullptr, "Indoors, this replaces the setting of the same name without Interior. -1 uses that setting indoors too." },
-	{ "Shaders.AmbientOcclusion.RT", "GIDistanceInterior", "Bounce light reach indoors", nullptr, "Indoors, this replaces the setting of the same name without Interior. -1 uses that setting indoors too." },
-	{ "Shaders.AmbientOcclusion.RT", "GlowGIInterior", "Light from glowing surfaces indoors", nullptr, "Indoors, this replaces the setting of the same name without Interior. -1 uses that setting indoors too." },
-	{ "Shaders.AmbientOcclusion.RT", "GlowDirectInterior", "Direct light from glowing objects indoors", nullptr, "Indoors, this replaces the setting of the same name without Interior. -1 uses that setting indoors too." },
-	// Reflections
-	{ "Shaders.Reflections.RT", "Enabled", "Ray-traced reflections", nullptr, "Rays fill in what normal reflections miss: things off screen or hidden behind something. Needs Reflections on." },
-	{ "Shaders.Reflections.RT", nullptr, "Surfaces that get rays",
-		"Shiny only: MaxRoughness=0.35 | Shiny and satin: MaxRoughness=0.5 | Most surfaces: MaxRoughness=0.75",
-		"How rough a surface can be and still get ray-traced reflections; rougher ones keep the screen-space reflections. Wet ground counts "
-		"by Reflections' WetRoughness: if it is rougher than this, puddles get no rays." },
-	{ "Shaders.Reflections.RT", "Weapon", "Weapon reflections", nullptr, "Your first-person weapon reflects its surroundings (the live 360-degree cube on all DXVK GPUs, or ray-traced hits when RT reflections are on). Strongest on metal parts." },
+	// Weapon reflections ([Shaders.Reflections.RT] keeps its name: the RT reflections themselves are removed)
+	{ "Shaders.Reflections.RT", "Weapon", "Weapon reflections", nullptr, "Your first-person weapon reflects its surroundings (the live 360-degree cube; needs DXVK). Strongest on metal parts." },
 	{ "Shaders.Reflections.RT", "WeaponHands", "Hands and arms reflect too", nullptr, "Off: only the gun reflects. On: your hands, gloves and arms reflect like the gun (the whole first-person model)." },
-	{ "Shaders.Reflections.RT", "Water", "Ray-traced water reflections", nullptr, "Water reflects the world with rays instead of the old reflection map." },
-	// Light shafts and fog (UNOFFICIAL 2026-11-07 ptaaa-fog)
-	// (2026-11-13: said "Sunbeams through windows": it is outdoors only, and it adds no shafts of its own. A tester: "no worky".)
-	{ "Shaders.VolumetricLight.RT", "Enabled", "Ray-traced light shafts and fog", nullptr, "Outdoors only. The sunbeams past trees, fences and buildings, and the "
-		"fog's sunlight, take their shadows from the traced scene instead of the shadow maps: a small change (shaft edges, people, far buildings). "
-		"It adds no shafts of its own: how visible they are is Volumetric light's Strength and Density. Works only while another ray-traced effect "
-		"is on. The Status block above says what it does right now." },
-	{ "Shaders.VolumetricLight.RT", nullptr, "Shaft quality",
-		"Fast: RaysPerCell=1 | Balanced: RaysPerCell=2 | High: RaysPerCell=4",
-		"Rays per piece of air each frame: more gives cleaner shaft edges sooner after the view moves, at more cost." },
-	// UNOFFICIAL 2026-11-13 (rtvol2) the expanded look
-	{ "Shaders.VolumetricLight.RT", "Expanded", "Modern light shafts", nullptr, "Makes the traced shafts look like a current game's: the lit air "
-		"reaches much farther and all of it is traced, so hills, buildings, trees and people cast long shafts of shade into the dusty air; the "
-		"dust hugs the ground, the glow gathers round the sun, and cloud shadows drift through the air. Off: the traced shadow only replaces the "
-		"shadow maps' (a small change)." },
-	{ "Shaders.VolumetricLight.RT", "ExpandedDistance", "How far the shafts reach", nullptr, "How far from you the lit air goes, in game units "
-		"(8000 is about 115 metres). Farther shows the long shadows of hills and far buildings; it costs a little more." },
-	{ "Shaders.VolumetricLight.RT", "ExpandedDensity", "Dust in the air", nullptr, "How thick the air is near the ground. Higher gives stronger "
-		"shafts and more haze; too high washes the picture out." },
-	{ "Shaders.VolumetricLight.RT", "ExpandedHeight", "Dust layer height", nullptr, "How quickly the dust thins above your head. Lower keeps the "
-		"haze close to the ground and the sky clear; 0 makes the air the same everywhere." },
-	{ "Shaders.VolumetricLight.RT", "ExpandedSunGlow", "Glow round the sun", nullptr, "How much of the light gathers in a tight glow round the "
-		"sun, where the shafts meet. 0: the glow of Volumetric light's Anisotropy alone." },
-	{ "Shaders.VolumetricLight.RT", "ExpandedGlowSharpness", "Glow size", nullptr, "Higher makes the glow round the sun smaller and brighter." },
-	{ "Shaders.VolumetricLight.RT", "ExpandedClouds", "Cloud shadows in the air", nullptr, "The volumetric clouds' shadows also darken the lit "
-		"air, so rays of light fall between the clouds. Needs Volumetric clouds with their shadows on before ray tracing starts." },
-	// Scene and path tracing
-	{ "Main.Main.RayTracing", "Actors", "People in the traced scene", nullptr, "People and creatures cast traced shadows and show up in traced reflections. Costs some frame rate in crowds." },
-	{ "Main.Main.RayTracing", "AlphaTested", "See-through meshes (fences, leaves, grates)", nullptr, "Fences, leaves and grates cast traced shadows with their holes, not as solid blocks." },
-	{ "Main.Main.RayTracing", "Grass", "Grass", nullptr, "Grass casts traced shadows and shows in reflections. Needs See-through meshes on. Path tracing turns it on by itself." },
-	{ "Main.Main.RayTracing", "Decals", "Decals and blood", nullptr, "Posters, cracks and blood splats show in traced reflections and bounce light. They cast no shadows. Needs See-through meshes on." },
-	{ "Main.Main.RayTracing", "HitTextures", "Real textures in reflections and bounce light", nullptr, "Reflections and bounce light use the real colours of what they hit instead of flat ones. Uses more video memory." },
-	{ "Main.Main.RayTracing", "FarObjectLOD", "Distant buildings and objects", nullptr, "Distant buildings and objects are in the traced scene, so far shadows and reflections are complete." },
-	{ "Main.Main.RayTracing", "FarLandLOD", "Distant land", nullptr, "Distant hills are in the traced scene, so far shadows and reflections include them." },
-	{ "Main.Main.RayTracing", "PTRealtime", "Path tracing (experimental, very heavy)", nullptr, "The whole picture lit by path tracing, like a film render. Experimental and very heavy: for top GPUs." },
-	// UNOFFICIAL 2026-11-11 the three path tracing set-ups measured on an RTX-class card (NVIDIA L4, 1280 x 720, three scenes: Quality 20.5 /
-	// 26.2 / 23.1 fps, Performance 57.7 / 39.5 / 76.7). Picked by the player only; a choice writes these keys and nothing else (the
-	// anti-aliasing / upscaler stays the player's: the tip only recommends one). PTRealtimeLevel's steps: core/RtPathTrace.cpp.
-	{ "Main.Main.RayTracing", nullptr, "Path tracing preset",
-		"Off: PTRealtime=false | Quality: PTRealtime=true PTRealtimeLevel=0 PTStandDownRT=true | "
-		"Balanced: PTRealtime=true PTRealtimeLevel=1 PTStandDownRT=true | Performance: PTRealtime=true PTRealtimeLevel=2 PTStandDownRT=true",
-		"Three ready-made path tracing set-ups. Frame rates are from an RTX-class test card at 1280x720 in three test scenes; yours will differ.\n\n"
-		"Quality: light bounces three times, glowing signs and windows light what is around them, the best lamp sampling. About 20-26 fps.\n\n"
-		"Balanced: two bounces, most light after the first bounce comes from a coarser stored estimate, and glowing surfaces are no longer "
-		"sampled as lights (their glow still arrives through the bounces). Faster; light that has bounced "
-		"twice or more is a little blurrier.\n\n"
-		"Performance: one bounce (the rest is estimated; more grain next to neon, corners a "
-		"little darker) and lamps are sampled the simple way (more grain in rooms with many lamps). About 40-77 fps; no loss was seen in the "
-		"day, night, fire and neon test pictures.\n\n"
-		"All three also pause ray-traced lamp shadows and reflections while path tracing runs, because it draws its own (a few fps more). "
-		"Your first-person weapon and see-through things may lose those traced shadows and reflections meanwhile.\n\n"
-		"For much more speed, use FSR or DLSS at Quality (67%) on the anti-aliasing page: path tracing follows the render scale, and that "
-		"roughly doubles the frame rate. A preset does not change your anti-aliasing or any other setting. "
-		"Custom means your settings match none of the three (for example path tracing switched on by its own switch above)." },
-	// GunFX (2026-11-16, gunfx-builtin: built into Vegas Shaders; its settings moved from GunFX.ini into [Main.GunFX.*]). The Gun effects
-	// page draws one drop-down per effect (RenderGunPage): its switch and these few keys; the rest with Advanced on.
-	{ "Main.GunFX.Main", "Puff", "Smoke puff at the muzzle", nullptr, "A small puff of smoke from the barrel on every shot." },
-	{ "Main.GunFX.Main", "HeatSmoke", "Smoke from a hot barrel", nullptr, "A thin strand of smoke rises from the barrel after sustained fire." },
-	{ "Main.GunFX.Main", "AfterFireTrail", "Smoke trail after firing", nullptr, "A wispy trail rises from the barrel once you stop shooting." },
-	{ "Main.GunFX.Main", "EjectionSmoke", "Smoke from the ejection port", nullptr, "A burst of smoke with every spent casing, bigger when the gun is hot." },
-	{ "Main.GunFX.Main", "BarrelGlow", "Glowing hot barrel", nullptr, "The barrel glows after sustained fire and cools down slowly." },
-	{ "Main.GunFX.Main", "HeatHaze", "Heat shimmer over a hot barrel", nullptr, "The air shimmers around a hot barrel." },
-	{ "Main.GunFX.Main", "MuzzleBlast", "Heat ripple on every shot", nullptr, "A quick ripple of hot air at the muzzle each time you fire." },
-	{ "Main.GunFX.Main", "VolumetricSmoke", "Real 3D smoke (experimental)", nullptr, "Gun smoke drawn as real 3D smoke that lamps and the sun light. Costs frame rate." },
-	{ "Main.GunFX.Main", "VolumetricSmokeHalfRes", "Draw the 3D smoke at half resolution", nullptr, "Much cheaper, and the smoke is soft anyway. Off = full resolution." },
-	{ "Main.GunFX.Main", "VolumetricSmokeLowRes", "Big close smoke at low resolution", nullptr, "When you walk into thick smoke, it is drawn at an eighth of the resolution. Much cheaper; looks the same." },
-	{ "Main.GunFX.Main", "BulletTunnels", "Bullets cut through the smoke", nullptr, "Bullets punch tunnels through the 3D smoke and the haze, which then fill back in." },
-	{ "Main.GunFX.Main", "SmokeHaze", "Smoke haze fills the room", nullptr, "Firing for a while fills the room with haze. Needs Real 3D smoke; the most expensive part." },
-	{ "Main.GunFX.Main", "EnergyWeapons", "Also on energy weapons", nullptr, "Lasers, plasma and other energy weapons get the effects too." },
-	{ "Main.GunFX.Puff", "Scale", "Puff size", nullptr, "How big each puff is." },
-	{ "Main.GunFX.Puff", "Opacity", "Puff thickness", nullptr, "How thick the smoke is (0 = invisible). Small numbers: the pieces of smoke overlap and add up." },
-	{ "Main.GunFX.Puff", "SmokeLife", "How long a puff lasts", nullptr, "Seconds each bit of smoke stays before it fades." },
-	{ "Main.GunFX.Puff", "MinInterval", "Gap between puffs (automatic guns)", nullptr, "Seconds between two puffs on automatic guns. Higher = a lighter haze of puffs." },
-	{ "Main.GunFX.Puff", "PlayerOnly", "Only your own shots", nullptr, "Off: everyone's guns puff smoke." },
-	{ "Main.GunFX.Wisp", "Scale", "Strand size", nullptr, "How big the heat smoke strand is." },
-	{ "Main.GunFX.Wisp", "Opacity", "Strand thickness", nullptr, "How thick the heat smoke is (0 = invisible)." },
-	{ "Main.GunFX.Wisp", "SmokeLife", "How long the smoke lasts", nullptr, "Seconds each bit of the strand stays before it fades." },
-	{ "Main.GunFX.Wisp", "HeatPerShot", "Heat per shot", nullptr, "How much each shot heats the barrel. Also how fast the glow and the shimmer build up." },
-	{ "Main.GunFX.Wisp", "CoolPerSecond", "Cooling speed", nullptr, "How fast the barrel cools once you stop firing." },
-	{ "Main.GunFX.Trail", "Scale", "Trail size", nullptr, "How big the after-fire trail is." },
-	{ "Main.GunFX.Trail", "Opacity", "Trail thickness", nullptr, "How thick the trail is (0 = invisible)." },
-	{ "Main.GunFX.Trail", "SmokeLife", "How long the trail lingers", nullptr, "Seconds each bit of the trail stays before it fades." },
-	{ "Main.GunFX.Trail", "StartDelay", "Starts after you stop firing", nullptr, "Seconds after your last shot before the trail starts." },
-	{ "Main.GunFX.Ejection", "Scale", "Burst size", nullptr, "How big the burst from the ejection port is." },
-	{ "Main.GunFX.Ejection", "HotScale", "Bigger when hot", nullptr, "How much bigger the burst gets on a hot gun (1 = the same)." },
-	{ "Main.GunFX.Ejection", "Opacity", "Burst thickness", nullptr, "How thick the smoke is (0 = invisible)." },
-	{ "Main.GunFX.Ejection", "SmokeLife", "How long it lasts", nullptr, "Seconds each bit of smoke stays before it fades." },
-	{ "Main.GunFX.Glow", "Radius", "Glow thickness", nullptr, "How far round the barrel the glow reaches." },
-	{ "Main.GunFX.Glow", "Length", "Glow length", nullptr, "How far back along the barrel it glows when fully hot." },
-	{ "Main.GunFX.Glow", "StartHeat", "Heat before it glows", nullptr, "How hot the barrel must be before it starts to glow (a few shots' worth)." },
-	{ "Main.GunFX.Glow", "RiseSeconds", "Time to full glow", nullptr, "Seconds the glow takes to come up." },
-	{ "Main.GunFX.Haze", "StrengthPixels", "Shimmer strength", nullptr, "How much the air above the barrel ripples." },
-	{ "Main.GunFX.Haze", "HeightPixels", "Shimmer height", nullptr, "How tall the shimmer is on screen." },
-	{ "Main.GunFX.Haze", "StartHeat", "Heat before it shimmers", nullptr, "How hot the barrel must be before the air shimmers." },
-	{ "Main.GunFX.Blast", "StrengthPixels", "Ripple strength", nullptr, "How strong the ripple at the muzzle is on each shot." },
-	{ "Main.GunFX.Blast", "RadiusPixels", "Ripple size", nullptr, "How wide the ripple is on screen." },
-	{ "Main.GunFX.Blast", "Seconds", "Ripple length", nullptr, "How long each ripple lasts." },
-	{ "Main.GunFX.Volume", "DensityScale", "3D smoke thickness", nullptr, "How thick the 3D smoke is." },
-	{ "Main.GunFX.Volume", "SizeScale", "3D smoke size", nullptr, "How big the 3D smoke is." },
-	{ "Main.GunFX.Volume", "Brightness", "3D smoke brightness", nullptr, "How bright the light makes the 3D smoke." },
-	{ "Main.GunFX.Volume", "Wind", "Drift with the wind", nullptr, "How far the weather's wind carries the smoke outdoors." },
-	{ "Main.GunFX.Volume", "Haze", "Haze per shot", nullptr, "How much haze each shot adds to the room." },
-	{ "Main.GunFX.Volume", "HazeLife", "How long the haze lingers", nullptr, "Seconds the haze takes to clear." },
-	{ "Main.GunFX.Volume", "HazeSize", "Haze size", nullptr, "How big each cloud of haze is." },
 	// AmbientLight (Main)
 	{ "Shaders.AmbientLight.Main", "OcclusionStrength", "Corner shading strength", nullptr, "How dark creases, corners and the ground under things get." },
 	{ "Shaders.AmbientLight.Main", "Radius", "Corner shading reach", nullptr, "How far the corner shading and bounce light reach." },
@@ -2044,82 +1716,15 @@ static const SimpleRow kSimpleRows[] = {
 	{ "Shaders.Reflections.Main", "CubeMode", "Environment reflections mode", nullptr, "How the live surroundings cube fills: 0 captures screen view only while Reflections is on, 1 keeps it updated for PBR metal/chrome too and fills unseen directions with sky and light grid, 2 (default) also renders a staggered 3D world cubemap so weapons, metal, and glass reflect overhead and behind you." },
 	{ "Shaders.Reflections.Main", "CubeResolution", "Environment cube resolution", nullptr, "Resolution per face for the live surroundings cubemap (64, 128, or 256). Higher gives sharper reflections on chrome and glossy surfaces. Needs a restart." },
 	{ "Shaders.Reflections.Main", "CubeDistance", "Environment cube distance", nullptr, "Maximum capture distance for 3D objects and point lamps in world-cubemap mode (mode 2)." },
-	// Sun shadows (Main)
-	{ "Shaders.ShadowsExteriors.Main", "Enabled", "Sun shadows", nullptr, "Turns the shadows cast by the sun on or off outdoors." },
-	{ "Shaders.ShadowsExteriors.Main", "Darkness", "Shadow darkness", nullptr, "How dark sun shadows are. Lower gives pale shadows, higher gives near-black ones." },
-	{ "Shaders.ShadowsExteriors.Main", "NightMinDarkness", "Shadow darkness in moonlight", nullptr, "How dark shadows stay on nights with little moon. Set to zero for no shadows when the moon is dark." },
-	{ "Shaders.ShadowsExteriors.Main", "SmoothCharacterShadows", "Smooth shadows on faces and skin", nullptr, "Shadows on faces and skin follow the smooth shape of the head instead of showing blocky facets." },
-	{ "Shaders.ShadowsExteriors.Main", "UsePointShadowsNight", "Lamp shadows outdoors at night", nullptr, "Lamps and fires outdoors cast shadows at night. Darkens the whole picture slightly." },
-	// Sun shadows (Sun movement)
-	{ "Shaders.ShadowsExteriors.SunSmoothing", "SmoothSun", "Smooth shadow movement", nullptr, "Shadows glide as the sun moves instead of jumping a step at a time." },
-	{ "Shaders.ShadowsExteriors.SunSmoothing", "GlideSeconds", "Shadow glide time (seconds)", nullptr, "How many real seconds each small shadow move takes. Longer is smoother but lags behind the sun." },
-	// Sun shadows (Casters in the top-down map)
+	// The top-down (ortho) map: what counts as a roof for rain and sky light
 	{ "Shaders.ShadowsExteriors.FormsOrtho", "Trees", "Trees and plants", nullptr, "Trees count as roofs, so rain and sky light stop under them." },
 	{ "Shaders.ShadowsExteriors.FormsOrtho", "Statics", "Buildings and rocks", nullptr, "Buildings and rocks count as roofs, so rain and sky light stop under them." },
 	{ "Shaders.ShadowsExteriors.FormsOrtho", "Misc", "Small props and junk", nullptr, "Small props such as awnings and junk count as roofs for rain and sky light." },
 	{ "Shaders.ShadowsExteriors.FormsOrtho", "Terrain", "Ground", nullptr, "Hills and overhanging ground count as roofs for rain and sky light." },
-	// Sun shadows (Contact shadows)
-	{ "Shaders.ShadowsExteriors.ScreenSpace", "Enabled", "Contact shadows (small detail shadows)", nullptr, "Adds small dark shadows where things touch, such as under rocks, plants and feet. Costs a little frame rate." },
-	{ "Shaders.ShadowsExteriors.ScreenSpace", "Intensity", "Contact shadow strength", nullptr, "How dark the small contact shadows are." },
-	{ "Shaders.ShadowsExteriors.ScreenSpace", "BlurRadius", "Contact shadow softness", nullptr, "How soft contact shadows are. Keep it low, or they look blocky." },
-	{ "Shaders.ShadowsExteriors.ScreenSpace", "Sharp", "Sharper, steadier contact shadows", nullptr, "Crisper contact shadows that shimmer less. Costs a little more frame rate." },
-	// Sun shadows (Screen-Space Shadows, Bottled Shaders / Bend Studio port)
-	{ "Shaders.ShadowsExteriors.SSShadows", "Enabled", "Bend screen-space shadows (deferred)", nullptr, "Fine screen-space contact shadows of the sun (Bottled Shaders / Bend Studio port) applied to sun light only in deferred mode. Needs a restart to turn on from off." },
-	{ "Shaders.ShadowsExteriors.SSShadows", "SampleCount", "Bend shadow reach (samples)", nullptr, "How far each screen-space sun shadow marches across the screen (1-4 x 60 samples at 1080p). Higher costs more GPU." },
-	{ "Shaders.ShadowsExteriors.SSShadows", "SurfaceThickness", "Bend surface thickness", nullptr, "How thick surfaces are assumed to be behind the depth buffer. Lower gives sharper, more precise contact shadows." },
-	{ "Shaders.ShadowsExteriors.SSShadows", "BilinearThreshold", "Bend edge sharpness threshold", nullptr, "Depth steps above this relative threshold read sharp instead of bilinear, preventing foreground edges from bleeding." },
-	{ "Shaders.ShadowsExteriors.SSShadows", "ShadowContrast", "Bend shadow contrast", nullptr, "Contrast of the screen-space sun shadows (1.0 is default; higher is darker/harder)." },
-	// Sun shadows (Shadow maps)
-	{ "Shaders.ShadowsExteriors.ShadowMaps", nullptr, "Shadow quality",
-		"Low: CascadeResolution=0 Distance=4000 | Medium: CascadeResolution=1 Distance=6000 | High: CascadeResolution=2 Distance=8000 | Very high: CascadeResolution=4 Distance=10000",
-		"Sharper sun shadows that reach further from you. Higher costs more video memory and frame rate, a lot more at Very high." },
-	{ "Shaders.ShadowsExteriors.ShadowMaps", "SmoothFilter", "Smoother shadow edges", nullptr, "Rounds off the stair steps along shadow edges. Edges get slightly softer." },
-	{ "Shaders.ShadowsExteriors.ShadowMaps", "CharacterShadowMap", "Sharper shadows on your character", nullptr, "Gives your own character much finer sun shadows, handy in third person. Needs a restart." },
-	// Sun shadows (Top-down map)
+	// The top-down (ortho) map's quality
 	{ "Shaders.ShadowsExteriors.Ortho", nullptr, "Roof detection quality (rain, sky light)",
 		"Low: Resolution=1 Distance=2000 | Medium: Resolution=2 Distance=3000 | High: Resolution=3 Distance=4000",
 		"The overhead map that tells which ground is under a roof: rain and sky light stop there. Higher is more exact and costs a little more." },
-	// Sun shadows (Mountain shadows)
-	{ "Shaders.ShadowsExteriors.TerrainShadows", "Enabled", "Mountain shadows", nullptr, "Hills and mountains shade the land far into the distance, most visible at sunrise and sunset." },
-	{ "Shaders.ShadowsExteriors.TerrainShadows", "Strength", "Mountain shadow strength", nullptr, "How much sunlight a mountain shadow takes away." },
-	{ "Shaders.ShadowsExteriors.TerrainShadows", "Softness", "Mountain shadow softness", nullptr, "How gradually mountain shadows fade at their edges." },
-	{ "Shaders.ShadowsExteriors.TerrainShadows", "Contrast", "Mountain shadow sharpness", nullptr, "Higher gives a harder line between lit and shaded land." },
-	{ "Shaders.ShadowsExteriors.TerrainShadows", nullptr, "Mountain shadow detail",
-		"Low: MaxResolution=0 | Medium: MaxResolution=1 | High: MaxResolution=2",
-		"How detailed mountain shadows are. Higher is finer and uses more video memory." },
-	// Lamp shadows (Main)
-	{ "Shaders.ShadowsInteriors.Main", "Darkness", "Shadow darkness", nullptr, "How dark lamp shadows are indoors." },
-	{ "Shaders.ShadowsInteriors.Main", "LightPoints", "Lamps casting shadows at once", nullptr, "How many lamps can cast shadows together. More gives richer rooms and costs frame rate." },
-	{ "Shaders.ShadowsInteriors.Main", nullptr, "Lamp shadow detail",
-		"Low: ShadowCubeMapSize=256 | Medium: ShadowCubeMapSize=512 | High: ShadowCubeMapSize=1024",
-		"How sharp each lamp shadow is. Higher costs more video memory and frame rate." },
-	{ "Shaders.ShadowsInteriors.Main", "DrawDistance", "Lamp shadow distance", nullptr, "How far from you lamps still cast shadows." },
-	{ "Shaders.ShadowsInteriors.Main", "ContactShadows", "Lamp contact shadows (where props meet floors)", nullptr, "Adds small dark lines where props meet the floor or tables meet a wall. Off at zero." },
-	// Lamp shadows (Per-object shadows)
-	{ "Shaders.ShadowsInteriors.Forward", "Enabled", "Lamp shadows on each object", nullptr, "Each lamp shadows only its own light, so rooms keep their colours. Off gives the older flat darkening." },
-	{ "Shaders.ShadowsInteriors.Forward", "Strength", "Lamp shadow strength", nullptr, "How dark a lamp shadow is. At full strength it blocks all of that lamp's light." },
-	{ "Shaders.ShadowsInteriors.Forward", "Softness", "Lamp shadow softness", nullptr, "Zero gives hard edges and costs least. Higher gives softer edges and costs frame rate in busy rooms." },
-	{ "Shaders.ShadowsInteriors.Forward", nullptr, "Lamp shadow edge quality",
-		"Low: Quality=0 | Medium: Quality=1 | High: Quality=2 | Ultra: Quality=3",
-		"How smooth lamp shadow edges are. Higher is smoother and costs more frame rate. Needs lamp shadow softness above zero." },
-	{ "Shaders.ShadowsInteriors.Forward", "ContactHardening", "Sharp where objects touch the ground", nullptr, "Shadows are sharp where an object touches the floor and blur further away, as in real life." },
-	{ "Shaders.ShadowsInteriors.Forward", "LampSize", "Lamp size (softer far shadows)", nullptr, "Bigger lamps make shadows blur more with distance. Zero keeps them sharp." },
-	{ "Shaders.ShadowsInteriors.Forward", "FirstPerson", "Shadows on your weapon and arms", nullptr, "Lamp shadows fall on your weapon and arms in first person." },
-	// Lamp shadows (Shadow atlas)
-	{ "Shaders.ShadowsInteriors.Atlas", nullptr, "Lamp shadow map size",
-		"Low: Size=2048 | Medium: Size=4096 | High: Size=8192",
-		"Video memory set aside for lamp shadows. Larger is sharper and uses more memory: High takes 128 MB." },
-	// Sun shadows (Soft contact edges)
-	{ "Shaders.ContactHardening.Main", "SunSize", "Shadow softness with distance", nullptr, "Shadow edges soften further from what casts them. Higher is softer but can show jagged edges." },
-	{ "Shaders.ContactHardening.Main", "MaxSoftness", "Softest shadow edge", nullptr, "The softest a shadow edge can get. Higher allows very soft shadows under tall objects and costs more." },
-	{ "Shaders.ContactHardening.Main", "AtNight", "Also at night", nullptr, "Keeps soft shadow edges at night too. Moonlight shadows are faint, so you will barely see it." },
-	// Cloud shadows (Main)
-	{ "Shaders.CloudShadows.Main", "Enabled", "Cloud shadows", nullptr, "Clouds cast moving shadows on the land. Cheap." },
-	{ "Shaders.CloudShadows.Main", "Strength", "Cloud shadow strength", nullptr, "How much sunlight a thick cloud takes away." },
-	{ "Shaders.CloudShadows.Main", "Density", "Cloud thickness", nullptr, "How solid clouds count. Raise it if thin clouds cast no visible shadow." },
-	{ "Shaders.CloudShadows.Main", "Speed", "Cloud shadow speed", nullptr, "How fast the shadows drift with the wind." },
-	{ "Shaders.CloudShadows.Main", "TileSize", "Cloud shadow size", nullptr, "Smaller gives smaller, more frequent cloud shadows. Larger gives big, slow ones." },
-	{ "Shaders.CloudShadows.Main", "WaterShadows", "Also on water", nullptr, "Cloud and mountain shadows also darken water. Shallow water darkens most." },
 	// Skin (Main - outdoors)
 	{ "Shaders.Skin.Main", "SpecularStrength", "Skin shine (outdoors)", nullptr, "How strongly skin catches sunlight outdoors. Zero is flat and dry, high looks oily." },
 	{ "Shaders.Skin.Main", "Roughness", "Skin roughness (outdoors)", nullptr, "Outdoors: lower gives tight, oily highlights; higher gives a matte look." },
@@ -2444,21 +2049,6 @@ static const SimpleRow kSimpleRows[] = {
 	// Foliage (Main)
 	{ "Shaders.Foliage.Main", "Translucency", "Light shining through leaves and grass", nullptr, "Grass and leaves glow softly when the sun is behind them. Zero is off." },
 	{ "Shaders.Foliage.Main", "Power", "Glow tightness (how close to the sun)", nullptr, "Higher shows the glow only when looking almost straight at the sun." },
-	// Particles (Main)
-	{ "Shaders.Particles.Main", "Strength", "Lighting on smoke, dust and blood", nullptr, "Smoke, dust and blood are lit by the scene instead of looking flat. Zero is the game's look." },
-	{ "Shaders.Particles.Main", "SoftScale", "Soft smoke and dust edges", nullptr, "Smoke, dust, blood and sparks fade where they meet the ground and walls instead of cutting a hard line. Zero is off. Needs particle lighting on at startup." },
-	{ "Shaders.Particles.Main", "MeshSoftScale", "Soft glow and flash edges", nullptr, "The same for glows, lamp cards, muzzle flashes and dust storm walls. Lower it if big dust storms look too faint near the ground." },
-	{ "Shaders.Particles.Main", "SunShare", "Sunlight on particles", nullptr, "How much sunlight particles catch outdoors. Shaded ones get only ambient light and lamps." },
-	{ "Shaders.Particles.Main", "SunPhase", "Smoke glows with the sun behind it", nullptr, "Smoke and dust glow when the sun is behind them and look darker from the sun's side, at the same average brightness. Zero is the old even look." },
-	// GPUParticles (Main)
-	{ "Shaders.GPUParticles.Main", "Enabled", "Rain and snow drawn on the graphics card (needs the DXVK fork)", nullptr, "Draws rain and snow as many more drops and flakes outdoors. Needs the DXVK fork." },
-	{ "Shaders.GPUParticles.Main", nullptr, "Quality",
-		"Low: Count=16384 Radius=1000 | Medium: Count=32768 Radius=1200 | High: Count=65536 Radius=1600",
-		"How many drops or flakes fall and how far around you. More is denser and costs more." },
-	{ "Shaders.GPUParticles.Main", "Size", "Drop and flake size", nullptr, "How big the drops, splashes and flakes are." },
-	{ "Shaders.GPUParticles.Main", "Speed", "Fall speed", nullptr, "How fast the drops and flakes fall." },
-	{ "Shaders.GPUParticles.Main", "Opacity", "Visibility", nullptr, "How strongly the drops and flakes show." },
-	{ "Shaders.GPUParticles.Main", "Splashes", "Splashes where drops land", nullptr, "Rain drops make a small splash where they land; snow settles briefly." },
 	// Tonemapping (Main)
 	{ "Shaders.Tonemapping.Main", nullptr, "Tone mapper",
 		"None (the game's own): TonemappingMode=0 | VT Lottes: TonemappingMode=1 | Lottes (tuned): TonemappingMode=2 | Reinhard: TonemappingMode=3 | Reinhard Jodie: TonemappingMode=4 | ACES Filmic: TonemappingMode=5 | ACES Fitted: TonemappingMode=6 | Uncharted 2: TonemappingMode=7 | Uchimura (GT): TonemappingMode=8 | AGX: TonemappingMode=9 | DICE (default): TonemappingMode=10 | Perceptual (Gran Turismo style): TonemappingMode=11",
@@ -2597,13 +2187,6 @@ static const SimpleRow kSimpleRows[] = {
 	{ "Shaders.Bodycam.Main", "Bounce", "Camera bob", nullptr, "The picture bobs with each step and leans into turns, like a chest-mounted camera." },
 	{ "Shaders.Bodycam.Main", "MotionBlur", "Motion smear", nullptr, "Smears the picture while you turn." },
 	{ "Shaders.Bodycam.Main", "Mic", "Camera microphone sound", nullptr, "Makes all game sound like a cheap camera microphone. Costs no frame rate." },
-	// Dream (Main): the "fun" trip look (Extras group)
-	{ "Shaders.Dream.Main", "Level", "Dream level", nullptr, "How deep the dream is. Everything below grows with it." },
-	{ "Shaders.Dream.Main", "Breathing", "Breathing", nullptr, "The dream level rises and falls slowly by itself." },
-	{ "Shaders.Dream.Main", "Tracers", "Tracers", nullptr, "Anything that moves leaves trails behind it." },
-	{ "Shaders.Dream.Main", "Tunnel", "Stare tunnel", nullptr, "Hold the view still for a few seconds and it starts falling into itself. Move to leave it." },
-	{ "Shaders.Dream.Main", "Melt", "Fractal melts", nullptr, "Now and then the whole scene slides into a fractal for a few seconds." },
-	{ "Shaders.Dream.Main", "LowHealth", "Deeper when hurt", nullptr, "Low health pushes the dream deeper." },
 	// Bodycam (Night)
 	{ "Shaders.Bodycam.Night", "Fisheye", "Lens distortion", nullptr, "How much the wide lens bends straight lines outwards at the edges." },
 	{ "Shaders.Bodycam.Night", "Vignette", "Dark corners", nullptr, "Darkens the corners of the picture." },
@@ -2770,27 +2353,6 @@ static const SimpleRow kSimpleRows[] = {
 	{ "Shaders.WetnessEffects.Reflections", "MaxCameraDistance", "Reflection range", nullptr, "Wet surfaces farther away than this show no scene reflections." },
 	// First-person gear weather (Main.Main.Quality)
 	{ "Main.Main.Quality", "DeferredFirstPerson", "Deferred 1st-person viewmodel", nullptr, "Routes 1st-person hands and weapons through the deferred renderer (required for First-person gear weather; restart)." },
-	{ "Main.Main.Quality", "GearWeather", "Gear weather enabled", nullptr, "Accumulates snow/frost, animated melting snowflakes, sandstorm dust/grit, rain wetness, and mud on your 1st-person weapon, hands, and arms." },
-	{ "Main.Main.Quality", "GearWeatherStrength", "Strength", nullptr, "Overall strength of all first-person gear weather effects." },
-	{ "Main.Main.Quality", "GearWeatherFrost", "Frost & snowflakes", nullptr, "Strength of cold metal frost rime and animated melting snowflakes in snow." },
-	{ "Main.Main.Quality", "GearWeatherSand", "Sandstorm dust & grit", nullptr, "Strength of sandstorm dust and fine sand particles across weapon, hands, and sleeves." },
-	{ "Main.Main.Quality", "GearWeatherWet", "Rain wetness", nullptr, "Strength of the rain wetness film on arms and weapons." },
-	{ "Main.Main.Quality", "GearWeatherMud", "Mud splash", nullptr, "Strength of mud splashed while moving over wet ground." },
-	{ "Main.Main.Quality", "GearWeatherSpeed", "Buildup / fade speed", nullptr, "How fast weather effects build up outdoors and melt, dry, or wear off." },
-	{ "Main.Main.Quality", "GearWeatherSkin", "Bare skin share", nullptr, "How strongly frost, snowflakes, sand dust, and mud cling to bare skin." },
-	{ "Main.Main.Quality", "GearWeatherScale", "Pattern scale", nullptr, "Blotch size in game units for broad frost, sand, and mud layers." },
-	// World surface detail & weathering (Shaders.WorldSurface.*)
-	{ "Shaders.WorldSurface.Main", "Strength", "Overall strength", nullptr, "Overall multiplier for all World surface detail & weathering layers." },
-	{ "Shaders.WorldSurface.Main", "Detail", "Micro-detail grain", nullptr, "High-frequency surface bump and roughness variation on close-up concrete, stone, metal, and terrain." },
-	{ "Shaders.WorldSurface.Main", "Distance", "Fade distance", nullptr, "Distance from the camera (game units) at which world surface overlays fade out." },
-	{ "Shaders.WorldSurface.Dust", "Enabled", "Enabled", nullptr, "Enables settled Mojave silt outdoors and aged crevice dust indoors." },
-	{ "Shaders.WorldSurface.Dust", "Strength", "Dust strength", nullptr, "Settled Mojave silt outdoors and aged crevice dust indoors in seams and on upward ledges." },
-	{ "Shaders.WorldSurface.Rust", "Enabled", "Enabled", nullptr, "Enables exposed metal tarnish patina and patchy iron-oxide rust." },
-	{ "Shaders.WorldSurface.Rust", "Strength", "Rust strength", nullptr, "Patchy oxidation and matte iron-oxide rust along crevices and exposed faces of metallic objects." },
-	{ "Shaders.WorldSurface.Waterline", "Enabled", "Enabled", nullptr, "Enables capillary water darkening, shoreline mud, and damp algae just above water level." },
-	{ "Shaders.WorldSurface.Waterline", "Strength", "Waterline strength", nullptr, "Dark capillary water wicking, glossy wet rims, mud, and algae just above water level." },
-	{ "Shaders.WorldSurface.Moss", "Enabled", "Enabled", nullptr, "Enables patchy green moss and lichen on shaded rocks, ruins, and damp stone outdoors." },
-	{ "Shaders.WorldSurface.Moss", "Strength", "Moss strength", nullptr, "Patchy green moss and lichen on shaded/upward rocks, ruins, and damp stone outdoors." },
 };
 
 static const char* SimpleTip(const char* section, const char* key) {
@@ -2949,29 +2511,7 @@ static bool DocumentedRange(const std::string& description, float& lo, float& hi
 struct FloatRange { float Min; float Max; const char* Format; };
 static const std::unordered_map<std::string, FloatRange> kFloatSliders = {
 	{ "Shaders.PBR.Metal.FadeDistance", { 0.0f, 4000.0f, "%.0f" } },
-	{ "Shaders.ShadowsInteriors.Main.NearFade", { 0.0f, 128.0f, "%.0f" } },
-	{ "Shaders.ShadowsInteriors.Main.PlayerLampMargin", { 0.0f, 64.0f, "%.0f" } },
 	// UNOFFICIAL 2026-10-21 cloth indoors (core/ClothWind.h BeginFrame)
-	// 2026-11-16 GunFX's menu keys (gunfx-builtin; the Gun effects page)
-	{ "Main.GunFX.Puff.Scale", { 0.2f, 5.0f, "%.2f" } }, { "Main.GunFX.Puff.Opacity", { 0.0f, 0.3f, "%.3f" } },
-	{ "Main.GunFX.Puff.SmokeLife", { 0.2f, 5.0f, "%.2f" } }, { "Main.GunFX.Puff.MinInterval", { 0.0f, 1.0f, "%.2f" } },
-	{ "Main.GunFX.Wisp.Scale", { 0.5f, 6.0f, "%.2f" } }, { "Main.GunFX.Wisp.Opacity", { 0.0f, 0.5f, "%.3f" } },
-	{ "Main.GunFX.Wisp.SmokeLife", { 0.5f, 8.0f, "%.2f" } }, { "Main.GunFX.Wisp.HeatPerShot", { 0.05f, 3.0f, "%.2f" } },
-	{ "Main.GunFX.Wisp.CoolPerSecond", { 0.2f, 15.0f, "%.1f" } },
-	{ "Main.GunFX.Trail.Scale", { 0.5f, 6.0f, "%.2f" } }, { "Main.GunFX.Trail.Opacity", { 0.0f, 0.6f, "%.3f" } },
-	{ "Main.GunFX.Trail.SmokeLife", { 0.5f, 10.0f, "%.2f" } }, { "Main.GunFX.Trail.StartDelay", { 0.0f, 3.0f, "%.2f" } },
-	{ "Main.GunFX.Ejection.Scale", { 0.01f, 3.0f, "%.2f" } }, { "Main.GunFX.Ejection.HotScale", { 1.0f, 5.0f, "%.2f" } },
-	{ "Main.GunFX.Ejection.Opacity", { 0.0f, 0.3f, "%.3f" } }, { "Main.GunFX.Ejection.SmokeLife", { 0.2f, 5.0f, "%.2f" } },
-	{ "Main.GunFX.Glow.Radius", { 1.0f, 20.0f, "%.1f" } }, { "Main.GunFX.Glow.Length", { 0.0f, 40.0f, "%.1f" } },
-	{ "Main.GunFX.Glow.StartHeat", { 0.0f, 15.0f, "%.1f" } }, { "Main.GunFX.Glow.RiseSeconds", { 0.1f, 10.0f, "%.1f" } },
-	{ "Main.GunFX.Haze.StrengthPixels", { 0.0f, 8.0f, "%.1f" } }, { "Main.GunFX.Haze.HeightPixels", { 1.0f, 200.0f, "%.0f" } },
-	{ "Main.GunFX.Haze.StartHeat", { 0.0f, 15.0f, "%.1f" } },
-	{ "Main.GunFX.Blast.StrengthPixels", { 0.0f, 30.0f, "%.1f" } }, { "Main.GunFX.Blast.RadiusPixels", { 5.0f, 400.0f, "%.0f" } },
-	{ "Main.GunFX.Blast.Seconds", { 0.01f, 1.0f, "%.2f" } },
-	{ "Main.GunFX.Volume.DensityScale", { 0.5f, 12.0f, "%.2f" } }, { "Main.GunFX.Volume.SizeScale", { 0.05f, 1.0f, "%.2f" } },
-	{ "Main.GunFX.Volume.Brightness", { 0.2f, 3.0f, "%.2f" } }, { "Main.GunFX.Volume.Wind", { 0.0f, 120.0f, "%.0f" } },
-	{ "Main.GunFX.Volume.Haze", { 0.0f, 10.0f, "%.1f" } }, { "Main.GunFX.Volume.HazeLife", { 5.0f, 180.0f, "%.0f" } },
-	{ "Main.GunFX.Volume.HazeSize", { 20.0f, 300.0f, "%.0f" } },
 	{ "Shaders.Cloth.Interiors.Strength", { 0.0f, 2.0f, "%.2f" } },
 	{ "Shaders.Cloth.Interiors.WindIntensity", { 0.0f, 12.0f, "%.2f" } },
 	{ "Shaders.Cloth.Interiors.WindSpeed", { 0.0f, 400.0f, "%.0f" } },
@@ -2980,9 +2520,6 @@ static const std::unordered_map<std::string, FloatRange> kFloatSliders = {
 	{ "Shaders.Cloth.Interiors.FlutterAmount", { 0.0f, 1.0f, "%.2f" } },
 	{ "Shaders.Cloth.Interiors.RippleAmount", { 0.0f, 1.0f, "%.2f" } },
 	// UNOFFICIAL 2026-11-26 Bottled Shaders / Bend Screen-Space Shadows sliders
-	{ "Shaders.ShadowsExteriors.SSShadows.SurfaceThickness", { 0.005f, 0.05f, "%.3f" } },
-	{ "Shaders.ShadowsExteriors.SSShadows.BilinearThreshold", { 0.02f, 1.0f, "%.2f" } },
-	{ "Shaders.ShadowsExteriors.SSShadows.ShadowContrast", { 0.0f, 4.0f, "%.2f" } },
 	// VolumetricFog hard start-distance sliders (game units, 70 = 1 m; -1 = use existing range/weather start)
 	{ "Shaders.VolumetricFog.Main.StartDistance", { 0.0f, 100000.0f, "%.0f" } },
 	{ "Shaders.VolumetricFog.Main.DistantFogStart", { -1.0f, 150000.0f, "%.0f" } },
@@ -4120,68 +3657,9 @@ static const MenuGroup kMenuGroups[] = {
 		"HalfResolution, Resolution, Steps, Sharpness, FixedMarchExit, History, Stable, JitterWrap",
 		FogType::None, false, "The resolution and sample count the clouds are worked out at (the main cost), and how steady they stay as you move.", nullptr },
 
-	// Shaders.ShadowsInteriors.Main
-	{ "Shaders.ShadowsInteriors.Main", "Lamps",
-		"LightPoints, ExteriorLightPoints, LightRadiusMult, DrawDistance, ShadowCubeMapSize, NearFade, EdgeFade",
-		FogType::None, true, "How many lamps cast shadows at once, how far away and how detailed their shadows are.", nullptr },
-	{ "Shaders.ShadowsInteriors.Main", "What casts shadows",
-		"UseCastShadowFlag, Activators, Actors, AlphaEnabled, Apparatus, Books, Containers, Doors, Furniture, Misc, Statics, MinRadius, "
-		"PlayerShadowThirdPerson, PlayerShadowFirstPerson, TwoSidedCasters, SkinnedAlphaTest",
-		FogType::None, false, "Which kinds of objects are drawn into the lamp shadows.", nullptr },
-	{ "Shaders.ShadowsInteriors.Main", "Contact shadows", "ContactShadows, ContactLength, ContactThickness, ContactDistance",
-		FogType::None, false, "Small dark lines where a prop meets the floor or a wall.", nullptr },
-	{ "Shaders.ShadowsInteriors.Main", "Fixes and speed-ups",
-		"MaskSkipFar, LampReachMask, ForwardReachMask, PlayerInsideLamp, PlayerLampMargin, RedrawActorsOnly",
-		FogType::None, false, "Bug fixes for lamp reach and lamps inside your body, and fewer shadow redraws when people move.", nullptr },
 
-	// Shaders.ShadowsInteriors.Forward
-	{ "Shaders.ShadowsInteriors.Forward", "Soft shadows",
-		"ContactHardening, ContactHardeningStrength, ContactHardeningMinSoftness, LampSize, MaxSoftness, SmoothEdges, EvenTaps, "
-		"MagnifiedSoftness, TexelFilter",
-		FogType::None, true, "Shadows sharp where an object touches what it shadows and softer further away, as from a real lamp.", nullptr },
-	{ "Shaders.ShadowsInteriors.Forward", "Which lamps get shadows",
-		"LampSwitchMargin, LampRanking, KeepLampsInView, CameraIndependent, VisibleRanking, PoolLamps, PoolDrawsPerFrame",
-		FogType::None, false, "How the lamps that cast shadows are picked, and extra lamps beyond the usual limit.", nullptr },
-	{ "Shaders.ShadowsInteriors.Forward", "Shadow pop-in", "ShadowHold, SteadyLampShadows, FadeIn, FadeOut",
-		FogType::None, false, "Lamp shadows fade in and out instead of popping when a lamp gains or loses its shadow.", nullptr },
-	{ "Shaders.ShadowsInteriors.Forward", "Nearby lamps share a shadow",
-		"ShadowClusterEnabled, ShadowClusterDistance, ShadowClusterInvisibleOnly, ShadowClusterMinLights",
-		FogType::None, false, "Lamps close together share the brightest one's shadow (cheaper in rooms full of lights).", nullptr },
-	{ "Shaders.ShadowsInteriors.Forward", "Lamps' own models",
-		"SkipOwnFixture, OwnFixtureDistance, LampGlassShadows, OwnGlassDistance, LampModelShadows, LampModelDistance, LampModelOwnDistance, NoShadowLampModels, FixtureDistance",
-		FogType::None, false, "Whether a lamp's glass, bulb and fixture shadow its own light.", nullptr },
-	{ "Shaders.ShadowsInteriors.Forward", "Invisible and fill lights",
-		"InvisibleLightShadowStrength, InvisibleShadowFromLamp, InvisibleLightSize, FillLightRadius, FillLightShadowStrength",
-		FogType::None, false, "Shadows from the level designers' invisible lights and big room-filling lights.", nullptr },
-	{ "Shaders.ShadowsInteriors.Forward", "Speckles", "Bias, NormalOffset, AutoNormalOffset",
-		FogType::None, false, "Keeps lit walls from showing dark speckles where a surface shadows itself.", nullptr },
-	{ "Shaders.ShadowsInteriors.Forward", "Room darkening", "KeepDarkening, DarkeningBlur, MaskHalfRes",
-		FogType::None, false, "The old darkening of what no shadowed lamp reaches, so rooms keep their mood.", nullptr },
 
-	// Shaders.ShadowsInteriors.Capsules
-	{ "Shaders.ShadowsInteriors.Capsules", "People's shadows",
-		"DropActors, MaxActors, MaxDistance, PlayerFirstPerson, RadiusScale, Strength, SelfMargin, LampSize, InvisibleLightSize, RankBy",
-		FogType::None, true, "Soft lamp shadows of people from simple capsule shapes round their bones.", nullptr },
-	{ "Shaders.ShadowsInteriors.Capsules", "Contact shadows",
-		"ContactLength, ContactSteps, ContactThickness, ContactStrength, ContactBias, ContactJitter, StartOffset, StartOffsetPerUnit",
-		FogType::None, false, "A short ray toward each lamp for the small shadows where things touch.", nullptr },
 
-	// Shaders.ShadowsInteriors.RT
-	{ "Shaders.ShadowsInteriors.RT", "Soft shadows", "Rays, LampRadius, InvisibleLightRadius, Jitter",
-		FogType::None, true, "The size of the lamp the rays aim at, for soft shadow edges.", nullptr },
-	{ "Shaders.ShadowsInteriors.RT", "Smoothing the noise",
-		"Denoise, DenoiseHistory, Filter, FilterStep, FilterDepthSigma, FilterNormalPower",
-		FogType::None, false, "Smooths the grain of soft traced shadows over frames and neighbouring pixels.", nullptr },
-	{ "Shaders.ShadowsInteriors.RT", "Every lamp on screen",
-		"ManyLights, ManyLightsMax, ManyLightsRays, ManyLightsSpatial, ManyLightsHistory, ManyLightsRestStride, ManyLightsOneRay",
-		FogType::None, false, "Every lamp that lights something on screen gets a traced shadow, not only the ones with shadow maps.", nullptr },
-	{ "Shaders.ShadowsInteriors.RT", "Where rays start and stop",
-		"StartOffset, StartOffsetPerUnit, LampStop, SkipLampModels, SkipLampGlass, DepthTolerance",
-		FogType::None, false, "Keeps surfaces, bulbs and lamp fixtures from shadowing their own light.", nullptr },
-	{ "Shaders.ShadowsInteriors.RT", "Outdoors at night", "Exteriors, ExteriorForward, ExteriorLampStop, ExteriorDebug",
-		FogType::None, false, "Traced shadows from street lamps and other lights outdoors at night.", nullptr },
-	{ "Shaders.ShadowsInteriors.RT", "Test tools", "DebugView, OneSided, DebugLamp",
-		FogType::None, false, nullptr, nullptr },
 
 	// Shaders.Bodycam.Main
 	{ "Shaders.Bodycam.Main", "Lens",
@@ -4224,15 +3702,6 @@ static const MenuGroup kMenuGroups[] = {
 	{ "Shaders.Bodycam.Interiors", "Camera movement", "MotionBlur, RollingShutter, Bounce, GunJolt",
 		FogType::None, false, "Indoors: bob, smear, wobble and shot kick.", nullptr },
 
-	// Shaders.AmbientOcclusion.RT
-	{ "Shaders.AmbientOcclusion.RT", "Sky visibility", "Sky, SkyRays, SkyDistance",
-		FogType::None, false, "How much of the sky each spot sees, from rays instead of a top-down map.", nullptr },
-	{ "Shaders.AmbientOcclusion.RT", "Bounce light",
-		"GI, GIDistance, GIStrength, GIOffscreen, GIScreenLight, GIGameLamps, GIClamp, GIAmbient, GISky, SkyMissSH, GIStrengthNight, GISkyNight, SkyMissNightAmbient, GIScreenAmbientOut, GIDenoiseSunGI, GIDenoiseRoomGI, RoomGIGlow, LegacyTilt, GIStrengthInterior, GIAmbientInterior, GIClampInterior, GIDistanceInterior, GlowGIInterior, GlowDirectInterior, LegacyTiltInterior, GISpatial, GIReuse, GIInterleave, GIMovingHistory, GlowGI, GlowDirect",
-		FogType::None, true, "One bounce of light from walls and floors, and glowing signs and windows lighting what is near them.", nullptr },
-	{ "Shaders.AmbientOcclusion.RT", "Light that bounces more than once",
-		"RadianceCache, CacheStrength, CacheCellSize, CacheRays, CacheFrames, CacheExteriors, CacheSpread, CacheRaysExterior, CacheSpreadExterior",
-		FogType::None, false, "A grid of light round you, for light that bounces more than once.", nullptr },
 
 	// Shaders.Reflections.Main
 	{ "Shaders.Reflections.Main", "Quality and reach", "MaxDistance, Steps, Thickness, Temporal, BlurRadius, DrawDistance",
@@ -4247,16 +3716,8 @@ static const MenuGroup kMenuGroups[] = {
 		FogType::None, false, "Whether the reflection replaces or adds to the surface, and darker reflections where the room is dark.", nullptr },
 
 	// Shaders.Reflections.RT
-	{ "Shaders.Reflections.RT", "What reflections show off screen",
-		"ShadeOffscreen, ScreenTolerance, EstimateBrightness, SunShadows, HitLamps, HitAmbientGrid, HitTextures, GlowBrightness, SkyPanorama",
-		FogType::None, true, "How things behind you or hidden from view are lit and coloured when they show in a reflection.", nullptr },
-	{ "Shaders.Reflections.RT", "Glossy surfaces",
-		"VisibleNormals, RayReuse, ReuseRoughness, ContactSharpness, ContactSpread, RoughShare, RoughReach",
-		FogType::None, false, "Blurred reflections on worn tiles, satin metal and wet stone: how sharp they stay and how cheap they are.", nullptr },
 	{ "Shaders.Reflections.RT", "Weapon", "Weapon, WeaponHands, WeaponMetal, WeaponRoughness",
-		FogType::None, false, "Your first-person weapon reflects the live surroundings cube (or the ray-traced scene when RT is on).", nullptr },
-	{ "Shaders.Reflections.RT", "Water", "Water, WaterSkipPlanar, WaterPlanarRefresh, WaterRoughness",
-		FogType::None, false, "Water reflects the ray traced scene instead of the game's own water reflection.", nullptr },
+		FogType::None, false, "Your first-person weapon reflects the live surroundings cube (needs DXVK).", nullptr },
 
 	// Shaders.Sandstorm.Main
 	{ "Shaders.Sandstorm.Main", "Dust shape", "HeightFalloff, Billowing, NoiseScale, StreakStrength",
@@ -4347,17 +3808,6 @@ static const MenuGroup kMenuGroups[] = {
 		"CubeFaceCopySkip, CubeFaceCopySkipCheck, CubeFaceViewCull, CubeFaceViewCullCheck",
 		FogType::None, false, "Less work redrawing the lamp shadows indoors.", nullptr },
 
-	// Main.Main.RayTracing
-	{ "Main.Main.RayTracing", "People", "Actors, ActorUpdateInterval, ActorRadius, ActorStillSkip, ActorStillThreshold, ActorRebuildInterval, FaceMorphs, FaceMorphRadius",
-		FogType::None, true, "NPCs, creatures and your own body in the ray traced scene, and how often they are updated.", nullptr },
-	{ "Main.Main.RayTracing", "Plants and grass", "LeafCards, LeafCardsOpaque, PlantSway, Grass, GrassRadius, GrassMaxTufts",
-		FogType::None, false, "Tree leaves, bushes and the grass near you in the ray traced scene.", nullptr },
-	{ "Main.Main.RayTracing", "Textures and see-through meshes", "AlphaTested, HitTextures, GlowTextures, Decals",
-		FogType::None, false, "Fences and foliage cards with their holes, and each mesh's texture and glow where a ray hits it.", nullptr },
-	{ "Main.Main.RayTracing", "Far distance", "FarObjectLOD, FarLandLOD, FarRadius",
-		FogType::None, false, "Distant objects and terrain in the ray traced scene (for RT reflections).", nullptr },
-	{ "Main.Main.RayTracing", "Building the scene", "BuildTrianglesPerFrame, BuildNearRadius, CullSmallAngle, Compact, ArenaMB",
-		FogType::None, false, "How new objects are added to the ray traced scene without stutter, and its memory.", nullptr },
 };
 
 static bool KeyInList(const char* list, const char* key) {
@@ -4485,73 +3935,6 @@ static void RenderShaderHeaderSwitch(const std::string& shaderName) {
 	ImGui::EndDisabled();
 }
 
-// ---- Path tracing notes (UNOFFICIAL 2026-11-12, core/PtApplies.h) ----------------------------------------------------------
-// A tester: with path tracing on "a whole swath of shaders and settings do not appear to work". While the path traced picture
-// replaces the scene, the menu says what each effect does meanwhile, from one table: a line at the top of the effect's pages
-// (DrawPtNote), a short tag beside its name in the effects list (DrawPtTag) and the whole table on the Ray tracing page
-// (DrawPtOverview). View > Path tracing notes ([Main.Menu.Developer] PathTracingNotes) hides them; path tracing off: nothing shows.
-static bool PtNotesOn() { return gMenu.ptNotes && RtPathTrace::Replacing(); }
-
-// name: an effect's entry ("Bloom") or a page's section ("Shaders.Bloom.Main")
-static void DrawPtNote(const std::string& name) {
-	if (!PtNotesOn()) return;
-	const PtApplies::Row* row = PtApplies::Find(name);
-	if (!row) return;
-	const PtApplies::Now now = PtApplies::Resolve(*row);
-	ImGui::PushTextWrapPos(0.0f);
-	if (now.St == PtApplies::Applies) ImGui::TextDisabled("Path tracing is on. %s", now.Line);
-	else ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Path tracing is on. %s", now.Line);
-	ImGui::PopTextWrapPos();
-	ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f));
-}
-
-static void DrawPtTag(const std::string& effect) {
-	if (!PtNotesOn()) return;
-	const PtApplies::Row* row = PtApplies::Find(effect);
-	if (!row) return;
-	const PtApplies::Now now = PtApplies::Resolve(*row);
-	if (now.St == PtApplies::Applies) return;	// works as always: no tag
-	ImGui::SameLine();
-	ImGui::TextDisabled("%s", PtApplies::kTags[now.St]);
-	if (ImGui::IsItemHovered()) WrappedTooltip(now.Line);
-}
-
-// The Ray tracing page's block: every row of the table by state. Shown while path tracing is switched on or replaces the scene.
-static void DrawPtOverview() {
-	if (!gMenu.ptNotes || !(RtPathTrace::Replacing() || TheSettingManager->GetSettingI("Main.Main.RayTracing", "PTRealtime") != 0)) return;
-	if (!MenuWidgets::SubHeader("What still applies with path tracing###ptapplies", false)) return;
-	ImGui::PushTextWrapPos(0.0f);
-	ImGui::TextDisabled("What each effect does while the path traced picture replaces the scene. Its own page says the same at the top.");
-	static const PtApplies::State kOrder[] = { PtApplies::Replaced, PtApplies::Off, PtApplies::Missing, PtApplies::Twice, PtApplies::Partly,
-		PtApplies::Feeds, PtApplies::Applies };
-	for (const PtApplies::State state : kOrder) {
-		bool headed = false;
-		auto line = [&](const std::string& text) {
-			if (!headed) {
-				headed = true;
-				ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f));
-				ImGui::PushStyleColor(ImGuiCol_Text, MenuSkin::Heading(0.25f));
-				ImGui::TextUnformatted(PtApplies::kHeads[state]);
-				ImGui::PopStyleColor();
-			}
-			ImGui::Bullet();
-			ImGui::SameLine();
-			ImGui::TextUnformatted(text.c_str());
-		};
-		for (const PtApplies::Row& r : PtApplies::kRows) {
-			const PtApplies::Now now = PtApplies::Resolve(r);
-			if (now.St == state) line((r.Label ? std::string(r.Label) : ShownText(MenuEntryLabel(r.Name))) + ": " + now.Line);
-		}
-		if (state == PtApplies::Applies) {
-			std::string names;
-			PtApplies::EachName(PtApplies::kOnTop, [&](const std::string& n) { names += (names.empty() ? "" : ", ") + ShownText(MenuEntryLabel(n)); });
-			line("Everything drawn on the finished picture: " + names + ".");
-		}
-	}
-	ImGui::PopTextWrapPos();
-	ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));
-}
-
 // A page's title area: the shader's (or the section's) name, large, the shader's switch at the right, and the section's full
 // path as a dim line under it.
 static void RenderPageHeader(const std::string& section) {
@@ -4573,7 +3956,6 @@ static void RenderPageHeader(const std::string& section) {
 		ImGui::PopTextWrapPos();
 		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.4f));
 	}
-	DrawPtNote(section);	// UNOFFICIAL 2026-11-12: what this effect does while path tracing replaces the scene (nothing otherwise)
 }
 
 // ---- The LUT page --------------------------------------------------------------------------------------------------------
@@ -4821,8 +4203,6 @@ static void RenderSettingsList(SettingManager::Configuration::SettingList& setti
 // so saved settings and the toml are unchanged; each page keeps its header (Cloud Shadows its on/off button).
 struct MenuMove { const char* name; const char* under; const char* label; };
 static const MenuMove kMenuMoves[] = {
-	{ "CloudShadows", "ShadowsExteriors", "Cloud Shadows (flat clouds)" },
-	{ "ContactHardening", "ShadowsExteriors", "Contact hardening (soft sun edges)" },
 	{ "Foliage", "Plants", "Foliage glow" },
 	{ "DustMotes", "VolumetricFog", "Dust motes" },	// 2026-11-04 (user: "make motes live under vol fog")
 	{ "LocalExposure", "Exposure", "Local exposure" },	// 2026-11-04 (it works with the exposure)
@@ -4838,16 +4218,8 @@ static bool LeadsToSelected(const std::string& path) {
 		if (gMenu.page == std::string("Shaders.") + m.name + ".Main" && (path == "Shaders" || path == std::string("Shaders.") + m.under)) return true;
 	return false;
 }
-// UNOFFICIAL 2026-10-27 (user: "why does sun far have its own ticker box in the list of shaders?" / "put sun far under shadows ext"):
-// whole shader entries, their own on/off box included, shown inside another entry instead of at the top of the list. SunFar has no
-// settings page (only [Shaders.SunFar.Status] Enabled): it is the pass that draws the mountain and flat-cloud shadows.
-struct MenuNest { const char* name; const char* under; };
-static const MenuNest kMenuNests[] = {
-	{ "SunFar", "ShadowsExteriors" },
-};
 static bool IsMovedShaderEntry(const std::string& name) {
 	for (const MenuMove& m : kMenuMoves) if (name == m.name) return true;
-	for (const MenuNest& n : kMenuNests) if (name == n.name) return true;
 	return false;
 }
 
@@ -4857,13 +4229,6 @@ static bool IsMovedShaderEntry(const std::string& name) {
 static std::string MenuEntryLabel(const std::string& name) {
 	if (name == "HDR") return "HDR (freeze warning)##HDR";
 	if (name == "TAA") return "TAA / FSR / DLSS##TAA";
-	if (name == "SunFar") return "SunFar (mountain and flat-cloud shadow pass)##SunFar";
-	// UNOFFICIAL 2026-11-07 (user: "why is the exterior setting underneath interior"): the two shadow effects are named after the game's
-	// old split, but ShadowsInteriors is the LAMPS' shadows (indoors and, with its RT section, street lamps outdoors at night) and
-	// ShadowsExteriors the sun's; the sections keep their names in the settings files
-	if (name == "ShadowsInteriors") return "Lamp shadows (ShadowsInteriors)##ShadowsInteriors";
-	if (name == "ShadowsExteriors") return "Sun shadows (ShadowsExteriors)##ShadowsExteriors";
-	if (name == "WorldSurface") return "World surface detail##WorldSurface";
 	return name;
 }
 // The same for a page in the sidebar (by its full path; the section keeps its name in the settings files).
@@ -4871,373 +4236,6 @@ static std::string MenuSectionLabel(const std::string& path, const std::string& 
 	if (path == "Shaders.Terrain.Displacement") return "Tessellation (displacement)##" + name;	// UNOFFICIAL 2026-10-27 (user)
 	if (path == "Shaders.POM.Displacement") return "Tessellation (displacement)##" + name;	// UNOFFICIAL 2026-10-28 rocks and cliffs
 	return name;
-}
-
-// ---- The Ray tracing page ------------------------------------------------------------------------------------------------
-// 2026-11-05 (docs/next/SETTINGS-GAME-MENU-PLAN.md phase 1; user: "the rt effects should live in their own menu all together for
-// easier testing"): every ray-traced effect on one page: a status line each (running, or what stops it: testers' "RT does nothing"
-// reports were nearly all another setting in the way), one switch for all of them (A/B), one picker for their debug views, then the
-// five RT sections' own settings. Only the menu moves: the settings keep their sections in the toml, and those pages leave the sidebar.
-
-static const char* const kRtTabId = "@RayTracing";
-
-struct RtSection { const char* Section; const char* Title; const char* Note; };
-static const RtSection kRtSections[] = {
-	{ "Shaders.ShadowsExteriors.RT", "Sun shadows", "Traced sun shadows outdoors, combined with the shadow maps or replacing them near you (Mode)." },
-	{ "Shaders.ShadowsInteriors.RT", "Lamp shadows", "Traced shadows from the lamps instead of cube maps. Enabled needs a restart; Live switches back and forth at once." },
-	{ "Shaders.AmbientOcclusion.RT", "Ambient occlusion and bounce light",
-		"Traced occlusion in place of the screen estimate, and with GI one bounce of light (more with RadianceCache)." },
-	{ "Shaders.Reflections.RT", "Reflections", "Rays for what the screen-space reflections miss: things off screen or hidden. Needs Reflections on." },
-	// UNOFFICIAL 2026-11-07 (ptaaa-fog)
-	{ "Shaders.VolumetricLight.RT", "Light shafts and fog", "Outdoors only: the sun's shadow in the air (the light shafts and the fog's sunlight) traced with the same scene as "
-		"the other ray-traced effects. It uses ray tracing only while another ray-traced effect is on, and changes only where the shafts' shadows fall: "
-		"their strength is Volumetric light's. Indoors the shafts are Volumetric fog's lamp haze (LampHazeEnabled, LampHazeShadows)." },
-	{ "Main.Main.RayTracing", "Scene and path tracing", "What goes into the traced scene (people, plants, see-through meshes, far distance), and the path tracer." },
-};
-
-static bool IsRtSection(const std::string& path) {
-	for (const RtSection& s : kRtSections) if (path == s.Section) return true;
-	return false;
-}
-
-static bool RtOn(const char* section, const char* key) { return TheSettingManager->GetSettingI(section, key) != 0; }
-
-// One effect's line: running (green), off (dim), or on but something stops it or makes it weak (amber), with the reason.
-enum class RtState { Off, Running, Blocked };
-struct RtStatusLine { RtState State; std::string Text; std::string Detail; };
-
-static RtStatusLine RtCoreLine() {
-	const char* status = RtCore::StatusText();
-	const std::string text = status && status[0] ? status : "not started (no ray-traced effect is on yet)";
-	return { RtCore::Running() ? RtState::Running : RtState::Off, text, std::string() };
-}
-
-// UNOFFICIAL 2026-11-15 (RT master switches) an effect that is on but has no running core: the master switch for this space, or the core
-static RtStatusLine RtNotRunningLine(const std::string& detail) {
-	if (RtCore::Gated())
-		return { RtState::Off, TheShaderManager->GameState.isExterior ? "off here: Ray tracing outdoors is off (the normal effect is used)" :
-			"off here: Ray tracing indoors is off (the normal effect is used)", detail };
-	return { RtState::Blocked, "on, but the ray tracing core is not running (first line)", detail };
-}
-
-static RtStatusLine RtSunLine() {
-	const char* s = "Shaders.ShadowsExteriors.RT";
-	const std::string detail = RtSunShadows::StatusText();
-	if (!RtOn(s, "Enabled")) return { RtState::Off, "off", detail };
-	if (!RtCore::Running()) return RtNotRunningLine(detail);
-	if (!TheShaderManager->GameState.isExterior) return { RtState::Off, "indoors: the sun is traced outdoors only", detail };
-	return { RtState::Running, TheSettingManager->GetSettingI(s, "Mode") == 1 ? "running (replaces the shadow maps near you)" :
-		"running (combined with the shadow maps)", detail };
-}
-
-static RtStatusLine RtLampLine() {
-	const char* s = "Shaders.ShadowsInteriors.RT";
-	const std::string detail = RtLampShadows::Status;
-	const bool on = RtOn(s, "Enabled");
-	if (on != RtLampShadows::CompiledIn)
-		return { on ? RtState::Blocked : RtState::Off, on ? "switched on: needs a restart (the lamp shaders are built at start)" :
-			"switched off: not traced, the cube maps again (on again without a restart)", detail };	// (2026-11-11: off is live, RtLampShadows::EnabledNow)
-	if (!on) return { RtState::Off, "off (Enabled; needs a restart)", detail };
-	if (!RtOn(s, "Live")) return { RtState::Off, "Live is off: the cube maps again (A/B)", detail };
-	if (!RtCore::Running()) return RtNotRunningLine(detail);
-	if (TheShaderManager->GameState.isExterior && !RtOn(s, "Exteriors")) return { RtState::Off, "outdoors: traced indoors only (Exteriors off; needs a restart)", detail };
-	// UNOFFICIAL 2026-11-13 (a tester on an RTX card: "RT lamp shadows = no worky"): with path tracing on these are not traced at all
-	// (RtLampShadows::Wants, PTStandDownRT, which every path tracing preset sets), and this line still said "running".
-	if (RtPathTrace::StandDownRT())
-		return { RtState::Blocked, "not traced while path tracing is on: the path tracer has its own lamp shadows (PTStandDownRT). Switch path tracing off to see these", detail };
-	if (RtPathTrace::Replacing())
-		return { RtState::Blocked, "traced, but path tracing is on: they show only on what stays the game's own picture (PTStandDownRT is off)", detail };
-	return { RtState::Running, "running", detail };
-}
-
-// Ambient light uses the RT occlusion and bounce light unless its own ComputeGI is actually active (needs DXVK fork).
-static bool RtComputeGIInWay() {
-	if (!TheSettingManager->GetMenuShaderEnabled("AmbientLight")) return false;
-	AmbientLightEffect* al = TheShaderManager->Effects.AmbientLight;
-	return al ? al->GIActive() : (DxvkCompute::Available() && RtOn("Shaders.AmbientLight.Main", "ComputeGI"));
-}
-
-static RtStatusLine RtAOLine() {
-	const char* s = "Shaders.AmbientOcclusion.RT";
-	const std::string detail = AmbientOcclusionEffect::RtStatusText();
-	if (!RtOn(s, "Enabled")) return { RtState::Off, "off", detail };
-	if (!RtCore::Running()) return RtNotRunningLine(detail);
-	if (!RtAmbient::PassesWanted()) return { RtState::Blocked, "on, but the Vulkan passes are off ([Main.Main.Performance] NvrDxvkPasses)", detail };
-	const bool exterior = TheShaderManager->GameState.isExterior;
-	const bool aoRuns = TheSettingManager->GetMenuShaderEnabled("AmbientOcclusion") &&
-		RtOn(exterior ? "Shaders.AmbientOcclusion.Exteriors" : "Shaders.AmbientOcclusion.Interiors", "Enabled");
-	const bool alUses = TheSettingManager->GetMenuShaderEnabled("AmbientLight") && !RtComputeGIInWay();
-	if (!aoRuns && !alUses)
-		return { RtState::Blocked, std::string("on, but nothing uses it here: Ambient occlusion is off ") + (exterior ? "outdoors (Exteriors" : "indoors (Interiors") +
-			" Enabled) and Ambient light " + (RtComputeGIInWay() ? "has ComputeGI on" : "is off"), detail };
-	// UNOFFICIAL 2026-11-13: Ambient occlusion and Ambient light step aside while the path traced picture replaces the scene
-	if (RtPathTrace::Replacing())
-		return { RtState::Blocked, "not shown while path tracing is on: the path tracer shades corners itself. Switch path tracing off to see it", detail };
-	if (RtComputeGIInWay()) return { RtState::Blocked, "running, but Ambient light ignores it while its ComputeGI is on (only Ambient occlusion uses it)", detail };
-	// UNOFFICIAL 2026-11-13: Ambient light's D3D9 passes (NvrDxvkAmbientLight off, the default) take the traced occlusion only with OcclusionOnD3D9
-	if (alUses && !TheSettingManager->SettingsMain.Main.NvrDxvkAmbientLight && !RtOn(s, "OcclusionOnD3D9"))
-		return { RtState::Blocked, "traced, but Ambient light keeps its own screen occlusion (OcclusionOnD3D9 is off): only the bounce light uses the rays", detail };
-	return { RtState::Running, "running", detail };
-}
-
-static RtStatusLine RtGILine() {
-	const char* s = "Shaders.AmbientOcclusion.RT";
-	const std::string detail = AmbientOcclusionEffect::RtStatusText();
-	if (!RtOn(s, "GI")) return { RtState::Off, "off (GI)", detail };
-	if (!RtCore::Running()) return RtNotRunningLine(detail);
-	if (!RtAmbient::PassesWanted()) return { RtState::Blocked, "on, but the Vulkan passes are off ([Main.Main.Performance] NvrDxvkPasses)", detail };
-	if (!TheSettingManager->GetMenuShaderEnabled("AmbientLight")) return { RtState::Blocked, "on, but Ambient light is off: the bounce light is added there", detail };
-	if (RtComputeGIInWay()) return { RtState::Blocked, "on, but Ambient light's ComputeGI is on: it replaces the RT bounce light", detail };
-	if (RtPathTrace::Replacing())	// UNOFFICIAL 2026-11-13
-		return { RtState::Blocked, "not shown while path tracing is on: the path tracer has its own bounce light. Switch path tracing off to see it", detail };
-	return { RtState::Running, RtOn(s, "RadianceCache") ? "running (more than one bounce: RadianceCache)" : "running (one bounce)", detail };
-}
-
-static RtStatusLine RtSkyLine() {
-	const std::string detail = AmbientOcclusionEffect::RtStatusText();
-	if (!RtOn("Shaders.AmbientOcclusion.Skylighting", "Enabled") || !RtOn("Shaders.AmbientOcclusion.RT", "Sky"))
-		return { RtState::Off, "off", detail };
-	if (!TheSettingManager->GetMenuShaderEnabled("AmbientLight") && !TheSettingManager->GetMenuShaderEnabled("AmbientOcclusion"))
-		return { RtState::Blocked, "on, but both Ambient light and Ambient occlusion are off", detail };
-	if (!TheShaderManager->GameState.isExterior)
-		return { RtState::Off, "indoors: sky occlusion runs outdoors only", detail };
-	if (!RtCore::Running()) return RtNotRunningLine(detail);
-	if (!RtAmbient::PassesWanted()) return { RtState::Blocked, "on, but the Vulkan passes are off ([Main.Main.Performance] NvrDxvkPasses)", detail };
-	if (RtPathTrace::Replacing())
-		return { RtState::Blocked, "not shown while path tracing is on: the path tracer traces its own sky light", detail };
-	return { RtState::Running, "running", detail };
-}
-
-static RtStatusLine RtReflectionsLine() {
-	const char* s = "Shaders.Reflections.RT";
-	ReflectionsEffect* r = TheShaderManager->Effects.Reflections;
-	const std::string detail = r ? r->RtStatusText() : std::string("no Reflections effect");
-	if (!RtOn(s, "Enabled")) return { RtState::Off, "off", detail };
-	if (!TheSettingManager->GetMenuShaderEnabled("Reflections"))
-		return { RtState::Blocked, "on, but Reflections is off: the rays only fill in what its screen-space reflections miss", detail };
-	if (!RtCore::Running()) return RtNotRunningLine(detail);
-	// UNOFFICIAL 2026-11-13: with path tracing on the Reflections effect is not drawn (PTReflectionsOff) and its rays are not traced
-	// (PTStandDownRT); every path tracing preset sets both, and this line still said "running"
-	if (RtPathTrace::Replacing() && RtOn("Main.Main.RayTracing", "PTReflectionsOff"))
-		return { RtState::Blocked, "not drawn while path tracing is on: the path tracer has its own reflections (PTReflectionsOff). Switch path tracing off to see these", detail };
-	if (RtPathTrace::StandDownRT())
-		return { RtState::Blocked, "not traced while path tracing is on (PTStandDownRT): Reflections shows its screen-space answer only", detail };
-	const float wet = TheSettingManager->GetSettingF("Shaders.Reflections.Main", "WetRoughness");
-	const float maxRough = TheSettingManager->GetSettingF(s, "MaxRoughness");
-	char t[200];
-	if (wet >= maxRough) {
-		sprintf_s(t, "running, but wet ground (WetRoughness %.2f) is rougher than MaxRoughness %.2f: no rays on wet ground", wet, maxRough);
-		return { RtState::Blocked, t, detail };
-	}
-	if (r && r->NothingReflects())
-		return { RtState::Blocked, TheSettingManager->GetSettingF(s, "Weapon") > 0.0f ? "running for the weapon only: nothing else on screen reflects here (dry, GroundSheen 0)" :
-			"on, but nothing on screen reflects here (dry, GroundSheen and InteriorFloors 0): nothing to trace", detail };
-	return { RtState::Running, "running", detail };
-}
-
-// UNOFFICIAL 2026-11-13 (a tester: "rt vol light = no worky"): the traced light shafts had no line here, and they are the RT effect
-// with the most silent ways to do nothing (indoors, no other RT effect on, the sun's shadows faded, the shafts too faint to see).
-static RtStatusLine RtShaftsLine() {
-	std::string text;
-	const int state = RtFogVisibility::MenuState(text);
-	return { state == 1 ? RtState::Running : state == 2 ? RtState::Blocked : RtState::Off, text, RtFogVisibility::StatusText() + "\n" + RtFogLamps::StatusText() };
-}
-
-static RtStatusLine RtPathTraceLine() {
-	const char* s = "Main.Main.RayTracing";
-	const std::string detail = RtPathTrace::StatusText();
-	const bool realtime = RtOn(s, "PTRealtime");
-	if (!realtime && !RtPathTrace::ReferenceOn()) return { RtState::Off, "off", detail };	// (2026-11-11: ReferencePT only as honoured)
-	if (!RtCore::Running()) return RtNotRunningLine(detail);
-	return { RtState::Running, realtime ? "running: the path-traced game (experimental)" : "running: the reference picture (a comparison, not for play)", detail };
-}
-
-static void DrawRtStatusLine(const char* name, const RtStatusLine& line) {
-	static const ImVec4 kRunning(0.45f, 0.85f, 0.45f, 1.0f), kBlocked(1.0f, 0.75f, 0.2f, 1.0f);
-	ImGui::TextUnformatted(name);
-	ImGui::SameLine(ImGui::GetFontSize() * 9.0f);
-	ImGui::PushTextWrapPos(0.0f);
-	if (line.State == RtState::Off) ImGui::TextDisabled("%s", line.Text.c_str());
-	else ImGui::TextColored(line.State == RtState::Running ? kRunning : kBlocked, "%s", line.Text.c_str());
-	ImGui::PopTextWrapPos();
-	if (!line.Detail.empty() && ImGui::IsItemHovered()) WrappedTooltip(line.Detail.c_str());
-}
-
-// One switch for every RT effect, for an A/B: off remembers which were on, on brings them back (or, with nothing remembered, turns on
-// the sun shadows, the ambient occlusion and bounce light, and the reflections). Lamp shadows go through Live (Enabled needs a restart).
-struct RtMasterKey { const char* Section; const char* Key; bool Default; };
-static const RtMasterKey kRtMasterKeys[] = {
-	{ "Shaders.ShadowsExteriors.RT", "Enabled", true },
-	{ "Shaders.ShadowsInteriors.RT", "Live", true },
-	{ "Shaders.AmbientOcclusion.RT", "Enabled", true },
-	{ "Shaders.AmbientOcclusion.RT", "Sky", false },
-	{ "Shaders.AmbientOcclusion.RT", "GI", false },
-	{ "Shaders.Reflections.RT", "Enabled", true },
-	{ "Main.Main.RayTracing", "PTRealtime", false },
-	{ "Main.Main.RayTracing", "ReferencePT", false },
-};
-static bool s_rtRemembered = false;
-static bool s_rtMemory[_countof(kRtMasterKeys)] = {};
-
-static bool RtAnyOn() {
-	for (const RtMasterKey& k : kRtMasterKeys) {
-		if (!RtOn(k.Section, k.Key)) continue;
-		if (!strcmp(k.Key, "Live") && !RtOn(k.Section, "Enabled")) continue;	// Live means nothing without the lamp shadows on
-		return true;
-	}
-	return false;
-}
-
-// 2026-11-25 (unsaved marks): one of the keys the switch writes is unsaved
-static bool RtMasterMarked() {
-	for (const RtMasterKey& k : kRtMasterKeys) if (UnsavedSettings::Key(k.Section, k.Key)) return true;
-	return false;
-}
-
-static void DrawRtMasterSwitch() {
-	bool on = RtAnyOn();
-	MenuWidgets::RowBegin("All ray tracing", MenuWidgets::ResetSlotWidth(), RtMasterMarked());	// 2026-11-25 (unsaved marks)
-	if (MenuWidgets::Toggle("##rtmaster", &on)) {
-		if (!on) {
-			for (size_t i = 0; i < _countof(kRtMasterKeys); i++) {
-				s_rtMemory[i] = RtOn(kRtMasterKeys[i].Section, kRtMasterKeys[i].Key);
-				TheSettingManager->SetSetting(kRtMasterKeys[i].Section, kRtMasterKeys[i].Key, false);
-			}
-			s_rtRemembered = true;
-		}
-		else
-			for (size_t i = 0; i < _countof(kRtMasterKeys); i++)
-				TheSettingManager->SetSetting(kRtMasterKeys[i].Section, kRtMasterKeys[i].Key, s_rtRemembered ? s_rtMemory[i] : kRtMasterKeys[i].Default);
-		TheSettingManager->LoadSettings();
-	}
-	if (ImGui::IsItemHovered() || MenuWidgets::RowLabelHovered())
-		WrappedTooltip("Every ray-traced effect off, or back on as it was, to compare. With nothing to bring back it turns on the sun shadows, "
-			"the ambient occlusion and the reflections. Lamp shadows switch through their Live setting (turning them on the first time needs "
-			"a restart). The path tracer is only turned off, never on.");
-}
-
-// UNOFFICIAL 2026-11-15 RT master switches (docs/next/RT-MASTER-SWITCHES.md; owner: one switch for interiors, one for exteriors, e.g. keep
-// ray tracing indoors where it is cheap and drop it outdoors). [Main.Main.RayTracing] RTInteriors / RTExteriors, live (a missing key: on).
-// Off: in that kind of space every ray-traced effect stands down and its normal effect is used (RtCore::Gated); the effects' own settings
-// stay as they are. The core logs one line per change of a switch and a GAME line each time the gate opens or shuts (RtCore::UpdateGate).
-static bool RtSpaceSwitchOn(const char* key) {
-	SettingManager::Configuration::ConfigNode node;
-	return !TheSettingManager->Config.FillNode(&node, "Main.Main.RayTracing", key) || node.BoolValue;
-}
-
-static void DrawRtSpaceSwitch(const char* label, const char* key, const char* tip) {
-	bool on = RtSpaceSwitchOn(key);
-	ImGui::PushID(key);
-	MenuWidgets::RowBegin(label, MenuWidgets::ResetSlotWidth(), UnsavedSettings::Key("Main.Main.RayTracing", key));	// 2026-11-25 (unsaved marks)
-	if (MenuWidgets::Toggle("##rtspace", &on)) TheSettingManager->SetSetting("Main.Main.RayTracing", key, on);
-	if (ImGui::IsItemHovered() || MenuWidgets::RowLabelHovered()) WrappedTooltip(tip);
-	ImGui::PopID();
-}
-
-static void DrawRtSpaceSwitches() {
-	DrawRtSpaceSwitch("Ray tracing indoors", "RTInteriors", "Off: inside buildings, vaults and caves no effect uses ray tracing; the normal "
-		"shadows, ambient occlusion, reflections and light are used there instead. Your ray tracing settings are kept and come back outdoors "
-		"(and here when you switch this on again). Applies at once.");
-	DrawRtSpaceSwitch("Ray tracing outdoors", "RTExteriors", "Off: outdoors no effect uses ray tracing; the normal shadows, ambient occlusion, "
-		"reflections and light shafts are used there instead. Outdoors is where ray tracing costs the most. Your ray tracing settings are kept "
-		"and come back indoors (and here when you switch this on again). Applies at once.");
-	ImGui::TextDisabled("Turning one off brings back the normal effects in that kind of place.");
-}
-
-// One picker for the RT debug views: picking one sets that DebugView and clears the other three, so only one shows.
-struct RtDebugView { const char* Label; const char* Section; int Value; };
-static const char* const kRtDebugSections[] = { "Shaders.ShadowsExteriors.RT", "Shaders.ShadowsInteriors.RT", "Shaders.AmbientOcclusion.RT", "Shaders.Reflections.RT",
-	"Shaders.VolumetricLight.RT" };	// (2026-11-13: + the light shafts' A/B)
-static const RtDebugView kRtDebugViews[] = {
-	{ "Off (the normal picture)", nullptr, 0 },
-	{ "Sun shadows: the traced shadow alone", "Shaders.ShadowsExteriors.RT", 1 },
-	{ "Sun shadows: traced visibility (white lit, black blocked)", "Shaders.ShadowsExteriors.RT", 4 },
-	{ "Lamp shadows: traced vs cube maps (red / green where they differ)", "Shaders.ShadowsInteriors.RT", 1 },
-	{ "Lamp shadows: where the traced result is used", "Shaders.ShadowsInteriors.RT", 2 },
-	{ "Ambient occlusion: the traced visibility", "Shaders.AmbientOcclusion.RT", 1 },
-	{ "Bounce light alone (GI)", "Shaders.AmbientOcclusion.RT", 6 },
-	{ "Reflections: where each reflection comes from", "Shaders.Reflections.RT", 1 },
-	{ "Reflections: ray hit distance", "Shaders.Reflections.RT", 2 },
-	{ "Reflections: ray tracing alone (screen trace off)", "Shaders.Reflections.RT", 3 },
-	{ "Light shafts: the shadow maps again (traced, not used: an A/B)", "Shaders.VolumetricLight.RT", 1 },	// UNOFFICIAL 2026-11-13
-};
-
-static int RtCurrentDebugView() {	// the picker's entry, -1 when the DebugViews set match none (set by hand)
-	int set = 0;
-	for (const char* section : kRtDebugSections) if (TheSettingManager->GetSettingI(section, "DebugView") != 0) set++;
-	if (set == 0) return 0;
-	if (set > 1) return -1;
-	for (int i = 1; i < (int)_countof(kRtDebugViews); i++)
-		if (TheSettingManager->GetSettingI(kRtDebugViews[i].Section, "DebugView") == kRtDebugViews[i].Value) return i;
-	return -1;
-}
-
-static void DrawRtDebugPicker() {
-	const int current = RtCurrentDebugView();
-	bool unsaved = false;	// 2026-11-25 (unsaved marks): one of the DebugView keys the picker writes
-	for (const char* section : kRtDebugSections) unsaved = unsaved || UnsavedSettings::Key(section, "DebugView");
-	MenuWidgets::RowBegin("Debug view", MenuWidgets::ResetSlotWidth(), unsaved);
-	ImGui::SetNextItemWidth(-FLT_MIN);
-	if (ImGui::BeginCombo("##rtdebug", current >= 0 ? kRtDebugViews[current].Label : "Other (set in the sections below)")) {
-		for (int i = 0; i < (int)_countof(kRtDebugViews); i++) {
-			if (!ImGui::Selectable(kRtDebugViews[i].Label, i == current)) continue;
-			for (const char* section : kRtDebugSections) TheSettingManager->SetSetting(section, "DebugView", 0);
-			if (kRtDebugViews[i].Section) TheSettingManager->SetSetting(kRtDebugViews[i].Section, "DebugView", kRtDebugViews[i].Value);
-			TheSettingManager->LoadSettings();
-		}
-		ImGui::EndCombo();
-	}
-	if (ImGui::IsItemHovered() || MenuWidgets::RowLabelHovered())
-		WrappedTooltip("Shows one ray-traced effect's own picture, to see what it does. It stays on until you pick Off (the normal picture).");
-}
-
-static void DrawRtSharedBlocksOnRtPage(const char* rtSection);	// 2026-11-09: below
-static bool RtSharedBlocksMarked(const char* rtSection);	// 2026-11-25 (unsaved marks): below, with them
-
-static void RenderRayTracingPage() {
-	PageTitle("Ray tracing", "Every ray-traced effect in one place. Needs the DXVK fork, NvrRtHelper.exe and a GPU with ray tracing.");
-	DrawRtSpaceSwitches();	// UNOFFICIAL 2026-11-15 the master switches for indoors and outdoors, first
-	ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f));
-
-	if (MenuWidgets::SubHeader("Status###rtstatus", true)) {
-		DrawRtStatusLine("Core", RtCoreLine());
-		DrawRtStatusLine("Sun shadows", RtSunLine());
-		DrawRtStatusLine("Lamp shadows", RtLampLine());
-		DrawRtStatusLine("Occlusion", RtAOLine());
-		DrawRtStatusLine("Sky occlusion", RtSkyLine());
-		DrawRtStatusLine("Bounce light", RtGILine());
-		DrawRtStatusLine("Reflections", RtReflectionsLine());
-		DrawRtStatusLine("Light shafts", RtShaftsLine());	// UNOFFICIAL 2026-11-13
-		DrawRtStatusLine("Path tracing", RtPathTraceLine());
-		ImGui::TextDisabled("Hover a line for the full state.");
-		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f));
-	}
-	DrawPtOverview();	// UNOFFICIAL 2026-11-12: "What still applies with path tracing" (only while path tracing is on)
-
-	DrawRtMasterSwitch();
-	if (DevOptionsShown()) DrawRtDebugPicker();
-	ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));
-
-	// The five sections' own rows, each under its header, drawn as their pages draw them (the groups read the page shown)
-	const std::string page = gMenu.page;
-	for (const RtSection& section : kRtSections) {
-		const std::string header = std::string(section.Title) + "###rtsection" + section.Section;
-		const bool unsaved = SectionRowsMarked(section.Section) || RtSharedBlocksMarked(section.Section);	// 2026-11-25 (unsaved marks)
-		if (!MenuWidgets::SubHeader(header.c_str(), false, unsaved)) continue;
-		SettingManager::Configuration::SettingList rows;
-		TheSettingManager->FillMenuSettings(&rows, section.Section);
-		ImGui::PushID(section.Section);
-		ImGui::PushTextWrapPos(0.0f);
-		ImGui::TextDisabled("%s", section.Note);
-		ImGui::PopTextWrapPos();
-		DrawPtNote(section.Section);	// UNOFFICIAL 2026-11-12 (nothing while path tracing is off)
-		gMenu.page = section.Section;
-		PageOrder(rows);
-		RenderSettingsList(rows);
-		gMenu.page = page;
-		DrawRtSharedBlocksOnRtPage(section.Section);	// 2026-11-09: the raster settings this effect shares, shown again
-		ImGui::PopID();
-	}
 }
 
 // 2026-11-05 (user: "cameramode, flycam can live under main -> misc"): small Main sections drawn inside another page under their own
@@ -5269,12 +4267,14 @@ static void RenderAttachedSections(const std::string& host) {
 
 static bool HiddenFromSidebar(const std::string& path, const std::string& name);
 
+static bool RtOn(const char* section, const char* key) { return TheSettingManager->GetSettingI(section, key) != 0; }	// (a setting is on; the name is old)
+
 // ---- Simple view: the whole effect on one page -------------------------------------------------------------------------------
 // 2026-11-05 (user, of a simple page with four rows: "can we make it so we utilize all this dead space with simple mode on better so it
 // doesn't look so barren?"). While Advanced is off, a page of an effect with a simple view shows every page of that effect at once, each
 // as a card (its plain name, its simple rows, how many more Advanced has), two cards a row when the page is wide enough: one screen per
 // effect, as a game's graphics menu has, instead of a few rows per page. The page picked in the sidebar comes first. Pages with no simple
-// view and the ray tracing pages (on their own page) are left out of the cards.
+// view are left out of the cards.
 static std::string SimplePageTitle(const std::string& name) {
 	static const char* const kNames[][2] = { { "Main", "General" }, { "Exteriors", "Outdoors" }, { "Exterior", "Outdoors" },
 		{ "Interiors", "Indoors" }, { "Night", "At night" }, { "Rain", "In the rain" }, { "NightRain", "At night in the rain" },
@@ -5301,7 +4301,7 @@ static void RenderSimpleCard(const std::string& section) {
 
 // Whether this page is drawn as the whole effect's cards; draws them.
 static bool RenderSimpleEffectPage() {
-	if (AdvancedShown() || !HasSimpleView(gMenu.page) || IsRtSection(gMenu.page)) return false;
+	if (AdvancedShown() || !HasSimpleView(gMenu.page)) return false;
 	const std::string effect = ShaderOfPage(gMenu.page);
 	if (effect.empty()) return false;
 	std::vector<std::string> cards = { gMenu.page };
@@ -5309,7 +4309,7 @@ static bool RenderSimpleEffectPage() {
 	TheSettingManager->FillMenuSections(&children, ("Shaders." + effect).c_str());
 	for (const std::string& child : children) {
 		const std::string section = "Shaders." + effect + "." + child;
-		if (section != gMenu.page && HasSimpleView(section) && !IsRtSection(section) && !HiddenFromSidebar(section, child)) cards.push_back(section);
+		if (section != gMenu.page && HasSimpleView(section) && !HiddenFromSidebar(section, child)) cards.push_back(section);
 	}
 	RenderPageHeader(gMenu.page);
 	RenderSectionHelp(gMenu.page);
@@ -5324,7 +4324,7 @@ static bool RenderSimpleEffectPage() {
 	return true;
 }
 
-// ---- Folders of settings shown again on the Ray tracing page -----------------------------------------------------------------
+// ---- Folders of settings shown on the category pages -----------------------------------------------------------------
 // (2026-11-10: these were the folders of the "pages by what you see", an experiment of 2026-11-08 that put a second map of the same
 // settings above the effects list. The pages are gone: the effects list is the one map, and the player arranges its folders, see "The
 // effects list's folders" below. What stays is the part the Ray tracing page uses: the raster settings a ray-traced effect shares.)
@@ -5334,25 +4334,6 @@ static bool RenderSimpleEffectPage() {
 struct VisualItem { const char* Section; const char* Keys; const char* Title; };
 struct VisualFolder { const char* Title; const char* Note; std::vector<VisualItem> Items; };
 
-static const VisualFolder kSunMapsFolder = { "Shadow maps", "Distance, sharpness and what casts. Used by both: ray tracing combines with the maps or "
-	"replaces them only near you.", {
-	{ "Shaders.ShadowsExteriors.Main", nullptr, "General" },
-	{ "Shaders.ShadowsExteriors.ShadowMaps", nullptr, "Shadow maps" },
-	{ "Shaders.ShadowsExteriors.Forms", nullptr, "What casts sun shadows" },
-	{ "Shaders.ShadowsExteriors.SunSmoothing", nullptr, "Sun movement" },
-	{ "Shaders.ShadowsExteriors.Ortho", nullptr, "Top-down map" } } };
-static const VisualFolder kSunSoftFolder = { "Soft edges (contact hardening)", "Sharp where an object meets the ground and softer the further the "
-	"shadow falls. It softens the shadow maps: with ray tracing on Replace it shows only past the traced range. Switching it on needs a restart.",
-	{
-	{ "@effect", "ContactHardening", "Soft edges" },
-	{ "Shaders.ContactHardening.Main", nullptr, nullptr } } };
-static const VisualFolder kSunContactFolder = { "Contact shadows (screen space)", "Small sun shadows where things touch, on top of either.",
-	{ { "Shaders.ShadowsExteriors.ScreenSpace", nullptr, nullptr },
-	{ "Shaders.ShadowsExteriors.SSShadows", nullptr, nullptr } } };
-static const VisualFolder kLampCommonFolder = { "Lamps and what casts shadows", "How many lamps cast shadows, how far, and which objects. Used by both.",
-	{ { "Shaders.ShadowsInteriors.Main", nullptr, nullptr } } };
-static const VisualFolder kLampCapsuleFolder = { "People's lamp shadows (capsules)", "Soft lamp shadows of people from simple shapes round their bones, "
-	"on top of either.", { { "Shaders.ShadowsInteriors.Capsules", nullptr, nullptr } } };
 static const VisualFolder kAmbientLightFolder = { "Ambient light", "Reach, strength and the outline fixes of the all-in-one pass.",
 	{ { "@effect", "AmbientLight", "Ambient light" },
 	{ "Shaders.AmbientLight.Main", "-GridBounce, GridCellSize, GridSteps, GridSpread, GridScreenStrength, GridBlocking, GridWallMemory, GridLamps, GridFine, GridColour, "
@@ -5449,119 +4430,6 @@ static void DrawVisualItem(const VisualItem& item, bool titled) {
 }
 
 // ---- The raster settings an RT effect shares, shown again under it ----------------------------------------------------------
-// 2026-11-09 (user: "make the settings for RT effects that live under raster menus also have duplicate copies under each RT effect so
-// users do not have to swap between menus to configure them"): a ray-traced effect runs together with its raster twin and reads some of
-// the twin's settings (the sun's shadow maps and smoothing, the lamps' reach and capsules, the screen-space reflections, Ambient light and
-// the light grid with the surface colour it multiplies the bounce by). Each folder above shows under the RT effect's section on the Ray
-// tracing page, folded, as the very same rows (the same keys: a change here is a change on the effect's own page, and the toml is the same).
-struct RtSharedBlock {
-	const char* Rt;				// the RT effect's section
-	const VisualFolder* Source;	// the raster folder whose rows are shown again
-};
-static const VisualFolder kShaftsSharedFolder = { "Light shafts", "The shafts' own strength and look; the traced shadow only changes what blocks the sun.",
-	{ { "Shaders.VolumetricLight.Main", nullptr, "General" }, { "Shaders.VolumetricLight.Night", nullptr, "At night" } } };
-static const RtSharedBlock kRtSharedBlocks[] = {
-	{ "Shaders.ShadowsExteriors.RT", &kSunMapsFolder },
-	{ "Shaders.ShadowsExteriors.RT", &kSunSoftFolder },
-	{ "Shaders.ShadowsExteriors.RT", &kSunContactFolder },
-	{ "Shaders.ShadowsInteriors.RT", &kLampCommonFolder },
-	{ "Shaders.ShadowsInteriors.RT", &kLampCapsuleFolder },
-	{ "Shaders.AmbientOcclusion.RT", &kAmbientLightFolder },
-	{ "Shaders.AmbientOcclusion.RT", &kGridFolder },
-	{ "Shaders.Reflections.RT", &kSsrFolder },
-	{ "Shaders.VolumetricLight.RT", &kShaftsSharedFolder },
-};
-
-static bool VisualFolderHasVisibleItems(const VisualFolder& f) {
-	for (const VisualItem& item : f.Items) {
-		if (!strcmp(item.Section, "@effect")) return true;
-		if (ShelvedEffects::Section(item.Section)) continue;
-		SettingManager::Configuration::SettingList rows;
-		TheSettingManager->FillMenuSettings(&rows, item.Section);
-		for (const auto& r : rows)
-			if (VisualKeyWanted(item.Keys, item.Section, r.Key) && !ShouldHideKey(r.Key) && !InternalHidden(r.Section, r.Key))
-				return true;
-	}
-	return false;
-}
-
-static void DrawRtSharedBlock(const RtSharedBlock& b) {
-	const VisualFolder& f = *b.Source;
-	if (!VisualFolderHasVisibleItems(f)) return;
-	const std::string header = std::string("Also used here: ") + f.Title + "###rtshared/page/" + b.Rt + "/" + f.Title;
-	if (!MenuWidgets::SubHeader(header.c_str(), false, VisualItemsMarked(f.Items))) return;	// 2026-11-25 (unsaved marks)
-	ImGui::PushID(f.Title);
-	ImGui::Indent(ImGui::GetFontSize() * 0.75f);
-	ImGui::PushTextWrapPos(0.0f);
-	ImGui::TextDisabled("The same rows as on the effect's own page: a change here is a change there.");
-	if (f.Note) ImGui::TextDisabled("%s", f.Note);
-	ImGui::PopTextWrapPos();
-	int sections = 0;
-	for (const VisualItem& item : f.Items) if (strcmp(item.Section, "@effect")) sections++;
-	for (const VisualItem& item : f.Items) DrawVisualItem(item, sections > 1);
-	ImGui::Unindent(ImGui::GetFontSize() * 0.75f);
-	ImGui::PopID();
-}
-
-// Under an RT effect's section on the Ray tracing page.
-static void DrawRtSharedBlocksOnRtPage(const char* rtSection) {
-	for (const RtSharedBlock& b : kRtSharedBlocks)
-		if (!strcmp(b.Rt, rtSection)) DrawRtSharedBlock(b);
-}
-
-// 2026-11-25 (unsaved marks): one of the rows shown again under that section is unsaved
-static bool RtSharedBlocksMarked(const char* rtSection) {
-	for (const RtSharedBlock& b : kRtSharedBlocks)
-		if (!strcmp(b.Rt, rtSection) && VisualItemsMarked(b.Source->Items)) return true;
-	return false;
-}
-
-// ---- The Gun effects page (2026-11-16, gunfx-builtin) ---------------------------------------------------------------------------
-// User: "we could just have the most important gunfx cfg keys exist inside the menu under different sorted drop downs". GunFX is built
-// in and its old GunFX.ini keys live in [Main.GunFX.<section>]. The page (the effects list's "Gun effects" entry, [Main.GunFX.Main]) is
-// one drop-down per effect: its switch and the few keys a player would tune (kSimpleRows); with Advanced on, every key of its section.
-// Where the smoke starts and the log switch only with Advanced on. The same rows as anywhere else (DrawVisualItem): same keys, same file.
-struct GunFolder { const char* Title; const char* Id; std::vector<VisualItem> Items; bool AdvancedOnly; };
-static const GunFolder kGunFolders[] = {
-	{ "Smoke puff at the muzzle", "puff", { { "Main.GunFX.Main", "Puff", nullptr }, { "Main.GunFX.Puff", nullptr, nullptr } }, false },
-	{ "Smoke from a hot barrel", "heat", { { "Main.GunFX.Main", "HeatSmoke", nullptr }, { "Main.GunFX.Wisp", nullptr, nullptr } }, false },
-	{ "Smoke trail after firing", "trail", { { "Main.GunFX.Main", "AfterFireTrail", nullptr }, { "Main.GunFX.Trail", nullptr, nullptr } }, false },
-	{ "Smoke from the ejection port", "eject", { { "Main.GunFX.Main", "EjectionSmoke", nullptr }, { "Main.GunFX.Ejection", nullptr, nullptr } }, false },
-	{ "Glowing hot barrel", "glow", { { "Main.GunFX.Main", "BarrelGlow", nullptr }, { "Main.GunFX.Glow", nullptr, nullptr } }, false },
-	{ "Heat shimmer over a hot barrel", "haze", { { "Main.GunFX.Main", "HeatHaze", nullptr }, { "Main.GunFX.Haze", nullptr, nullptr } }, false },
-	{ "Heat ripple on every shot", "blast", { { "Main.GunFX.Main", "MuzzleBlast", nullptr }, { "Main.GunFX.Blast", nullptr, nullptr } }, false },
-	{ "Real 3D smoke (experimental)", "volume", { { "Main.GunFX.Main", "VolumetricSmoke, VolumetricSmokeHalfRes, VolumetricSmokeLowRes, BulletTunnels", nullptr },
-		{ "Main.GunFX.Volume", "-Haze, HazeLife, HazeSize", nullptr } }, false },
-	{ "Smoke haze fills the room", "smokehaze", { { "Main.GunFX.Main", "SmokeHaze", nullptr }, { "Main.GunFX.Volume", "Haze, HazeLife, HazeSize", nullptr } }, false },
-	{ "Where the smoke starts on the gun", "muzzle", { { "Main.GunFX.Muzzle", nullptr, "Barrel tip (puff, heat smoke, trail)" } }, true },
-	{ "Log and general", "general", { { "Main.GunFX.General", nullptr, nullptr } }, true },
-};
-
-static bool RenderGunPage() {
-	if (gMenu.page != "Main.GunFX.Main") return false;
-	RenderPageHeader(gMenu.page);
-	RenderSectionHelp(gMenu.page);
-	DrawVisualItem({ "Main.GunFX.Main", "EnergyWeapons", nullptr }, false);
-	ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));
-	for (const GunFolder& f : kGunFolders) {
-		if (f.AdvancedOnly && !AdvancedShown()) continue;
-		const std::string header = std::string(f.Title) + "###gunfx/" + f.Id;
-		if (!MenuWidgets::SubHeader(header.c_str(), false, VisualItemsMarked(f.Items))) continue;	// 2026-11-25 (unsaved marks)
-		ImGui::PushID(f.Id);
-		ImGui::Indent(ImGui::GetFontSize() * 0.75f);
-		for (const VisualItem& item : f.Items) DrawVisualItem(item, item.Title != nullptr);
-		ImGui::Unindent(ImGui::GetFontSize() * 0.75f);
-		ImGui::PopID();
-	}
-	if (!AdvancedShown()) {
-		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));
-		ImGui::TextDisabled("Advanced (top row) shows every GunFX setting under its own name, where the smoke starts and the log switch.");
-	}
-	ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));
-	ImGui::TextDisabled("Per-gun settings: Data/NVSE/Plugins/GunFX/Weapons/<gun>.ini (made when you first equip a gun).");
-	return true;
-}
-
 // ---- What is hiding effects right now ---------------------------------------------------------------------------------------
 // 2026-11-05 (user, after an hour of "the rays show in the debug view but I see no reflection": the master switch, a debug view left
 // on, specular occlusion and physically faint floors each hid it in turn): "add a note for each setting that could override and make
@@ -5571,10 +4439,8 @@ static bool RenderGunPage() {
 // in kDebugViews.
 struct DebugViewKey { const char* Section; const char* Key; const char* Name; };
 static const DebugViewKey kDebugViews[] = {
-	{ "Main.Main.RayTracing", "PTDebugView", "Path tracing" },
 	{ "Main.Main.ReducedQuality", "SunLayersDebug", "Sun layers" },
 	{ "Shaders.AmbientOcclusion.Skylighting", "DebugView", "Skylighting" },
-	{ "Shaders.AmbientOcclusion.RT", "DebugView", "Ray-traced ambient occlusion" },
 	{ "Shaders.AmbientLight.Main", "DebugView", "Ambient light" },
 	{ "Shaders.Flashlight.Deferred", "DebugView", "Flashlight" },
 	{ "Shaders.Grass.GPUGrass", "DebugView", "GPU grass" },
@@ -5587,20 +4453,10 @@ static const DebugViewKey kDebugViews[] = {
 	{ "Shaders.PBR.MaterialRules", "DebugView", "Material rules" },
 	{ "Shaders.PBR.Rmaos", "DebugView", "Material maps" },
 	{ "Shaders.POM.Displacement", "DebugView", "Object displacement" },
-	{ "Shaders.ShadowsExteriors.Main", "FitToDepthDebug", "Sun shadow fit" },
-	{ "Shaders.ShadowsExteriors.RT", "DebugView", "Ray-traced sun shadows" },
-	{ "Shaders.ShadowsExteriors.ShadowMaps", "CharacterShadowMapDebug", "Character shadow map" },
-	{ "Shaders.ShadowsExteriors.TerrainShadows", "DebugView", "Terrain shadows" },
-	{ "Shaders.CloudShadows.Main", "DebugView", "Cloud shadows" },
-	{ "Shaders.ShadowsInteriors.Forward", "DebugView", "Lamp shadows (forward)" },
-	{ "Shaders.ShadowsInteriors.Deferred", "DebugView", "Lamp shadows (deferred)" },
-	{ "Shaders.ShadowsInteriors.RT", "DebugView", "Ray-traced lamp shadows" },
-	{ "Shaders.ShadowsInteriors.RT", "ExteriorDebug", "Ray-traced lamp shadows outdoors" },
-	{ "Shaders.ShadowsInteriors.RT", "DebugLamp", "Ray-traced lamp shadows (one lamp)" },
+	{ "Shaders.ShadowsInteriors.Deferred", "DebugView", "Deferred lamps" },
 	{ "Shaders.DustMotes.Main", "DebugView", "Dust motes" },
 	{ "Shaders.LocalExposure.Main", "DebugView", "Local exposure" },
 	{ "Shaders.Reflections.Main", "DebugView", "Reflections" },
-	{ "Shaders.Reflections.RT", "DebugView", "Ray-traced reflections" },
 	{ "Shaders.VolumetricClouds.Main", "ShadowDebug", "Cloud shadow" },
 	{ "Shaders.VolumetricClouds.Main", "ReflectionDebug", "Cloud reflections" },
 	{ "Shaders.HandBlood.Main", "DebugView", "Hand blood" },
@@ -5615,23 +4471,16 @@ static const DebugViewKey kDebugViews[] = {
 	{ "Main.Main.Quality", "MsaaEdgeDebugView", "MSAA edge fix" },
 	{ "Main.Main.Quality", "GBufferView", "G-buffer" },
 	{ "Main.Main.Quality", "FirstPersonNativeDebug", "First-person native scale" },
-	{ "Main.Main.Quality", "GearWeatherDebug", "Gear weather" },
-	{ "Shaders.WorldSurface.Main", "DebugView", "World surface detail" },
 	{ "Shaders.ShadowsExteriors.Deferred", "DebugView", "Deferred sun" },
 	{ "Shaders.Skin.SSS", "DebugView", "Skin SSS" },
 	{ "Shaders.Puddles.Debug", "DebugView", "Puddles" },
 	{ "Shaders.WetnessEffects.Debug", "ShowCover", "Wetness cover" },
 	{ "Shaders.Debug.Main", "ClipView", "Clip view" },
 	{ "Shaders.HDR.Main", "ShowHudMask", "HDR HUD mask" },
-	{ "Shaders.ShadowsExteriors.RT", "DenoiserDebugView", "RT sun denoiser" },
-	{ "Shaders.ShadowsInteriors.RT", "DenoiserDebugView", "RT lamp denoiser" },
-	{ "Shaders.Reflections.RT", "DenoiserDebugView", "RT reflections denoiser" },
-	{ "Shaders.VolumetricLight.RT", "DebugView", "RT light shafts" },
 };
 
 static float SettingF(const char* section, const char* key) { return TheSettingManager->GetSettingF(section, key); }
 static bool ReflectionsShown() { return TheSettingManager->SettingsMain.Main.RenderEffects && EffectOn("Reflections"); }
-static bool RtReflectionsOn() { return ReflectionsShown() && SettingOn("Shaders.Reflections.RT", "Enabled"); }
 // The user asked for clear reflections: a strong or sharp setting.
 static bool WantsClearReflections() {
 	return SettingF("Shaders.Reflections.Main", "Roughness") <= 0.15f || SettingF("Shaders.Reflections.Main", "InteriorFloors") >= 1.0f ||
@@ -5660,29 +4509,6 @@ static const HidingNote kHidingNotes[] = {
 			SettingF("Shaders.Reflections.Main", "MaterialReflect") <= 0.0f; },
 		"Indoors nothing reflects: Floor reflections indoors and Smooth surface reflections are both 0.", "Floors reflect indoors",
 		"Shaders.Reflections.Main/InteriorFloors=1.0" },
-	{ []() { return TheSettingManager->SettingsMain.Main.RenderEffects && SettingOn("Shaders.Reflections.RT", "Enabled") && !EffectOn("Reflections"); },
-		"Ray-traced reflections are on but the Reflections effect is off: they do nothing until it is on.", "Turn Reflections on", "!effect:Reflections" },
-	{ []() { return TheSettingManager->SettingsMain.Main.RenderEffects && AnyRtOn() && !SettingOn("Main.Main.RayTracing", "Actors"); },
-		"People are left out of the ray-traced scene: no people in ray-traced reflections, and no ray-traced shadows from them.",
-		"Put people in", "Main.Main.RayTracing/Actors=true" },
-	{ []() { return RtReflectionsOn() && !SettingOn("Main.Main.RayTracing", "HitTextures"); },
-		"Ray-traced reflections show each object as one flat colour (real textures are off).", "Use real textures",
-		"Main.Main.RayTracing/HitTextures=true" },
-	{ []() { return RtReflectionsOn() && !SettingOn("Main.Main.RayTracing", "AlphaTested"); },
-		"Fences, leaves, grates and other see-through meshes are missing from ray-traced reflections and shadows.", "Put them in",
-		"Main.Main.RayTracing/AlphaTested=true" },
-	// (2026-11-05 rtrefl-lake: without it the lake mirrored only the sky; the cliffs across it stand past SceneRadius)
-	{ []() { return RtReflectionsOn() && TheShaderManager->GameState.isExterior && !SettingOn("Main.Main.RayTracing", "FarObjectLOD"); },
-		"Outdoors, ray-traced reflections only reach what is near you (SceneRadius): distant cliffs, hills and buildings are missing, so "
-		"a lake shows only the sky where it should mirror the far shore.", "Put the distance in",
-		"Main.Main.RayTracing/FarObjectLOD=true Main.Main.RayTracing/FarLandLOD=true" },
-	{ []() { return TheSettingManager->SettingsMain.Main.RenderEffects && RtCore::LeftOut("RT reference path tracer") &&
-			(RtPathTrace::ReferenceOn() || SettingOn("Main.Main.RayTracing", "PTRealtime")); },
-		"Path tracing is on but it was left out at start: the other ray-traced effects took all the shared images it needs. Turn one "
-		"of them off (or PTRestirGI) and restart the game.", nullptr, nullptr },
-	{ []() { return TheSettingManager->SettingsMain.Main.RenderEffects && AnyRtOn() && !RtCore::Running() && !RtCore::Gated(); },	// (2026-11-15: not while a master switch is off here)
-		"A ray-traced effect is on but ray tracing is not running (see the Ray tracing page's first line for why): it shows nothing.",
-		nullptr, nullptr },
 };
 
 static void ApplySets(const char* sets) {
@@ -5772,27 +4598,20 @@ static int DetectAoMode() {
 	const bool al = EffectOn("AmbientLight");
 	const bool ao = EffectOn("AmbientOcclusion");
 	if (!al && !ao) return 0;
-	const bool rtOn = RtOn("Shaders.AmbientOcclusion.RT", "Enabled");
-	const bool rtAoActive = rtOn && (!al || RtOn("Shaders.AmbientOcclusion.RT", "OcclusionOnD3D9") ||
-		TheSettingManager->SettingsMain.Main.NvrDxvkAmbientLight) && !(al && RtComputeGIInWay());
-	if (rtAoActive) return 4;
 	if (al) return 1;
 	if (RtOn("Shaders.AmbientOcclusion.GTAO", "Enabled")) return 2;
 	return 3;
 }
 
 static int DetectSkyOcclusionMode() {
-	if (!RtOn("Shaders.AmbientOcclusion.Skylighting", "Enabled")) return 0;
-	if (RtOn("Shaders.AmbientOcclusion.RT", "Sky")) return 2;
-	return 1;
+	return RtOn("Shaders.AmbientOcclusion.Skylighting", "Enabled") ? 1 : 0;
 }
 
 static int DetectBounceLightMode() {
 	const bool al = EffectOn("AmbientLight");
 	if (al && RtOn("Shaders.AmbientLight.Main", "ComputeGI")) return 1;
-	if (al && RtOn("Shaders.AmbientOcclusion.RT", "GI")) return 2;
-	if (al && (SettingF("Shaders.AmbientLight.Main", "GridBounce") > 0.0f || SettingF("Shaders.AmbientLight.Main", "GridLamps") > 0.0f)) return 3;
-	if (!al && EffectOn("BounceLight")) return 4;
+	if (al && (SettingF("Shaders.AmbientLight.Main", "GridBounce") > 0.0f || SettingF("Shaders.AmbientLight.Main", "GridLamps") > 0.0f)) return 2;
+	if (!al && EffectOn("BounceLight")) return 3;
 	return 0;
 }
 
@@ -5800,18 +4619,15 @@ static const char* const kAoModeNames[] = {
 	"Off",
 	"Ambient Light (all-in-one, recommended)",
 	"Standalone GTAO (screen-space)",
-	"Standalone Legacy AO (HBAO)",
-	"Ray-traced AO (RTX + DXVK)"
+	"Standalone Legacy AO (HBAO)"
 };
 static const char* const kSkyModeNames[] = {
 	"Off",
-	"Top-down sky map (fast)",
-	"Ray-traced sky occlusion (RTX + DXVK)"
+	"Top-down sky map (fast)"
 };
 static const char* const kBounceModeNames[] = {
 	"Off",
 	"Screen-space GI (ComputeGI, needs DXVK fork)",
-	"Ray-traced GI (RTX + DXVK)",
 	"3D Light Grid (sun + lamp grid)",
 	"Standalone BounceLight (legacy)"
 };
@@ -5828,25 +4644,21 @@ static void DrawIndirectLightingPickers() {
 	ImGui::PushID("ao_mode");
 	const float w1 = MenuWidgets::RowBegin("Ambient occlusion", MenuWidgets::ResetSlotWidth(), ModeMarked("ao", DetectAoMode));	// 2026-11-25 (unsaved marks)
 	ImGui::SetNextItemWidth(w1);
-	const int pickedAo = NamePicker("##aomode", kAoModeNames[aoMode], kAoModeNames, 5, aoMode);
+	const int pickedAo = NamePicker("##aomode", kAoModeNames[aoMode], kAoModeNames, 4, aoMode);
 	if (ImGui::IsItemHovered() || MenuWidgets::RowLabelHovered())
 		WrappedTooltip("Controls corner and crevice shading.\n\n"
-			"Ambient Light: fast all-in-one GTAO pass that also hosts ComputeGI, Light Grid, and RT GI.\n"
-			"Standalone GTAO / Legacy AO: separate AmbientOcclusion effect (disables AmbientLight).\n"
-			"Ray-traced AO: traced occlusion with zero screen-edge halos (requires RTX + DXVK fork).");
+			"Ambient Light: fast all-in-one GTAO pass that also hosts ComputeGI and the Light Grid.\n"
+			"Standalone GTAO / Legacy AO: separate AmbientOcclusion effect (disables AmbientLight).");
 	ImGui::PopID();
 	if (pickedAo >= 0 && pickedAo != aoMode) {
 		PickerWrites writes("il", IndirectModes);	// 2026-11-26 (unsaved marks)
 		if (pickedAo == 0) {
 			SetShaderEnabled("AmbientLight", false);
 			SetShaderEnabled("AmbientOcclusion", false);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "Enabled", false);
 		}
 		else if (pickedAo == 1) {
 			SetShaderEnabled("AmbientLight", true);
 			SetShaderEnabled("AmbientOcclusion", false);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "Enabled", false);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "OcclusionOnD3D9", true);
 		}
 		else if (pickedAo == 2 || pickedAo == 3) {
 			SetShaderEnabled("AmbientLight", false);
@@ -5854,14 +4666,6 @@ static void DrawIndirectLightingPickers() {
 			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.Exteriors", "Enabled", true);
 			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.Interiors", "Enabled", true);
 			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.GTAO", "Enabled", pickedAo == 2);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "Enabled", false);
-		}
-		else if (pickedAo == 4) {
-			SetShaderEnabled("AmbientLight", true);
-			SetShaderEnabled("AmbientOcclusion", false);
-			TheSettingManager->SetSetting("Shaders.AmbientLight.Main", "ComputeGI", false);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "Enabled", true);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "OcclusionOnD3D9", true);
 		}
 		TheSettingManager->LoadSettings();
 	}
@@ -5870,25 +4674,18 @@ static void DrawIndirectLightingPickers() {
 	ImGui::PushID("sky_mode");
 	const float w2 = MenuWidgets::RowBegin("Sky occlusion", MenuWidgets::ResetSlotWidth(), ModeMarked("sky", DetectSkyOcclusionMode));	// 2026-11-25 (unsaved marks)
 	ImGui::SetNextItemWidth(w2);
-	const int pickedSky = NamePicker("##skymode", kSkyModeNames[skyMode], kSkyModeNames, 3, skyMode);
+	const int pickedSky = NamePicker("##skymode", kSkyModeNames[skyMode], kSkyModeNames, 2, skyMode);
 	if (ImGui::IsItemHovered() || MenuWidgets::RowLabelHovered())
 		WrappedTooltip("Outdoors, darkens ambient sky light under porches, roofs, bridges and overhangs.\n"
-			"Top-down sky map is fast and works on every GPU. Ray-traced sky occlusion uses rays for exact multi-story cover.");
+			"The top-down sky map is fast and works on every GPU.");
 	ImGui::PopID();
 	if (pickedSky >= 0 && pickedSky != skyMode) {
 		PickerWrites writes("il", IndirectModes);	// 2026-11-26 (unsaved marks)
 		if (pickedSky == 0) {
 			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.Skylighting", "Enabled", false);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "Sky", false);
 		}
 		else if (pickedSky == 1) {
 			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.Skylighting", "Enabled", true);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "Sky", false);
-			if (!EffectOn("AmbientLight") && !EffectOn("AmbientOcclusion")) SetShaderEnabled("AmbientLight", true);
-		}
-		else if (pickedSky == 2) {
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.Skylighting", "Enabled", true);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "Sky", true);
 			if (!EffectOn("AmbientLight") && !EffectOn("AmbientOcclusion")) SetShaderEnabled("AmbientLight", true);
 		}
 		TheSettingManager->LoadSettings();
@@ -5898,11 +4695,10 @@ static void DrawIndirectLightingPickers() {
 	ImGui::PushID("gi_mode");
 	const float w3 = MenuWidgets::RowBegin("Bounce light (GI)", MenuWidgets::ResetSlotWidth(), ModeMarked("gi", DetectBounceLightMode));	// 2026-11-25 (unsaved marks)
 	ImGui::SetNextItemWidth(w3);
-	const int pickedGi = NamePicker("##gimode", kBounceModeNames[giMode], kBounceModeNames, 5, giMode);
+	const int pickedGi = NamePicker("##gimode", kBounceModeNames[giMode], kBounceModeNames, 4, giMode);
 	if (ImGui::IsItemHovered() || MenuWidgets::RowLabelHovered())
 		WrappedTooltip("Indirect light bouncing off lit surfaces onto nearby ones.\n\n"
 			"Screen-space GI (ComputeGI): fast screen-space bounce light on the DXVK fork.\n"
-			"Ray-traced GI: off-screen accurate bounce light and glowing signs (RTX + DXVK fork).\n"
 			"3D Light Grid: soft sun and lamp bounce spread through a 3D grid around you.\n"
 			"Standalone BounceLight: legacy separate effect (disables AmbientLight).");
 	ImGui::PopID();
@@ -5910,7 +4706,6 @@ static void DrawIndirectLightingPickers() {
 		PickerWrites writes("il", IndirectModes);	// 2026-11-26 (unsaved marks)
 		if (pickedGi == 0) {
 			TheSettingManager->SetSetting("Shaders.AmbientLight.Main", "ComputeGI", false);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "GI", false);
 			TheSettingManager->SetSetting("Shaders.AmbientLight.Main", "GridBounce", 0.0f);
 			TheSettingManager->SetSetting("Shaders.AmbientLight.Main", "GridLamps", 0.0f);
 			SetShaderEnabled("BounceLight", false);
@@ -5919,28 +4714,19 @@ static void DrawIndirectLightingPickers() {
 			SetShaderEnabled("AmbientLight", true);
 			SetShaderEnabled("BounceLight", false);
 			TheSettingManager->SetSetting("Shaders.AmbientLight.Main", "ComputeGI", true);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "GI", false);
 		}
 		else if (pickedGi == 2) {
 			SetShaderEnabled("AmbientLight", true);
 			SetShaderEnabled("BounceLight", false);
 			TheSettingManager->SetSetting("Shaders.AmbientLight.Main", "ComputeGI", false);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "GI", true);
-		}
-		else if (pickedGi == 3) {
-			SetShaderEnabled("AmbientLight", true);
-			SetShaderEnabled("BounceLight", false);
-			TheSettingManager->SetSetting("Shaders.AmbientLight.Main", "ComputeGI", false);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "GI", false);
 			if (SettingF("Shaders.AmbientLight.Main", "GridBounce") <= 0.0f)
 				TheSettingManager->SetSetting("Shaders.AmbientLight.Main", "GridBounce", 0.7f);
 			if (SettingF("Shaders.AmbientLight.Main", "GridLamps") <= 0.0f)
 				TheSettingManager->SetSetting("Shaders.AmbientLight.Main", "GridLamps", 0.5f);
 		}
-		else if (pickedGi == 4) {
+		else if (pickedGi == 3) {
 			SetShaderEnabled("AmbientLight", false);
 			TheSettingManager->SetSetting("Shaders.AmbientLight.Main", "ComputeGI", false);
-			TheSettingManager->SetSetting("Shaders.AmbientOcclusion.RT", "GI", false);
 			SetShaderEnabled("BounceLight", true);
 		}
 		TheSettingManager->LoadSettings();
@@ -5950,14 +4736,6 @@ static void DrawIndirectLightingPickers() {
 static void RenderIndirectLightingPage() {
 	PageTitle("Ambient occlusion & bounce light",
 		"Choose one mode for corner shading (AO), sky occlusion under roofs, and bounce light (GI). All modes write standard settings underneath.");
-
-	if (RtPathTrace::Replacing()) {
-		ImGui::PushTextWrapPos(0.0f);
-		ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
-			"Path tracing is active: the path tracer computes its own occlusion and bounce light. Turn path tracing off to see these modes.");
-		ImGui::PopTextWrapPos();
-		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f));
-	}
 
 	DrawIndirectLightingPickers();
 
@@ -5971,12 +4749,6 @@ static void RenderIndirectLightingPage() {
 		ImGui::TextColored(kRestartOrange, "Screen-space GI (ComputeGI) needs the DXVK fork's d3d9.dll (not loaded in this session).");
 		ImGui::PopTextWrapPos();
 	}
-	if ((aoMode == 4 || skyMode == 2 || giMode == 2) && !RtCore::Running()) {
-		DrawRtStatusLine("Ray tracing", RtCoreLine());
-	}
-	if (giMode == 2) DrawRtStatusLine("RT Bounce", RtGILine());
-	if (skyMode == 2) DrawRtStatusLine("RT Sky", RtSkyLine());
-	if (aoMode == 4) DrawRtStatusLine("RT AO", RtAOLine());
 
 	ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f));
 	ImGui::Separator();
@@ -5993,33 +4765,19 @@ static void RenderIndirectLightingPage() {
 			DrawVisualItem({ "Shaders.AmbientOcclusion.Interiors", "Enabled, StrengthMultiplier, Range, ClampStrength, LumThreshold", "Indoors" }, true);
 			if (aoMode == 2) DrawVisualItem({ "Shaders.AmbientOcclusion.GTAO", "Enabled, MaxRadius", "GTAO" }, true);
 		}
-		else if (aoMode == 4 && MenuWidgets::SubHeader("Ambient occlusion tuning (Ray-traced)###il_ao_rt", true)) {
-			DrawVisualItem({ "Shaders.AmbientOcclusion.RT", "RayCount, Distance, OcclusionOnD3D9", nullptr }, false);
-			if (EffectOn("AmbientLight"))
-				DrawVisualItem({ "Shaders.AmbientLight.Main", "OcclusionStrength, Radius, DarkestOcclusion, BrightnessFade", "Strength & darkness" }, true);
-			else if (EffectOn("AmbientOcclusion")) {
-				DrawVisualItem({ "Shaders.AmbientOcclusion.Exteriors", "StrengthMultiplier, ClampStrength, LumThreshold", "Outdoors" }, true);
-				DrawVisualItem({ "Shaders.AmbientOcclusion.Interiors", "StrengthMultiplier, ClampStrength, LumThreshold", "Indoors" }, true);
-			}
-		}
 
 		if (skyMode > 0 && MenuWidgets::SubHeader("Sky occlusion tuning###il_sky", true)) {
 			DrawVisualItem({ "Shaders.AmbientOcclusion.Skylighting", "Strength, Distance, Reflections", nullptr }, false);
-			if (skyMode == 2) DrawVisualItem({ "Shaders.AmbientOcclusion.RT", "SkyRays, SkyDistance", "Ray-traced sky" }, true);
 		}
 
 		ImGui::TableNextColumn();
 		if (giMode == 1 && MenuWidgets::SubHeader("Bounce light tuning (ComputeGI)###il_gi_ssgi", true)) {
 			DrawVisualItem({ "Shaders.AmbientLight.Main", "ComputeGIStrength, ComputeGIQuality, ComputeGIThickness, ComputeGIThinOcclusion", nullptr }, false);
 		}
-		else if (giMode == 2 && MenuWidgets::SubHeader("Bounce light tuning (Ray-traced GI)###il_gi_rt", true)) {
-			DrawVisualItem({ "Shaders.AmbientLight.Main", "SunGI, RoomGI, AmbientReplace, AmbientFloor, AmbientReplaceInterior, AmbientFloorInterior", "Ambient replacement" }, false);
-			DrawVisualItem({ "Shaders.AmbientOcclusion.RT", "GIStrength, GIDistance, GISky, SkyMissSH, GIAmbient, RadianceCache, CacheExteriors, GIStrengthNight, GIStrengthInterior, GlowGI, GlowDirect", "Ray-traced bounce" }, true);
-		}
-		else if (giMode == 3 && MenuWidgets::SubHeader("Bounce light tuning (3D Light Grid)###il_gi_grid", true)) {
+		else if (giMode == 2 && MenuWidgets::SubHeader("Bounce light tuning (3D Light Grid)###il_gi_grid", true)) {
 			DrawVisualItem({ "Shaders.AmbientLight.Main", "GridBounce, GridLamps, GridSpread, GridColour", nullptr }, false);
 		}
-		else if (giMode == 4 && MenuWidgets::SubHeader("Bounce light tuning (Standalone)###il_gi_sa", true)) {
+		else if (giMode == 3 && MenuWidgets::SubHeader("Bounce light tuning (Standalone)###il_gi_sa", true)) {
 			DrawVisualItem({ "Shaders.BounceLight.Main", "Strength, Radius, BlurRadius, QuarterResolution, Temporal", nullptr }, false);
 		}
 		else if (giMode == 0) {
@@ -6034,7 +4792,6 @@ static void RenderIndirectLightingPage() {
 
 // ---- Dedicated Deferred Renderer & Unified Debug Views pages --------------------------------------------------------------
 static bool IsDeferredQualityKey(const char* key) {
-	if (!strncmp(key, "GearWeather", 11)) return true;
 	static const char* const kDeferredKeys[] = {
 		"DeferredRenderer", "DeferredRendererLive", "DeferredStandalone", "DeferredRendererOnePass",
 		"DeferredTransparents", "DeferredFoliage", "DeferredFoliageLamps",
@@ -6042,7 +4799,7 @@ static bool IsDeferredQualityKey(const char* key) {
 		"DeferredHair", "DeferredHairLive", "DeferredFirstPerson", "DeferredFirstPersonLive",
 		"DeferredDistant", "DeferredReflections", "DeferredBumpedNormals",
 		"DeferredALAlbedo", "DeferredALAlbedoGain", "DeferredRRGuides",
-		"DeferredRtSunFirst", "DeferredTiledLight", "DeferredADFog",
+		"DeferredTiledLight", "DeferredADFog",
 		"DeferredDepth", "DeferredDepthProbe", "GBufferV2", "GBufferView"
 	};
 	for (const char* k : kDeferredKeys) if (!strcmp(key, k)) return true;
@@ -6109,19 +4866,12 @@ static void RenderDeferredRendererPage() {
 		return;
 	}
 
-	if (MenuWidgets::SubHeader("First-person & GearWeather (Dev)###def_fp", false)) {
-		static const char* const kFpKeys[] = {
-			"DeferredFirstPerson", "GearWeather", "GearWeatherStrength", "GearWeatherWet",
-			"GearWeatherFrost", "GearWeatherSand", "GearWeatherMud", "GearWeatherSpeed",
-			"GearWeatherSkin", "GearWeatherScale", "GearWeatherForce"
-		};
-		for (const char* k : kFpKeys) DrawSettingKey("Main.Main.Quality", k);
-	}
+	if (MenuWidgets::SubHeader("First-person (Dev)###def_fp", false)) DrawSettingKey("Main.Main.Quality", "DeferredFirstPerson");
 
 	if (MenuWidgets::SubHeader("Experimental & tuning (Dev)###def_exp", false)) {
 		static const char* const kExpKeys[] = {
 			"DeferredFoliageLamps", "DeferredReflections", "DeferredALAlbedo", "DeferredALAlbedoGain",
-			"DeferredRRGuides", "DeferredRtSunFirst", "DeferredTiledLight", "DeferredADFog",
+			"DeferredRRGuides", "DeferredTiledLight", "DeferredADFog",
 			"DeferredSkinBlur", "GBufferView"
 		};
 		for (const char* k : kExpKeys) DrawSettingKey("Main.Main.Quality", k);
@@ -6132,7 +4882,7 @@ static void RenderDeferredRendererPage() {
 		ImGui::PopStyleColor();
 		static const char* const kSunKeys[] = {
 			"MatchSunDisc", "CanopyShadow", "ParallaxShadow", "LandCrackShadow",
-			"MicroShadow", "AuthoredHighlight", "HighlightFade", "Shadows"
+			"MicroShadow", "AuthoredHighlight", "HighlightFade"
 		};
 		for (const char* k : kSunKeys) DrawSettingKey("Shaders.ShadowsExteriors.Deferred", k);
 	}
@@ -6173,8 +4923,6 @@ static void RenderDebugSettingsPage() {
 		{ "Main.Main.Quality", "GBufferView", "G-buffer (GBufferView)", DbgKind::IntZero },
 		{ "Main.Main.Quality", "MsaaEdgeDebugView", "MSAA edge fix (MsaaEdgeDebugView)", DbgKind::IntZero },
 		{ "Main.Main.Quality", "FirstPersonNativeDebug", "1st-person native (FirstPersonNativeDebug)", DbgKind::IntZero },
-		{ "Main.Main.Quality", "GearWeatherDebug", "Gear weather (GearWeatherDebug)", DbgKind::IntZero },
-		{ "Shaders.WorldSurface.Main", "DebugView", "World surface detail (DebugView)", DbgKind::IntZero },
 		{ "Main.Main.ReducedQuality", "SunLayersDebug", "Sun layers (SunLayersDebug)", DbgKind::IntZero },
 		{ "Main.Main.Misc", "PassFamilyView", "Pass family (PassFamilyView)", DbgKind::IntZero },
 	};
@@ -6182,40 +4930,24 @@ static void RenderDebugSettingsPage() {
 		{ "Shaders.AmbientLight.Main", "DebugView", "Ambient light (DebugView)", DbgKind::IntZero },
 		{ "Shaders.AmbientLight.Main", "DebugGIExposure", "Ambient light GI exposure (DebugGIExposure)", DbgKind::FloatOne },
 		{ "Shaders.AmbientOcclusion.Skylighting", "DebugView", "Skylighting (DebugView)", DbgKind::IntZero },
-		{ "Shaders.AmbientOcclusion.RT", "DebugView", "RT AO / GI (DebugView)", DbgKind::IntZero },
 		{ "Shaders.Flashlight.Deferred", "DebugView", "Flashlight (DebugView)", DbgKind::IntZero },
 		{ "Shaders.LocalExposure.Main", "DebugView", "Local exposure (DebugView)", DbgKind::IntZero },
 		{ "Shaders.DustMotes.Main", "DebugView", "Dust motes (DebugView)", DbgKind::IntZero },
 	};
 	static const DbgItem kDbgShadows[] = {
 		{ "Shaders.ShadowsExteriors.Deferred", "DebugView", "Deferred sun (DebugView)", DbgKind::IntZero },
-		{ "Shaders.ShadowsExteriors.Main", "FitToDepthDebug", "Sun fit-to-depth (FitToDepthDebug)", DbgKind::IntZero },
-		{ "Shaders.ShadowsExteriors.ShadowMaps", "CharacterShadowMapDebug", "Character shadow map (CharacterShadowMapDebug)", DbgKind::IntZero },
-		{ "Shaders.ShadowsExteriors.TerrainShadows", "DebugView", "Terrain shadows (DebugView)", DbgKind::IntZero },
-		{ "Shaders.ShadowsExteriors.RT", "DebugView", "RT sun shadows (DebugView)", DbgKind::IntZero },
-		{ "Shaders.ShadowsExteriors.RT", "DenoiserDebugView", "RT sun denoiser (DenoiserDebugView)", DbgKind::IntZero },
-		{ "Shaders.CloudShadows.Main", "DebugView", "Cloud shadows (DebugView)", DbgKind::IntZero },
-		{ "Shaders.ShadowsInteriors.Forward", "DebugView", "Lamp shadows forward (DebugView)", DbgKind::IntZero },
-		{ "Shaders.ShadowsInteriors.Deferred", "DebugView", "Lamp shadows deferred (DebugView)", DbgKind::IntZero },
-		{ "Shaders.ShadowsInteriors.RT", "DebugView", "RT lamp shadows (DebugView)", DbgKind::IntZero },
-		{ "Shaders.ShadowsInteriors.RT", "DenoiserDebugView", "RT lamp denoiser (DenoiserDebugView)", DbgKind::IntZero },
-		{ "Shaders.ShadowsInteriors.RT", "ExteriorDebug", "RT lamp exteriors (ExteriorDebug)", DbgKind::IntZero },
-		{ "Shaders.ShadowsInteriors.RT", "DebugLamp", "RT debug lamp slot (DebugLamp)", DbgKind::IntZero },
+		{ "Shaders.ShadowsInteriors.Deferred", "DebugView", "Deferred lamps (DebugView)", DbgKind::IntZero },
 		{ "Shaders.VolumetricClouds.Main", "ShadowDebug", "Volumetric clouds shadow (ShadowDebug)", DbgKind::BoolFalse },
 		{ "Shaders.VolumetricClouds.Main", "ReflectionDebug", "Volumetric clouds refl. (ReflectionDebug)", DbgKind::IntZero },
-		{ "Shaders.VolumetricLight.RT", "DebugView", "RT light shafts (DebugView)", DbgKind::IntZero },
 	};
 	static const DbgItem kDbgReflPbr[] = {
 		{ "Shaders.Reflections.Main", "DebugView", "Reflections SSR (DebugView)", DbgKind::IntZero },
-		{ "Shaders.Reflections.RT", "DebugView", "RT reflections (DebugView)", DbgKind::IntZero },
-		{ "Shaders.Reflections.RT", "DenoiserDebugView", "RT reflections denoiser (DenoiserDebugView)", DbgKind::IntZero },
 		{ "Shaders.PBR.Metal", "DebugView", "PBR metal (DebugView)", DbgKind::IntZero },
 		{ "Shaders.PBR.MaterialRules", "DebugView", "PBR material rules (DebugView)", DbgKind::BoolFalse },
 		{ "Shaders.PBR.Rmaos", "DebugView", "PBR RMAOS maps (DebugView)", DbgKind::IntZero },
 		{ "Shaders.POM.Displacement", "DebugView", "Object displacement (DebugView)", DbgKind::IntZero },
 	};
 	static const DbgItem kDbgRt[] = {
-		{ "Main.Main.RayTracing", "PTDebugView", "Path tracing (PTDebugView)", DbgKind::IntZero },
 		{ "Main.Develop.Main", "DebugMode", "Develop DebugMode", DbgKind::BoolFalse },
 		{ "Main.Develop.Main", "GpuDebugLabels", "GPU debug labels (GpuDebugLabels)", DbgKind::BoolFalse },
 		{ "Main.Develop.Main", "DebugVar1", "Develop DebugVar1", DbgKind::FloatZero },
@@ -6253,7 +4985,6 @@ static void RenderDebugSettingsPage() {
 		{ "Shaders.TAA.FSR", "ReactiveDebug", "FSR reactive mask (ReactiveDebug)", DbgKind::BoolFalse },
 		{ "Shaders.DitherBuster.Main", "DebugView", "Dither buster (DebugView)", DbgKind::IntZero },
 		{ "Shaders.HDR.Main", "ShowHudMask", "HDR HUD mask (ShowHudMask)", DbgKind::BoolFalse },
-		{ "Main.GunFX.Volume", "Debug", "GunFX volume smoke (Debug)", DbgKind::BoolFalse },
 	};
 	static const DbgGroup kDbgGroups[] = {
 		{ "Deferred & G-Buffer", kDbgDeferred, _countof(kDbgDeferred) },
@@ -6361,119 +5092,6 @@ static void RenderDebugSettingsPage() {
 		ImGui::TextDisabled(dbgActiveOnly ? "No debug views are currently active." : "No debug views match the current filter.");
 }
 
-// ---- Under Development & First-person Gear Weather pages -------------------------------------------------------------------
-static const char* const kUnderDevTabId = "@UnderDevelopment";
-static const char* const kGearWeatherTabId = "@GearWeather";
-static const char* const kScopeGearWeather = "Main.Main.Quality:GearWeather, Main.Main.Quality:GearWeatherStrength, "
-	"Main.Main.Quality:GearWeatherFrost, Main.Main.Quality:GearWeatherSand, Main.Main.Quality:GearWeatherWet, "
-	"Main.Main.Quality:GearWeatherMud, Main.Main.Quality:GearWeatherSpeed, Main.Main.Quality:GearWeatherSkin, "
-	"Main.Main.Quality:GearWeatherScale, Main.Main.Quality:GearWeatherForce";
-static const char* const kScopeUnderDev = "Main.Main.Quality:GearWeather, Main.Main.Quality:GearWeatherStrength, "
-	"Main.Main.Quality:GearWeatherFrost, Main.Main.Quality:GearWeatherSand, Main.Main.Quality:GearWeatherWet, "
-	"Main.Main.Quality:GearWeatherMud, Main.Main.Quality:GearWeatherSpeed, Main.Main.Quality:GearWeatherSkin, "
-	"Main.Main.Quality:GearWeatherScale, Main.Main.Quality:GearWeatherForce, "
-	"Shaders.WorldSurface.Status:Enabled, Shaders.WorldSurface.Main, Shaders.WorldSurface.Dust, "
-	"Shaders.WorldSurface.Rust, Shaders.WorldSurface.Waterline, Shaders.WorldSurface.Moss, "
-	"Main.Main.Quality:MaterialSSS, "
-	"Shaders.ShadowsExteriors.Deferred:RealSunPath, Shaders.ShadowsExteriors.Deferred:SunNoonElevation, "
-	"Shaders.ShadowsExteriors.Deferred:SunAzimuthOffset, Shaders.ShadowsExteriors.Deferred:SunSheen, "
-	"Shaders.ShadowsExteriors.Deferred:SunSheenRoughness";
-
-static void DrawGearWeatherControls() {
-	DrawSettingKey("Main.Main.Quality", "GearWeather", false);
-	{
-		const int defMode = TheSettingManager->GetSettingI("Main.Main.Quality", "DeferredRenderer");
-		const bool fpOn = TheSettingManager->GetSettingI("Main.Main.Quality", "DeferredFirstPerson") != 0;
-		const bool msaa = TheSettingManager->GetSettingI("Main.Main.Misc", "ForceMSAA") != 0;
-		if (defMode < 1 || msaa || !fpOn) {
-			ImGui::PushTextWrapPos(0.0f);
-			ImGui::TextColored(kRestartOrange, "Requires DeferredRenderer and DeferredFirstPerson (restart).");
-			ImGui::PopTextWrapPos();
-			DrawSettingKey("Main.Main.Quality", "DeferredFirstPerson", false);
-		}
-	}
-	if (TheSettingManager->GetSettingI("Main.Main.Quality", "GearWeather") != 0) {
-		static const char* const kGwKeys[] = {
-			"GearWeatherStrength", "GearWeatherFrost", "GearWeatherSand",
-			"GearWeatherWet", "GearWeatherMud", "GearWeatherSpeed",
-			"GearWeatherSkin", "GearWeatherScale"
-		};
-		for (const char* k : kGwKeys) DrawSettingKey("Main.Main.Quality", k, false);
-		static const char* const kGwPreview[] = {
-			"Auto (live weather)", "Wet (rain)", "Frost & snowflakes", "Sandstorm dust & grit", "Mud splash", "All layers"
-		};
-		const int forceVal = std::clamp(TheSettingManager->GetSettingI("Main.Main.Quality", "GearWeatherForce"), 0, 5);
-		ImGui::PushID("gw_preview");
-		const float pw = MenuWidgets::RowBegin("Preview mode", MenuWidgets::ResetSlotWidth(), UnsavedSettings::Key("Main.Main.Quality", "GearWeatherForce"));	// 2026-11-25 (unsaved marks)
-		ImGui::SetNextItemWidth(pw);
-		const int pickedPreview = NamePicker("##gw_prev", kGwPreview[forceVal], kGwPreview, 6, forceVal);
-		if (ImGui::IsItemHovered() || MenuWidgets::RowLabelHovered())
-			WrappedTooltip("Live preview override for inspecting first-person frost/snowflakes, sandstorm grit, rain wetness, or mud in any weather.");
-		ImGui::PopID();
-		if (pickedPreview >= 0 && pickedPreview != forceVal) {
-			TheSettingManager->SetSetting("Main.Main.Quality", "GearWeatherForce", pickedPreview);
-			TheSettingManager->LoadSettings();
-		}
-	}
-}
-
-static void RenderGearWeatherPage() {
-	PageTitle("Gear weather (1st-person)", "Snow/frost rime, sandstorm grit, rain wetness, and mud splashes on first-person weapons, hands, and sleeves.");
-	ImGui::PushID("gw_page");
-	DrawGearWeatherControls();
-	ImGui::PopID();
-}
-
-static void RenderUnderDevelopmentPage() {
-	PageTitle("Under Development", "Experimental features currently in active development. Changes here edit the same settings as their own sections.");
-
-	if (MenuWidgets::SubHeader("First-person gear weather###underdev_gw", true, ScopeMarked(kScopeGearWeather))) {
-		ImGui::PushID("ud_gw");
-		DrawGearWeatherControls();
-		ImGui::PopID();
-		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.35f));
-	}
-
-	const bool wsMarked = ScopeMarked("Shaders.WorldSurface.Status:Enabled, Shaders.WorldSurface.Main, Shaders.WorldSurface.Dust, Shaders.WorldSurface.Rust, Shaders.WorldSurface.Waterline, Shaders.WorldSurface.Moss");
-	if (MenuWidgets::SubHeader("World surface detail & weathering###underdev_ws", true, wsMarked)) {
-		DrawVisualEffectSwitch("WorldSurface", "World surface detail & weathering");
-		const int defMode = TheSettingManager->GetSettingI("Main.Main.Quality", "DeferredRenderer");
-		const bool msaa = TheSettingManager->GetSettingI("Main.Main.Misc", "ForceMSAA") != 0;
-		if (defMode < 1 || msaa) {
-			ImGui::PushTextWrapPos(0.0f);
-			ImGui::TextColored(kRestartOrange, "Requires DeferredRenderer (and ForceMSAA off; restart).");
-			ImGui::PopTextWrapPos();
-		}
-		DrawVisualItem({ "Shaders.WorldSurface.Main", nullptr, nullptr }, false);
-		DrawVisualItem({ "Shaders.WorldSurface.Dust", nullptr, "Crevice & seam dust" }, true);
-		DrawVisualItem({ "Shaders.WorldSurface.Rust", nullptr, "Metal oxidation & rust" }, true);
-		DrawVisualItem({ "Shaders.WorldSurface.Waterline", nullptr, "Waterline dampness" }, true);
-		DrawVisualItem({ "Shaders.WorldSurface.Moss", nullptr, "Shaded stone moss" }, true);
-		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.35f));
-	}
-
-	if (MenuWidgets::SubHeader("Material subsurface scattering (MaterialSSS)###underdev_sss", true, UnsavedSettings::Key("Main.Main.Quality", "MaterialSSS"))) {
-		const int defMode = TheSettingManager->GetSettingI("Main.Main.Quality", "DeferredRenderer");
-		const bool msaa = TheSettingManager->GetSettingI("Main.Main.Misc", "ForceMSAA") != 0;
-		if (defMode < 2 || msaa) {
-			ImGui::PushTextWrapPos(0.0f);
-			ImGui::TextColored(kRestartOrange, "Requires Full DeferredRenderer (mode 2) and ForceMSAA off.");
-			ImGui::PopTextWrapPos();
-		}
-		DrawSettingKey("Main.Main.Quality", "MaterialSSS", false, "Material SSS mode");
-		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.35f));
-	}
-
-	const bool sunMarked = ScopeMarked("Shaders.ShadowsExteriors.Deferred:RealSunPath, Shaders.ShadowsExteriors.Deferred:SunNoonElevation, Shaders.ShadowsExteriors.Deferred:SunAzimuthOffset, Shaders.ShadowsExteriors.Deferred:SunSheen, Shaders.ShadowsExteriors.Deferred:SunSheenRoughness");
-	if (MenuWidgets::SubHeader("Natural outdoor sunlight (RealSunPath & SunSheen)###underdev_sun", true, sunMarked)) {
-		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "RealSunPath", false, "Physical sun arc");
-		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "SunNoonElevation", false, "Solar noon elevation (deg)");
-		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "SunAzimuthOffset", false, "Compass azimuth offset (deg)");
-		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "SunSheen", false, "Sunlight micro-rough sheen");
-		DrawSettingKey("Shaders.ShadowsExteriors.Deferred", "SunSheenRoughness", false, "Sun sheen lobe width");
-	}
-}
-
 // ---- Quick Settings & Status landing page --------------------------------------------------------------------------------
 static int DetectAaUpscalerMode() {
 	if (EffectOn("TAA")) {
@@ -6491,7 +5109,7 @@ static void RenderQuickSettingsPage() {
 
 	const ImVec4 green(0.45f, 0.85f, 0.45f, 1.0f);
 	const ImVec4 amber(1.0f, 0.75f, 0.2f, 1.0f);
-	const float statusCol = ImGui::GetFontSize() * 9.0f;	// matches DrawRtStatusLine exactly
+	const float statusCol = ImGui::GetFontSize() * 9.0f;
 
 	auto statusLine = [&](const char* label, const ImVec4* col, const char* text) {
 		ImGui::TextUnformatted(label);
@@ -6513,7 +5131,7 @@ static void RenderQuickSettingsPage() {
 	ImGui::PopStyleColor();
 	ImGui::Separator();
 	statusLine("DXVK fork", DxvkCompute::Available() ? &green : &kRestartOrange,
-		DxvkCompute::Available() ? "Loaded (Vulkan compute, tessellation & RT)" : "Not loaded (D3D9 / stock DXVK - no Vulkan or RT)");
+		DxvkCompute::Available() ? "Loaded (Vulkan compute & tessellation)" : "Not loaded (D3D9 / stock DXVK - no Vulkan)");
 	const int defMode = TheSettingManager->GetSettingI("Main.Main.Quality", "DeferredRenderer");
 	const bool msaa = RtOn("Main.Main.Misc", "ForceMSAA");
 	if (msaa) statusLine("Renderer", &amber, "Forward + MSAA (ForceMSAA overrides Deferred)");
@@ -6521,10 +5139,6 @@ static void RenderQuickSettingsPage() {
 	else if (defMode == 1) statusLine("Renderer", &green, "Deferred (Indoors only)");
 	else statusLine("Renderer", nullptr, "Forward (Deferred off)");
 	statusLine("Location", nullptr, TheShaderManager->GameState.isExterior ? "Outdoors (uses outdoor settings)" : "Indoors (uses indoor settings)");
-	if (DxvkCompute::Available()) {
-		DrawRtStatusLine("Ray tracing", RtCoreLine());
-		if (RtPathTrace::Replacing()) DrawRtStatusLine("Path tracing", RtPathTraceLine());
-	}
 
 	ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 1.25f));
 	ImGui::PushStyleColor(ImGuiCol_Text, MenuSkin::Heading(0.25f));
@@ -6613,21 +5227,6 @@ static void RenderQuickSettingsPage() {
 	DrawIndirectLightingPickers();
 	if (ImGui::Button("Tune AO & Bounce Light...##qs_jump_ao")) gMenu.page = kAoTabId;
 
-	if (DxvkCompute::Available()) {
-		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 1.25f));
-		ImGui::PushStyleColor(ImGuiCol_Text, MenuSkin::Heading(0.25f));
-		MenuWidgets::Title("Ray tracing", 1.1f);
-		ImGui::PopStyleColor();
-		ImGui::Separator();
-		DrawRtSpaceSwitches();
-		for (const SimpleRow& r : kSimpleRows) {
-			if (!r.Key && !strcmp(r.Section, "Main.Main.RayTracing") && !strcmp(r.Label, "Path tracing preset")) {
-				DrawSimpleChoice(r);
-				break;
-			}
-		}
-		if (ImGui::Button("Open Ray Tracing page...##qs_jump_rt")) gMenu.page = kRtTabId;
-	}
 
 	ImGui::EndTable();
 }
@@ -6687,17 +5286,7 @@ static void DrawSimpleEffectCard(const char* shader, const char* title, std::ini
 		ImGui::TextColored(kRestartOrange, "Warning: HDR currently causes freezes for some players. A fix is being researched.");
 		ImGui::PopTextWrapPos();
 	}
-	if (!strcmp(shader, "WorldSurface")) {
-		const int defMode = TheSettingManager->GetSettingI("Main.Main.Quality", "DeferredRenderer");
-		const bool msaa = TheSettingManager->GetSettingI("Main.Main.Misc", "ForceMSAA") != 0;
-		if (defMode < 1 || msaa) {
-			ImGui::PushTextWrapPos(0.0f);
-			ImGui::TextColored(kRestartOrange, "Requires DeferredRenderer (and ForceMSAA off; restart).");
-			ImGui::PopTextWrapPos();
-		}
-	}
 	if (on) {
-		DrawPtNote(shader);
 		if (embedLut) RenderLutPage();
 		const bool multi = subSections.size() > 1;
 		s_inCategoryPage = true;
@@ -6734,11 +5323,10 @@ static void CategoryFooter() {
 }
 
 // 1. Lighting & AO
-static int ReflectionsMode() { return !EffectOn("Reflections") ? 0 : RtOn("Shaders.Reflections.RT", "Enabled") ? 2 : 1; }	// 2026-11-26 (unsaved marks): the picker's mode
+static int ReflectionsMode() { return EffectOn("Reflections") ? 1 : 0; }	// 2026-11-26 (unsaved marks): the picker's mode
 
 static void RenderCatLighting() {
 	PageTitle("Lighting & AO", "Ambient occlusion, sky occlusion, bounce light (GI), reflections, PBR materials, specular highlights, and flashlight.");
-	DrawPtNote("AmbientLight");
 
 	// Competing mode pickers across the top
 	if (MenuWidgets::SubHeader("Ambient occlusion, sky occlusion & bounce light###cat_il_modes", true,
@@ -6747,9 +5335,7 @@ static void RenderCatLighting() {
 		const int aoMode = DetectAoMode(), skyMode = DetectSkyOcclusionMode(), giMode = DetectBounceLightMode();
 		if (giMode == 1 && !DxvkCompute::Available())
 			ImGui::TextColored(kRestartOrange, "Screen-space GI (ComputeGI) needs the DXVK fork's d3d9.dll (not loaded in this session).");
-		if (giMode == 2) DrawRtStatusLine("RT Bounce", RtGILine());
-		if (skyMode == 2) DrawRtStatusLine("RT Sky", RtSkyLine());
-		if (aoMode == 4) DrawRtStatusLine("RT AO", RtAOLine());
+		(void)aoMode; (void)skyMode;
 		if (ImGui::Button("Open full AO & Bounce Light tuning...##cat_jump_ao")) gMenu.page = kAoTabId;
 		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f));
 	}
@@ -6769,19 +5355,6 @@ static void RenderCatLighting() {
 		else if (aoMode == 2 || aoMode == 3) {
 			DrawSimpleEffectCard("AmbientOcclusion", "Ambient occlusion", { "Exteriors", "Interiors", "GTAO" });
 		}
-		else if (aoMode == 4) {
-			ImGui::PushStyleColor(ImGuiCol_Text, MenuSkin::Heading(0.25f));
-			MenuWidgets::Title("Ray-traced Ambient Occlusion", 1.08f);
-			ImGui::PopStyleColor(); ImGui::Separator();
-			DrawVisualItem({ "Shaders.AmbientOcclusion.RT", "RayCount, Distance", nullptr }, false);
-			if (EffectOn("AmbientLight"))
-				DrawVisualItem({ "Shaders.AmbientLight.Main", "OcclusionStrength, DarkestOcclusion, BrightnessFade", nullptr }, false);
-			else if (EffectOn("AmbientOcclusion")) {
-				DrawVisualItem({ "Shaders.AmbientOcclusion.Exteriors", "ClampStrength, LumThreshold", "Outdoors" }, false);
-				DrawVisualItem({ "Shaders.AmbientOcclusion.Interiors", "ClampStrength, LumThreshold", "Indoors" }, false);
-			}
-			ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.9f));
-		}
 		if (skyMode > 0) {
 			ImGui::PushStyleColor(ImGuiCol_Text, MenuSkin::Heading(0.25f));
 			MenuWidgets::Title("Sky occlusion (under roofs)", 1.08f);
@@ -6798,20 +5371,12 @@ static void RenderCatLighting() {
 		}
 		else if (giMode == 2) {
 			ImGui::PushStyleColor(ImGuiCol_Text, MenuSkin::Heading(0.25f));
-			MenuWidgets::Title("Ray-traced bounce light (GI)", 1.08f);
-			ImGui::PopStyleColor(); ImGui::Separator();
-			DrawVisualItem({ "Shaders.AmbientLight.Main", "SunGI, RoomGI, AmbientReplace, AmbientFloor", nullptr }, false);
-			DrawVisualItem({ "Shaders.AmbientOcclusion.RT", "GIStrength, GIDistance, GISky, SkyMissSH, RadianceCache, GIStrengthInterior, GlowGI", nullptr }, false);
-			ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.9f));
-		}
-		else if (giMode == 3) {
-			ImGui::PushStyleColor(ImGuiCol_Text, MenuSkin::Heading(0.25f));
 			MenuWidgets::Title("3D Light Grid bounce", 1.08f);
 			ImGui::PopStyleColor(); ImGui::Separator();
 			DrawVisualItem({ "Shaders.AmbientLight.Main", "GridBounce, GridLamps", nullptr }, false);
 			ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.9f));
 		}
-		else if (giMode == 4) {
+		else if (giMode == 3) {
 			DrawSimpleEffectCard("BounceLight", "Bounce light", { "Main" });
 		}
 		s_inCategoryPage = false;
@@ -6822,7 +5387,7 @@ static void RenderCatLighting() {
 		ImGui::TableNextColumn();
 		// Reflections mode picker + card
 		{
-			static const char* const kReflModes[] = { "Off", "Screen-space reflections (SSR)", "Screen-space + Ray-traced (RTX + DXVK)" };
+			static const char* const kReflModes[] = { "Off", "Screen-space reflections (SSR)" };
 			const int reflMode = ReflectionsMode();	// 2026-11-26 (unsaved marks)
 			ImGui::PushStyleColor(ImGuiCol_Text, MenuSkin::Heading(0.25f));
 			MenuWidgets::Title("Reflections", 1.08f);
@@ -6830,12 +5395,11 @@ static void RenderCatLighting() {
 			ImGui::PushID("cat_refl_mode");
 			const float rw = MenuWidgets::RowBegin("Mode", MenuWidgets::ResetSlotWidth(), ModeMarked("refl", ReflectionsMode));	// 2026-11-25 (unsaved marks)
 			ImGui::SetNextItemWidth(rw);
-			const int picked = NamePicker("##refl", kReflModes[reflMode], kReflModes, 3, reflMode);
+			const int picked = NamePicker("##refl", kReflModes[reflMode], kReflModes, 2, reflMode);
 			ImGui::PopID();
 			if (picked >= 0 && picked != reflMode) {
 				PickerWrites writes("refl", ReflectionsMode);	// 2026-11-26 (unsaved marks)
 				SetShaderEnabled("Reflections", picked > 0);
-				TheSettingManager->SetSetting("Shaders.Reflections.RT", "Enabled", picked == 2);
 				TheSettingManager->LoadSettings();
 			}
 			if (reflMode > 0) {
@@ -6844,117 +5408,11 @@ static void RenderCatLighting() {
 				if (reflMode == 1 && MenuWidgets::SubHeader("Weapon reflections###cat_refl_weapon", true, ScopeMarked("Shaders.Reflections.RT:Weapon, Shaders.Reflections.RT:WeaponHands, Shaders.Reflections.RT:WeaponMetal, Shaders.Reflections.RT:WeaponRoughness"))) {	// 2026-11-25 (unsaved marks)
 					DrawVisualItem({ "Shaders.Reflections.RT", "Weapon, WeaponHands, WeaponMetal, WeaponRoughness", nullptr }, false);
 				}
-				if (reflMode == 2 && MenuWidgets::SubHeader("Ray-traced reflections###cat_refl_rt", true, UnsavedSettings::Section("Shaders.Reflections.RT"))) {
-					DrawRtStatusLine("Status", RtReflectionsLine());
-					DrawVisualItem({ "Shaders.Reflections.RT", nullptr, nullptr }, false);
-				}
 				s_inCategoryPage = false;
 			}
 			ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.9f));
 		}
 		DrawSimpleEffectCard("Flashlight", "Flashlight / Pip-Boy light", { "Main", "Deferred" }, "Real shadow-casting flashlight beam.");
-		ImGui::EndTable();
-	}
-	CategoryFooter();
-}
-
-// 2. Shadows
-// 2026-11-26 (unsaved marks): the three shadow pickers' modes
-static int SunShadowsMode() { return !EffectOn("ShadowsExteriors") ? 0 : RtOn("Shaders.ShadowsExteriors.RT", "Enabled") ? 2 : 1; }
-static int CloudShadowsMode() { return CloudsCastShadows() ? 2 : SettingOn("Shaders.CloudShadows.Main", "Enabled") ? 1 : 0; }
-static int LampShadowsMode() { return !EffectOn("ShadowsInteriors") ? 0 : RtOn("Shaders.ShadowsInteriors.RT", "Enabled") ? 2 : 1; }
-
-static void RenderCatShadows() {
-	PageTitle("Shadows", "Sun shadows, contact hardening, cloud shadows, and indoor/night lamp shadows.");
-
-	// Competing mode pickers across the top
-	if (MenuWidgets::SubHeader("Shadow modes###cat_sh_modes", true,
-			ModeMarked("sun", SunShadowsMode) || ModeMarked("cloud", CloudShadowsMode) || ModeMarked("lamp", LampShadowsMode))) {	// 2026-11-25 (unsaved marks)
-		// Sun shadows mode
-		static const char* const kSunModes[] = { "Off", "Shadow maps", "Shadow maps + Ray-traced (RTX + DXVK)" };
-		const int sunMode = SunShadowsMode();	// 2026-11-26 (unsaved marks)
-		ImGui::PushID("cat_sun");
-		const float sw = MenuWidgets::RowBegin("Sun shadows", MenuWidgets::ResetSlotWidth(), ModeMarked("sun", SunShadowsMode));	// 2026-11-25 (unsaved marks)
-		ImGui::SetNextItemWidth(sw);
-		const int pSun = NamePicker("##sun", kSunModes[sunMode], kSunModes, 3, sunMode);
-		ImGui::PopID();
-		if (pSun >= 0 && pSun != sunMode) {
-			PickerWrites writes("sun", SunShadowsMode);	// 2026-11-26 (unsaved marks)
-			SetShaderEnabled("ShadowsExteriors", pSun > 0);
-			TheSettingManager->SetSetting("Shaders.ShadowsExteriors.RT", "Enabled", pSun == 2);
-			TheSettingManager->LoadSettings();
-		}
-
-		// Cloud shadows mode
-		static const char* const kCloudModes[] = { "Off", "Flat cloud shadows (cheap)", "Volumetric cloud shadows" };
-		const int cloudMode = CloudShadowsMode();	// 2026-11-26 (unsaved marks)
-		ImGui::PushID("cat_cloudsh");
-		const float cw = MenuWidgets::RowBegin("Cloud shadows", MenuWidgets::ResetSlotWidth(), ModeMarked("cloud", CloudShadowsMode));	// 2026-11-25 (unsaved marks)
-		ImGui::SetNextItemWidth(cw);
-		const int pCloud = NamePicker("##cloudsh", kCloudModes[cloudMode], kCloudModes, 3, cloudMode);
-		ImGui::PopID();
-		if (pCloud >= 0 && pCloud != cloudMode) {
-			PickerWrites writes("cloud", CloudShadowsMode);	// 2026-11-26 (unsaved marks)
-			if (pCloud == 0) {
-				TheSettingManager->SetSetting("Shaders.CloudShadows.Main", "Enabled", false);
-				TheSettingManager->SetSetting("Shaders.VolumetricClouds.Main", "Shadows", 0.0f);
-			}
-			else if (pCloud == 1) {
-				TheSettingManager->SetSetting("Shaders.CloudShadows.Main", "Enabled", true);
-				TheSettingManager->SetSetting("Shaders.VolumetricClouds.Main", "Shadows", 0.0f);
-			}
-			else {
-				SetShaderEnabled("VolumetricClouds", true);
-				if (SettingF("Shaders.VolumetricClouds.Main", "Shadows") <= 0.0f)
-					TheSettingManager->SetSetting("Shaders.VolumetricClouds.Main", "Shadows", 0.6f);
-				TheSettingManager->SetSetting("Shaders.CloudShadows.Main", "Enabled", false);
-			}
-			TheSettingManager->LoadSettings();
-		}
-
-		// Lamp shadows mode
-		static const char* const kLampModes[] = { "Off", "Shadow maps (cube maps)", "Ray-traced lamp shadows (RTX + DXVK, restart)" };
-		const int lampMode = LampShadowsMode();	// 2026-11-26 (unsaved marks)
-		ImGui::PushID("cat_lamp");
-		const float lw = MenuWidgets::RowBegin("Lamp shadows", MenuWidgets::ResetSlotWidth(), ModeMarked("lamp", LampShadowsMode));	// 2026-11-25 (unsaved marks)
-		ImGui::SetNextItemWidth(lw);
-		const int pLamp = NamePicker("##lamp", kLampModes[lampMode], kLampModes, 3, lampMode);
-		ImGui::PopID();
-		if (pLamp >= 0 && pLamp != lampMode) {
-			PickerWrites writes("lamp", LampShadowsMode);	// 2026-11-26 (unsaved marks)
-			SetShaderEnabled("ShadowsInteriors", pLamp > 0);
-			TheSettingManager->SetSetting("Shaders.ShadowsInteriors.RT", "Enabled", pLamp == 2);
-			TheSettingManager->LoadSettings();
-		}
-		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f));
-	}
-
-	if (BeginCategoryColumns()) {
-		ImGui::TableNextColumn();
-		DrawSimpleEffectCard("ShadowsExteriors", "Sun shadows (outdoors)", { "Main", "ScreenSpace", "SSShadows", "TerrainShadows" }, "Sun shadow maps, contact shadows and mountain shadows.");
-		if (RtOn("Shaders.ShadowsExteriors.RT", "Enabled")) {
-			s_inCategoryPage = true;
-			if (MenuWidgets::SubHeader("Ray-traced sun shadows###cat_sun_rt", true, UnsavedSettings::Section("Shaders.ShadowsExteriors.RT"))) {
-				DrawRtStatusLine("Status", RtSunLine());
-				DrawVisualItem({ "Shaders.ShadowsExteriors.RT", nullptr, nullptr }, false);
-			}
-			s_inCategoryPage = false;
-			ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.9f));
-		}
-		DrawSimpleEffectCard("ContactHardening", "Contact hardening (soft sun edges)", { "Main" }, "Softens sun shadow edges with distance from the caster (restart to turn on).");
-		if (SettingOn("Shaders.CloudShadows.Main", "Enabled") && !CloudsCastShadows())
-			DrawSimpleEffectCard("CloudShadows", "Flat cloud shadows", { "Main" });
-
-		ImGui::TableNextColumn();
-		DrawSimpleEffectCard("ShadowsInteriors", "Lamp shadows (indoors & night)", { "Main", "Forward", "Atlas" }, "Real-time shadows cast by lamps, fires and lights.");
-		if (RtOn("Shaders.ShadowsInteriors.RT", "Enabled")) {
-			s_inCategoryPage = true;
-			if (MenuWidgets::SubHeader("Ray-traced lamp shadows###cat_lamp_rt", true, UnsavedSettings::Section("Shaders.ShadowsInteriors.RT"))) {
-				DrawRtStatusLine("Status", RtLampLine());
-				DrawVisualItem({ "Shaders.ShadowsInteriors.RT", nullptr, nullptr }, false);
-			}
-			s_inCategoryPage = false;
-		}
 		ImGui::EndTable();
 	}
 	CategoryFooter();
@@ -7043,15 +5501,6 @@ static void RenderCatWeather() {
 		DrawSimpleEffectCard("Underwater", "Underwater", {}, "Underwater depth tint and distortion.");
 		DrawSimpleEffectCard("WaterLens", "Water drops on screen", { "Main" }, "Dripping water on the camera when leaving water.");
 
-		ImGui::PushID("GearWeatherCard");
-		ImGui::PushStyleColor(ImGuiCol_Text, MenuSkin::Heading(0.25f));
-		MenuWidgets::Title("First-person gear weather", 1.08f, ScopeMarked(kScopeGearWeather));
-		ImGui::PopStyleColor();
-		ImGui::Separator();
-		DrawGearWeatherControls();
-		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.9f));
-		ImGui::PopID();
-
 		ImGui::EndTable();
 	}
 	CategoryFooter();
@@ -7063,7 +5512,6 @@ static void RenderCatGround() {
 	if (BeginCategoryColumns()) {
 		ImGui::TableNextColumn();
 		DrawSimpleEffectCard("Terrain", "Terrain", { "Blending", "Variation", "Macro", "Parallax", "Displacement" }, "Ground blending, anti-tiling and tessellation.");
-		DrawSimpleEffectCard("WorldSurface", "World surface detail & weathering", { "Main", "Dust", "Rust", "Waterline", "Moss" }, "World-space micro-detail grain, crevice dust, metal rust, waterline dampness, and moss.");
 		DrawSimpleEffectCard("POM", "Parallax occlusion & rock tessellation", { "Main", "Displacement" }, "3D depth on stone, brick and cliff textures.");
 
 		ImGui::TableNextColumn();
@@ -7137,7 +5585,6 @@ static void RenderCatCamera() {
 		DrawSimpleEffectCard("Cinema", "Cinema bars & grain", { "Main" }, "Letterbox bars, vignette and film grain.");
 		DrawSimpleEffectCard("Bodycam", "Bodycam look", { "Main", "Night", "Interiors" }, "Body-worn camera lens and video look.");
 		DrawSimpleEffectCard("LowHF", "Low health effect", { "Main" }, "Red vignette and desaturation at low health.");
-		DrawSimpleEffectCard("Dream", "Dream look (extra)", { "Main" }, "Stylized soft dream filter.");
 		ImGui::EndTable();
 	}
 	CategoryFooter();
@@ -7216,36 +5663,6 @@ static void RenderCatAA() {
 	CategoryFooter();
 }
 
-// 9. Particles & gun effects
-static void RenderCatParticles() {
-	PageTitle("Particles & gun effects", "Particle lighting, GPU particles, and built-in GunFX muzzle smoke, barrel glow and heat shimmer.");
-	if (BeginCategoryColumns()) {
-		ImGui::TableNextColumn();
-		DrawSimpleEffectCard("Particles", "Particles", { "Main" }, "Soft blending and sun/lamp lighting on smoke and fire.");
-		DrawSimpleEffectCard("GPUParticles", "GPU particles", { "Main" }, "GPU-accelerated particle effects.");
-
-		ImGui::TableNextColumn();
-		ImGui::PushStyleColor(ImGuiCol_Text, MenuSkin::Heading(0.25f));
-		MenuWidgets::Title("Gun effects (GunFX)", 1.08f);
-		ImGui::PopStyleColor(); ImGui::Separator();
-		s_inCategoryPage = true;
-		DrawVisualItem({ "Main.GunFX.Main", "EnergyWeapons", nullptr }, false);
-		for (const GunFolder& f : kGunFolders) {
-			if (f.AdvancedOnly && !AdvancedShown()) continue;
-			const std::string header = std::string(f.Title) + "###catgun/" + f.Id;
-			if (!MenuWidgets::SubHeader(header.c_str(), false, VisualItemsMarked(f.Items))) continue;	// 2026-11-25 (unsaved marks)
-			ImGui::PushID(f.Id);
-			ImGui::Indent(ImGui::GetFontSize() * 0.75f);
-			for (const VisualItem& item : f.Items) DrawVisualItem(item, item.Title != nullptr);
-			ImGui::Unindent(ImGui::GetFontSize() * 0.75f);
-			ImGui::PopID();
-		}
-		s_inCategoryPage = false;
-		ImGui::EndTable();
-	}
-	CategoryFooter();
-}
-
 struct SimpleCategory {
 	const char* Id;
 	const char* Label;
@@ -7255,15 +5672,12 @@ struct SimpleCategory {
 };
 static const SimpleCategory kSimpleCategories[] = {
 	{ "@Cat.Lighting",   "Lighting & AO",              "AO, sky occlusion, bounce light (GI), PBR, specular, reflections, flashlight.", RenderCatLighting,  "AmbientLight, Specular, PBR, Reflections, Flashlight" },
-	{ "@Cat.Shadows",    "Shadows",                    "Sun shadows, contact hardening, cloud shadows, and lamp shadows.",              RenderCatShadows,   "ShadowsExteriors, ShadowsInteriors, ContactHardening" },
-	{ kRtTabId,          "Ray tracing",                "Every ray-traced effect and path tracing in one place.",                        nullptr,            nullptr },
 	{ "@Cat.Sky",        "Sky & atmosphere",           "Sky, volumetric clouds, fog, light shafts, god rays, sandstorms, heat haze.",   RenderCatSky,       "Sky, VolumetricClouds, VolumetricFog, VolumetricLight, GodRays, SunGlare, Sandstorm, HeatHaze" },
 	{ "@Cat.Weather",    "Weather & water",            "Rain, snow, wetness, puddles, and water.",                                      RenderCatWeather,   "Precipitations, Snow, SnowAccumulation, WetnessEffects, Puddles, Water, Underwater, WaterLens" },
 	{ "@Cat.Ground",     "Ground & plants",            "Terrain blending, tessellation, POM, strand grass, plants.",                    RenderCatGround,    "Terrain, POM, Grass, Plants" },
 	{ "@Cat.Characters", "Characters",                 "Skin shading, moving cloth, Pip-Boy sleeve fit, hand blood.",                   RenderCatCharacters,"Skin, Cloth, PipboyFit, HandBlood" },
 	{ "@Cat.Camera",     "Camera & colour",            "Tonemapping, exposure, HDR, bloom, LUTs, grading, DoF, motion blur, looks.",    RenderCatCamera,    "Tonemapping, Exposure, HDR, Bloom, Lens, LUT, Coloring, ImageAdjust, Cinema, Bodycam, DepthOfField, MotionBlur, LowHF" },
 	{ "@Cat.AA",         "Anti-aliasing & sharpening", "FSR, DLSS, TAA, SMAA, FXAA, sharpening, de-banding.",                           RenderCatAA,        "TAA, SMAA, Sharpening, DitherBuster, SkyDither" },
-	{ "@Cat.Particles",  "Particles & gun effects",    "Particle lighting, GPU particles, and GunFX smoke/barrel glow.",                RenderCatParticles, "Particles, GPUParticles" },
 };
 
 static bool RenderSimpleCategoryPage() {
@@ -7276,7 +5690,6 @@ static bool RenderSimpleCategoryPage() {
 	return false;
 }
 
-static void RtSwitchCount(int& on, int& switches);
 static bool SidebarMarked(const std::string& row);	// 2026-11-25 (unsaved marks): with the sidebar, below
 
 static void DrawSimpleCategoriesSidebar() {
@@ -7292,8 +5705,7 @@ static void DrawSimpleCategoriesSidebar() {
 		ImGui::PopStyleColor();
 		if (ImGui::IsItemHovered() && c.Tip) WrappedTooltip(c.Tip);
 		int on = 0, total = 0;
-		if (!c.CountEffects) RtSwitchCount(on, total);
-		else {
+		{
 			for (const char* p = c.CountEffects; *p; ) {
 				while (*p == ' ' || *p == ',') p++;
 				const char* end = p;
@@ -7325,10 +5737,7 @@ static void DrawSimpleCategoriesSidebar() {
 static void RenderContent() {
 	if (SearchActive()) return RenderSearchResults();
 	if (gMenu.page == kQuickTabId) return RenderQuickSettingsPage();
-	if (gMenu.page == kUnderDevTabId) return RenderUnderDevelopmentPage();
-	if (gMenu.page == kGearWeatherTabId) return RenderGearWeatherPage();
 	if (gMenu.page == kAoTabId) return RenderIndirectLightingPage();
-	if (gMenu.page == kRtTabId) return RenderRayTracingPage();
 	if (gMenu.page == kDeferredTabId) return RenderDeferredRendererPage();
 	if (gMenu.page == kDebugTabId) return RenderDebugSettingsPage();
 	if (RenderSimpleCategoryPage()) return;
@@ -7342,7 +5751,6 @@ static void RenderContent() {
 		ImGui::TextDisabled("No settings in this section.");
 		return;
 	}
-	if (RenderGunPage()) return;	// 2026-11-16 (gunfx-builtin): one drop-down per gun effect
 	if (RenderSimpleEffectPage()) return;	// 2026-11-05: Advanced off: the effect's pages as cards on one page
 	PageOrder(rows);
 	RenderPageHeader(gMenu.page);
@@ -7437,7 +5845,6 @@ static bool DrawShaderEntryRow(const std::string& path, const std::string& name)
 		ImGui::SameLine();
 		ImGui::TextDisabled("(forced)");
 	}
-	DrawPtTag(name);	// UNOFFICIAL 2026-11-12: "PT: replaced" and the like while path tracing replaces the scene (nothing otherwise)
 	if (TheSettingManager->SettingsMain.Develop.DebugMode) {
 		if (const EffectRecord* effect = TheShaderManager->GetEffectByName(shader)) {
 			const float ms = TheSettingManager->SettingsMain.Main.RenderEffects ? ImMax(effect->renderTime + effect->constantUpdateTime, 0.0f) : 0.0f;
@@ -7494,15 +5901,12 @@ static void DrawChildren(const std::string& path) {
 	}
 	if (path == "Main.Main") drawMainCustomTabs();
 	DrawMovedPages(path);
-	for (const MenuNest& nest : kMenuNests)	// UNOFFICIAL 2026-10-27
-		if (path == std::string("Shaders.") + nest.under) RenderSectionNode(std::string("Shaders.") + nest.name, nest.name, true);
 }
 
 static bool HiddenFromSidebar(const std::string& path, const std::string& name) {
 	if (ShouldHideSection(name)) return true;
-	if (IsRtSection(path)) return true;	// 2026-11-05: on the Ray tracing page instead
-	// 2026-11-05: SleepingMode hidden; GunFX lives in "Particles and gun effects"
-	if (path == "Main.SleepingMode" || path == "Main.GunFX") return true;
+	// 2026-11-05: SleepingMode hidden
+	if (path == "Main.SleepingMode") return true;
 	if (path == "Shaders.Debug" && !DevOptionsShown()) return true;
 	// While Ambient Light is on in Simple mode, standalone AmbientOcclusion and BounceLight are superseded; switch modes on AO & Bounce Light or toggle Advanced
 	if (!AdvancedShown() && EffectOn("AmbientLight") && (path == "Shaders.AmbientOcclusion" || path == "Shaders.BounceLight")) return true;
@@ -7535,36 +5939,27 @@ static void RenderSectionNode(const std::string& path, const std::string& name, 
 // group names goes under "Other", so a new one never goes missing. Ray tracing is a row of its own here (the page above).
 // 2026-11-10: these are the BUILT-IN folders. The player can make, rename, reorder and delete folders and move effects between them
 // (MenuLayout.h; right-click a row); with no arrangement of their own the list is exactly this table.
-struct EffectGroup { const char* Name; const char* Entries; const char* Page = nullptr; const char* PageLabel = nullptr; };	// Page: a settings page that is no effect entry
+struct EffectGroup { const char* Name; const char* Entries; };
 static const EffectGroup kEffectGroups[] = {
 	{ "Lighting", "@IndirectLighting, AmbientLight, AmbientOcclusion, BounceLight, Specular, PBR, Reflections, Flashlight" },
-	{ "Shadows", "ShadowsExteriors, ShadowsInteriors" },
-	{ "Ray tracing", nullptr },
 	{ "Sky and atmosphere", "Sky, VolumetricClouds, VolumetricFog, VolumetricLight, GodRays, SunGlare, Sandstorm, HeatHaze" },
 	{ "Weather and water", "Precipitations, Snow, SnowAccumulation, WetnessEffects, Puddles, WetWorld, Water, Underwater, WaterLens" },
 	{ "Ground and plants", "Terrain, POM, Grass, Plants" },
 	{ "Characters", "Skin, Cloth, PipboyFit, HandBlood" },
 	{ "Camera and colour", "Tonemapping, Exposure, HDR, Bloom, BloomLegacy, Lens, LUT, Coloring, ImageAdjust, Cinema, Bodycam, DepthOfField, MotionBlur, LowHF" },
 	{ "Anti-aliasing and sharpening", "TAA, SMAA, Sharpening, DitherBuster, SkyDither" },
-	{ "Particles and gun effects", "Particles, GPUParticles", "Main.GunFX.Main", "Gun effects (smoke, barrel glow)##GunFX" },
-	{ "Under Development", "WorldSurface, @GearWeather" },
-	// "fun" looks that are no part of a normal setup, at the bottom where they stay out of the way (off by default)
-	{ "Extras", "Dream" },
 	{ "Developer", "Debug" },
 };
 
 // ---- The effects list's folders (2026-11-10) ----------------------------------------------------------------------------------
 // User: "our folder system with the shaders is the default, but our users can make, rearrange, or delete folders if they want and their
 // arrangement is saved". The folders above are the start; MenuLayout holds the list as it is now (the player's file, or the table).
-// An entry is an effect's name or one of two fixed pages: the Ray tracing pages (one entry, drawn as their rows) and Gun effects.
+// An entry is an effect's name or a fixed page: Ambient occlusion & bounce light.
 // Right-click a folder or an effect's row: move to a folder, up / down, new folder, rename, delete, back to the built-in folders.
 // Drag (user: "drag the folders and effects into each other for ease of access"): an effect onto a folder puts it in that folder, an
 // effect onto an effect puts it at that place, a folder onto a folder moves it to that place. A drop only notes what to do: the list
 // is changed once the sidebar is drawn (LayoutMenu), never while its rows are being walked.
-static const char* const kLayoutRt = "@RayTracing";
-static const char* const kLayoutGun = "@GunFX";
 static const char* const kLayoutAo = "@IndirectLighting";
-static const char* const kLayoutGearWeather = "@GearWeather";
 static bool s_layoutDirty = true;		// entries may be missing from the folders (first use, or after an edit)
 static size_t s_layoutChildren = 0;		// how many effects the list had when the folders were last checked
 static std::string s_layoutEntry, s_layoutFolder;	// what the open right-click menu is about (one of them)
@@ -7572,18 +5967,10 @@ static char s_layoutNewName[48] = "", s_layoutRename[48] = "";
 static std::string s_dropEntry, s_dropFolder;	// what was dropped this frame (an entry, or a folder) ...
 static std::string s_dropOnEntry, s_dropOnFolder;	// ... and on what
 
-static const EffectGroup* GunPageGroup() {
-	for (const EffectGroup& g : kEffectGroups) if (g.Page) return &g;
-	return nullptr;
-}
-
 // The built-in folder of an entry ("Other" for an effect no group names, so a new one never goes missing).
 static const char* DefaultFolderOf(const std::string& entry) {
-	for (const EffectGroup& g : kEffectGroups) {
-		if (!g.Entries) { if (entry == kLayoutRt) return g.Name; }
-		else if (KeyInList(g.Entries, entry.c_str())) return g.Name;
-		if (g.Page && entry == kLayoutGun) return g.Name;
-	}
+	for (const EffectGroup& g : kEffectGroups)
+		if (KeyInList(g.Entries, entry.c_str())) return g.Name;
 	return "Other";
 }
 
@@ -7593,15 +5980,13 @@ static void LayoutDefaults() {
 	for (const EffectGroup& g : kEffectGroups) {
 		MenuLayout::Folder f;
 		f.name = g.Name;
-		if (!g.Entries) f.entries.push_back(kLayoutRt);
-		else for (const char* p = g.Entries; *p; ) {	// in the group's own order
+		for (const char* p = g.Entries; *p; ) {	// in the group's own order
 			while (*p == ' ' || *p == ',') p++;
 			const char* end = p;
 			while (*end && *end != ',') end++;
 			if (end > p) f.entries.push_back(std::string(p, end));
 			p = end;
 		}
-		if (g.Page) f.entries.push_back(kLayoutGun);
 		folders.push_back(f);
 	}
 }
@@ -7637,9 +6022,6 @@ static void LayoutEnsure(const StringList& children) {
 	for (const std::string& child : children)
 		if (!IsMovedShaderEntry(child)) placed = LayoutPlace(child) || placed;
 	placed = LayoutPlace(kLayoutAo) || placed;
-	placed = LayoutPlace(kLayoutRt) || placed;
-	placed = LayoutPlace(kLayoutGun) || placed;
-	placed = LayoutPlace(kLayoutGearWeather) || placed;
 	if (placed && layout.custom) MenuLayout::Save();
 }
 
@@ -7662,18 +6044,8 @@ static void LayoutDeleteFolder(const std::string& name) {
 	}
 }
 
-static void RtSwitchCount(int& on, int& switches) {
-	static const char* const kOnKeys[][2] = { { "Shaders.ShadowsExteriors.RT", "Enabled" }, { "Shaders.ShadowsInteriors.RT", "Enabled" },
-		{ "Shaders.AmbientOcclusion.RT", "Enabled" }, { "Shaders.AmbientOcclusion.RT", "GI" },
-		{ "Shaders.Reflections.RT", "Enabled" }, { "Main.Main.RayTracing", "PTRealtime" } };
-	for (const auto& k : kOnKeys) if (RtOn(k[0], k[1]) || (!strcmp(k[1], "PTRealtime") && RtPathTrace::ReferenceOn())) on++;
-	switches += (int)_countof(kOnKeys);
-	if (RtOn("Shaders.AmbientOcclusion.Skylighting", "Enabled") && RtOn("Shaders.AmbientOcclusion.RT", "Sky")) on++;
-	switches++;
-}
-
 // One folder's row: its name and how many of its effects are on; open while a test shot shows one of its pages.
-static bool DrawEffectGroupRow(const MenuLayout::Folder& folder, const std::vector<std::string>& effects, bool rayTracing) {
+static bool DrawEffectGroupRow(const MenuLayout::Folder& folder, const std::vector<std::string>& effects) {
 	int on = 0, switches = 0;
 	bool reveal = false;
 	for (const std::string& e : effects) {
@@ -7683,19 +6055,11 @@ static bool DrawEffectGroupRow(const MenuLayout::Folder& folder, const std::vect
 		}
 		reveal = reveal || (gMenu.revealPage && LeadsToSelected("Shaders." + e));
 	}
-	if (rayTracing) {
-		RtSwitchCount(on, switches);
-		reveal = reveal || (gMenu.revealPage && (gMenu.page == kRtTabId || IsRtSection(gMenu.page)));
-	}
 	if (reveal) ImGui::SetNextItemOpen(true);
 	bool marked = false;	// 2026-11-25 (unsaved marks): one of its entries leads to an unsaved setting
 	for (const std::string& e : effects) marked = marked || SidebarMarked("Shaders." + e);
-	const EffectGroup* gun = GunPageGroup();
-	for (const std::string& e : folder.entries) {
-		reveal = reveal || (gMenu.revealPage && e == kLayoutGearWeather && gMenu.page == kGearWeatherTabId);
-		marked = marked || (e == kLayoutRt && SidebarMarked(kRtTabId)) || (e == kLayoutAo && SidebarMarked(kAoTabId)) ||
-			(e == kLayoutGun && gun && SidebarMarked(gun->Page)) || (e == kLayoutGearWeather && SidebarMarked(kGearWeatherTabId));
-	}
+	for (const std::string& e : folder.entries)
+		marked = marked || (e == kLayoutAo && SidebarMarked(kAoTabId));
 	const ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding;
 	const std::string label = folder.name + "###effectgroup" + folder.name;
 	const bool open = ImGui::TreeNodeEx(label.c_str(), flags);
@@ -7722,45 +6086,20 @@ static bool DrawEffectGroupRow(const MenuLayout::Folder& folder, const std::vect
 	return open;
 }
 
-// The Ray tracing pages (2026-11-05): the overview (status, one switch, debug views) and the five RT sections' own pages, which have no
-// effect entry of their own in the list. One entry of the folders: they move together.
-static void DrawRayTracingRows() {
-	const bool shown = gMenu.page == kRtTabId;
-	ImGui::PushID(kRtTabId);
-	ImGui::PushStyleColor(ImGuiCol_Text, shown ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : MenuWidgets::MutedText(0.35f));
-	const char* const label = "Ray tracing: overview (status, one switch, debug views)";
-	if (ImGui::Selectable(label, shown)) gMenu.page = kRtTabId;
-	MenuWidgets::MarkLastItem(label, SidebarMarked(kRtTabId));	// 2026-11-25 (unsaved marks)
-	NoteRowRightClick(kRtTabId);
-	ImGui::PopStyleColor();
-	if (ImGui::IsItemHovered()) ImGui::SetTooltip("Every ray-traced effect in one place: what runs, what stops it, one switch for all and the debug views.");
-	ImGui::PopID();
-	for (const RtSection& section : kRtSections) {
-		ImGui::PushID(section.Section);
-		DrawLeafSection(section.Section, std::string(section.Title) + "##" + section.Section);
-		ImGui::PopID();
-	}
-}
-
 static void DrawEffectGroups(const StringList& children) {
 	LayoutEnsure(children);
 	auto shown = [](const std::string& child) { return !IsMovedShaderEntry(child) && !HiddenFromSidebar("Shaders." + child, child); };
-	const EffectGroup* gun = GunPageGroup();
 	for (const MenuLayout::Folder& folder : MenuLayout::S.folders) {
 		std::vector<std::string> effects;	// the folder's effects this install has and shows
-		bool rayTracing = false, pages = false;
+		bool pages = false;
 		for (const std::string& e : folder.entries) {
-			if (e == kLayoutRt) rayTracing = pages = true;
-			else if (e == kLayoutAo) pages = true;
-			else if (e == kLayoutGearWeather) pages = true;
-			else if (e == kLayoutGun) pages = pages || gun;
+			if (e == kLayoutAo) pages = true;
 			else if (std::find(children.begin(), children.end(), e) != children.end() && shown(e)) effects.push_back(e);
 		}
 		if (!folder.entries.empty() && effects.empty() && !pages) continue;	// (only hidden effects, as Developer > Debug; an EMPTY folder shows: something can be moved in)
-		if (!DrawEffectGroupRow(folder, effects, rayTracing)) continue;
+		if (!DrawEffectGroupRow(folder, effects)) continue;
 		for (const std::string& e : folder.entries) {
-			if (e == kLayoutRt) DrawRayTracingRows();
-			else if (e == kLayoutAo) {
+			if (e == kLayoutAo) {
 				const bool isShown = gMenu.page == kAoTabId;
 				ImGui::PushID(kAoTabId);
 				ImGui::PushStyleColor(ImGuiCol_Text, isShown ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : MenuWidgets::MutedText(0.35f));
@@ -7769,24 +6108,6 @@ static void DrawEffectGroups(const StringList& children) {
 				NoteRowRightClick(kAoTabId);
 				ImGui::PopStyleColor();
 				if (ImGui::IsItemHovered()) ImGui::SetTooltip("Unified picker for corner shading (AO), sky occlusion, and bounce light (GI).");
-				ImGui::PopID();
-			}
-			else if (e == kLayoutGearWeather) {
-				const bool isShown = gMenu.page == kGearWeatherTabId;
-				ImGui::PushID(kGearWeatherTabId);
-				ImGui::PushStyleColor(ImGuiCol_Text, isShown ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : MenuWidgets::MutedText(0.35f));
-				const char* const label = "Gear weather (1st-person)";
-				if (ImGui::Selectable(label, isShown)) gMenu.page = kGearWeatherTabId;
-				MenuWidgets::MarkLastItem(label, SidebarMarked(kGearWeatherTabId));
-				NoteRowRightClick(kGearWeatherTabId);
-				ImGui::PopStyleColor();
-				if (ImGui::IsItemHovered()) ImGui::SetTooltip("First-person weapon and sleeve weathering (frost, snowflakes, sandstorm dust, rain wetness, mud).");
-				ImGui::PopID();
-			}
-			else if (e == kLayoutGun) {
-				if (!gun) continue;
-				ImGui::PushID(gun->Page);
-				DrawLeafSection(gun->Page, gun->PageLabel);
 				ImGui::PopID();
 			}
 			else if (std::find(effects.begin(), effects.end(), e) != effects.end()) RenderSectionNode("Shaders." + e, e, true);
@@ -7801,33 +6122,25 @@ static void DrawEffectGroups(const StringList& children) {
 
 // The folders' entry a right-clicked row belongs to ("" = none: a page outside the effects list).
 static std::string LayoutEntryOfPath(const std::string& path) {
-	if (path == kRtTabId || IsRtSection(path)) return kLayoutRt;
 	if (path == kAoTabId) return kLayoutAo;
-	if (path == kGearWeatherTabId) return kLayoutGearWeather;
-	const EffectGroup* gun = GunPageGroup();
-	if (gun && path == gun->Page) return kLayoutGun;
 	if (path.compare(0, 8, "Shaders.") != 0) return std::string();
 	const std::string effect = path.substr(8, path.find('.', 8) == std::string::npos ? std::string::npos : path.find('.', 8) - 8);
 	return MenuLayout::FolderOf(effect) ? effect : std::string();	// (an effect nested under another's entry is not in the folders)
 }
 
 static std::string LayoutEntryLabel(const std::string& entry) {
-	if (entry == kLayoutRt) return "Ray tracing pages";
 	if (entry == kLayoutAo) return "Ambient occlusion & bounce light";
-	if (entry == kLayoutGearWeather) return "Gear weather (1st-person)";
-	if (entry == kLayoutGun) return "Gun effects";
 	return ShownText(MenuEntryLabel(entry));
 }
 
-// A row of the list as something to drag and to drop on (called for the row just drawn). An effect's own row, the Gun effects page and
-// the Ray tracing overview can be dragged; any row of an effect (its pages too) takes a drop for that effect's place.
+// A row of the list as something to drag and to drop on (called for the row just drawn). An effect's own row and the Ray tracing
+// overview can be dragged; any row of an effect (its pages too) takes a drop for that effect's place.
 static void LayoutRowDragDrop(const std::string& path) {
 	if (!MenuLayout::S.loaded) return;
 	if (!ImGui::IsItemActive() && !(ImGui::IsDragDropActive() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))) return;
 	const std::string entry = LayoutEntryOfPath(path);
 	if (entry.empty()) return;
-	const EffectGroup* gun = GunPageGroup();
-	const bool own = path == "Shaders." + entry || path == kRtTabId || path == kAoTabId || path == kGearWeatherTabId || (gun && path == gun->Page);
+	const bool own = path == "Shaders." + entry || path == kAoTabId;
 	if (own && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoHoldToOpenOthers)) {
 		ImGui::SetDragDropPayload("VSENTRY", entry.c_str(), entry.size() + 1);
 		ImGui::TextUnformatted(LayoutEntryLabel(entry).c_str());
@@ -7945,14 +6258,10 @@ static void LayoutMenu() {
 struct CategoryScope { const char* Id; const char* Scope; };
 static const CategoryScope kCategoryScopes[] = {
 	{ "@Cat.Lighting", "@AmbientLight, @AmbientOcclusion, @BounceLight, @PBR, @Specular, @Reflections, @Flashlight, Shaders.AmbientLight.Main, "
-		"Shaders.AmbientOcclusion.Exteriors, Shaders.AmbientOcclusion.Interiors, Shaders.AmbientOcclusion.GTAO, Shaders.AmbientOcclusion.RT, "
+		"Shaders.AmbientOcclusion.Exteriors, Shaders.AmbientOcclusion.Interiors, Shaders.AmbientOcclusion.GTAO, "
 		"Shaders.AmbientOcclusion.Skylighting, Shaders.BounceLight.Main, Shaders.PBR.Main, Shaders.PBR.Metal, Shaders.PBR.Rmaos, Shaders.PBR.Linear, "
 		"Shaders.Specular.Exterior, Shaders.Specular.Rain, Shaders.Reflections.Main, Shaders.Reflections.RT, Shaders.Flashlight.Main, "
 		"Shaders.Flashlight.Deferred" },
-	{ "@Cat.Shadows", "@ShadowsExteriors, @ContactHardening, @CloudShadows, @ShadowsInteriors, @VolumetricClouds, Shaders.VolumetricClouds.Main:Shadows, "
-		"Shaders.ShadowsExteriors.Main, Shaders.ShadowsExteriors.ScreenSpace, Shaders.ShadowsExteriors.SSShadows, Shaders.ShadowsExteriors.TerrainShadows, Shaders.ShadowsExteriors.RT, "
-		"Shaders.ContactHardening.Main, Shaders.CloudShadows.Main, Shaders.ShadowsInteriors.Main, Shaders.ShadowsInteriors.Forward, "
-		"Shaders.ShadowsInteriors.Atlas, Shaders.ShadowsInteriors.RT" },
 	{ "@Cat.Sky", "@Sky, @VolumetricClouds, @VolumetricFog, @VolumetricLight, @GodRays, @SunGlare, @Sandstorm, @HeatHaze, @DustMotes, "
 		"Shaders.Sky.Main, Shaders.Sky.Physical, Shaders.Sky.Clouds, Shaders.VolumetricClouds.Main, Shaders.VolumetricFog.Main, Shaders.VolumetricFog.Night, "
 		"Shaders.VolumetricFog.Interiors, Shaders.VolumetricLight.Main, Shaders.VolumetricLight.Night, Shaders.GodRays.Main, Shaders.GodRays.Coloring, "
@@ -7960,45 +6269,37 @@ static const CategoryScope kCategoryScopes[] = {
 	{ "@Cat.Weather", "@Precipitations, @Snow, @SnowAccumulation, @WetnessEffects, @Puddles, @WetWorld, @Water, @Underwater, @WaterLens, "
 		"Shaders.Precipitations.Main, Shaders.Snow.Main, Shaders.SnowAccumulation.Main, Shaders.WetnessEffects.Main, Shaders.WetnessEffects.Raindrops, "
 		"Shaders.WetnessEffects.HudRaindrops, Shaders.Puddles.Main, Shaders.WetWorld.Main, Shaders.Water.Default, Shaders.Water.Interiors, "
-		"Shaders.Water.Placed, Shaders.WaterLens.Main, Main.Main.Quality:GearWeather, Main.Main.Quality:GearWeatherStrength, "
-		"Main.Main.Quality:GearWeatherFrost, Main.Main.Quality:GearWeatherSand, Main.Main.Quality:GearWeatherWet, Main.Main.Quality:GearWeatherMud, "
-		"Main.Main.Quality:GearWeatherSpeed, Main.Main.Quality:GearWeatherSkin, Main.Main.Quality:GearWeatherScale, Main.Main.Quality:GearWeatherForce" },	// test4: + the gear weather card
-	{ "@Cat.Ground", "@Terrain, @WorldSurface, @POM, @Grass, @Plants, @Foliage, Shaders.WorldSurface.Main, Shaders.WorldSurface.Dust, "
-		"Shaders.WorldSurface.Rust, Shaders.WorldSurface.Waterline, Shaders.WorldSurface.Moss, Shaders.Terrain.Blending, Shaders.Terrain.Variation, Shaders.Terrain.Macro, "
+		"Shaders.Water.Placed, Shaders.WaterLens.Main" },
+	{ "@Cat.Ground", "@Terrain, @POM, @Grass, @Plants, @Foliage, Shaders.Terrain.Blending, Shaders.Terrain.Variation, Shaders.Terrain.Macro, "
 		"Shaders.Terrain.Parallax, Shaders.Terrain.Displacement, Shaders.POM.Main, Shaders.POM.Displacement, Shaders.Grass.Main, Shaders.Grass.GPUGrass, "
 		"Shaders.Grass.Wind, Shaders.Grass.Interaction, Shaders.Plants.Wind, Shaders.Foliage.Main" },
 	{ "@Cat.Characters", "@Skin, @Cloth, @PipboyFit, @HandBlood, Shaders.Skin.Main, Shaders.Skin.Scattering, Shaders.Skin.Interiors, Shaders.Cloth.Main, "
 		"Shaders.Cloth.Interiors, Shaders.PipboyFit.Main, Shaders.HandBlood.Main" },
 	{ "@Cat.Camera", "@Tonemapping, @Exposure, @LocalExposure, @HDR, @Bloom, @BloomLegacy, @LUT, @Coloring, @ImageAdjust, @Lens, @DepthOfField, "
-		"@MotionBlur, @Cinema, @Bodycam, @LowHF, @Dream, Shaders.Tonemapping.Main, Shaders.Tonemapping.Interiors, Shaders.Tonemapping.Night, "
+		"@MotionBlur, @Cinema, @Bodycam, @LowHF, Shaders.Tonemapping.Main, Shaders.Tonemapping.Interiors, Shaders.Tonemapping.Night, "
 		"Shaders.Exposure.Main, Shaders.Exposure.Interiors, Shaders.Exposure.Night, Shaders.LocalExposure.Main, Shaders.HDR.Main, Shaders.Bloom.Main, "
 		"Shaders.Bloom.Night, Shaders.Bloom.Interiors, Shaders.BloomLegacy.Exteriors, Shaders.BloomLegacy.Interiors, Shaders.LUT.Main, "
 		"Shaders.Coloring.Default, Shaders.ImageAdjust.Main, Shaders.ImageAdjust.Night, Shaders.ImageAdjust.Interiors, Shaders.Lens.Main, "
 		"Shaders.Lens.Night, Shaders.Lens.Interiors, Shaders.DepthOfField.FirstPersonView, Shaders.DepthOfField.ThirdPersonView, "
 		"Shaders.MotionBlur.FirstPersonView, Shaders.MotionBlur.ThirdPersonView, Shaders.Cinema.Main, Shaders.Bodycam.Main, Shaders.Bodycam.Night, "
-		"Shaders.Bodycam.Interiors, Shaders.LowHF.Main, Shaders.Dream.Main" },
+		"Shaders.Bodycam.Interiors, Shaders.LowHF.Main" },
 	{ "@Cat.AA", "Main.Main.ReducedQuality:FXAA, @SMAA, @TAA, @Sharpening, @DitherBuster, @SkyDither, Shaders.TAA.FSR, Shaders.TAA.DLSS, "
 		"Shaders.TAA.Main, Shaders.TAA.Cutouts, Shaders.SMAA.Main, Shaders.Sharpening.Main, Shaders.Sharpening.Interiors, Shaders.DitherBuster.Main, "
 		"Shaders.SkyDither.Main" },
-	{ "@Cat.Particles", "@Particles, @GPUParticles, Shaders.Particles.Main, Shaders.GPUParticles.Main, Main.GunFX" },
-};	// (the Ray tracing category is the Ray tracing page: kRtTabId)
+};
 
-// Quick settings: its rows besides the AA and AO / sky / bounce light pickers (the ray tracing ones only with the DXVK fork).
+// Quick settings: its rows besides the AA and AO / sky / bounce light pickers.
 static const char* const kScopeQuickPage = "Main.Main.Misc:RenderEffects, Main.Main.Quality:DeferredRenderer, Main.Main.Quality:MaxQuality, "
 	"Shaders.TAA.FSR:RenderScale, Shaders.TAA.DLSS:RenderScale";
-static const char* const kScopeQuickPageRt = "Main.Main.RayTracing:RTInteriors, Main.Main.RayTracing:RTExteriors, Main.Main.RayTracing:PTRealtime, "
-	"Main.Main.RayTracing:PTRealtimeLevel, Main.Main.RayTracing:PTStandDownRT";
 
 // AO & bounce light: its tuning blocks, all modes together (each mode shows its own).
 static const std::vector<VisualItem> kAoPageItems = {
 	{ "Shaders.AmbientLight.Main", "OcclusionStrength, Radius, DrawDistance, DarkestOcclusion, BrightnessFade, ComputeGIStrength, ComputeGIQuality, "
-		"ComputeGIThickness, ComputeGIThinOcclusion, SunGI, RoomGI, AmbientReplace, AmbientFloor, AmbientReplaceInterior, AmbientFloorInterior, "
+		"ComputeGIThickness, ComputeGIThinOcclusion, SunGI, "
 		"GridBounce, GridLamps, GridSpread, GridColour", nullptr },
 	{ "Shaders.AmbientOcclusion.Exteriors", "Enabled, StrengthMultiplier, Range, ClampStrength, LumThreshold", nullptr },
 	{ "Shaders.AmbientOcclusion.Interiors", "Enabled, StrengthMultiplier, Range, ClampStrength, LumThreshold", nullptr },
 	{ "Shaders.AmbientOcclusion.GTAO", "Enabled, MaxRadius", nullptr },
-	{ "Shaders.AmbientOcclusion.RT", "RayCount, Distance, OcclusionOnD3D9, SkyRays, SkyDistance, GIStrength, GIDistance, GISky, SkyMissSH, GIAmbient, "
-		"RadianceCache, CacheExteriors, GIStrengthNight, GIStrengthInterior, GlowGI, GlowDirect", nullptr },
 	{ "Shaders.AmbientOcclusion.Skylighting", "Strength, Distance, Reflections", nullptr },
 	{ "Shaders.BounceLight.Main", "Strength, Radius, BlurRadius, QuarterResolution, Temporal", nullptr },
 };
@@ -8012,7 +6313,6 @@ static const std::vector<VisualItem> kDebugPageExtras = {
 	{ "@effect", "Debug", nullptr },
 	{ "Main.Develop.Main", "DebugMode, GpuDebugLabels, DebugVar1, DebugVar2, DebugVar3, DebugVar4", nullptr },
 	{ "Main.Develop.PixelInspector", "Enabled, X, Y, LogEvery", nullptr },
-	{ "Main.GunFX.Volume", "Debug", nullptr },
 	{ "Main.Main.Misc", "PassFamilyView", nullptr },
 	{ "Shaders.AmbientLight.Main", "DebugGIExposure", nullptr },
 	{ "Shaders.WetnessEffects.Debug", "WetnessOverride, PuddleOverride, RainOverride", nullptr },
@@ -8036,17 +6336,12 @@ static bool NewPageHas(const std::string& section, const std::string& key) {
 static void TreeTrail(const std::string& section, const std::string& key, std::vector<std::string>& trail) {
 	for (const PageAttach& a : kPageAttaches)	// drawn inside its host's page
 		if (section == a.Section) return TreeTrail(a.Host, key, trail);
-	if (IsRtSection(section)) { trail = { "Shaders", section }; return; }	// a row of the Ray tracing pages (their overview: below)
-	const EffectGroup* gun = GunPageGroup();
-	if (gun && section.compare(0, 11, "Main.GunFX.") == 0) { trail = { "Shaders", gun->Page }; return; }	// the Gun effects page
 	if (section == "Main.Main.Quality" && IsDeferredQualityKey(key.c_str())) { trail = { "Main", "Main.Main", kDeferredTabId }; return; }
 	if (section.compare(0, 8, "Shaders.") == 0) {
 		const size_t dot = section.find('.', 8);
 		const std::string effect = section.substr(8, dot == std::string::npos ? std::string::npos : dot - 8);
 		for (const MenuMove& m : kMenuMoves)
 			if (effect == m.name) { trail = { "Shaders", std::string("Shaders.") + m.under, "Shaders." + effect + ".Main" }; return; }
-		for (const MenuNest& n : kMenuNests)
-			if (effect == n.name) { trail = { "Shaders", std::string("Shaders.") + n.under, "Shaders." + effect }; return; }
 	}
 	// Every section above it, down to its own page. A switch's section (Status) is drawn on its effect's row; a section the sidebar
 	// leaves out takes the whole trail with it.
@@ -8075,26 +6370,19 @@ static void MarkSidebarRows() {
 		const std::string& section = unsaved.first;
 		for (const auto& entry : unsaved.second) {
 			const std::string& key = entry.first;
-			// A key with no row is drawn nowhere, but for the LUT pickers and the RT master switches (on the Ray tracing page only)
+			// A key with no row is drawn nowhere, but for the LUT pickers
 			const bool rowless = ShouldHideKey(key.c_str());
-			if (rowless && !KeyInList("DayLUT, NightLUT, InteriorLUT, RTInteriors, RTExteriors", key.c_str())) continue;
+			if (rowless && !KeyInList("DayLUT, NightLUT, InteriorLUT", key.c_str())) continue;
 			std::vector<std::string> trail;
-			if (!(rowless && section == "Main.Main.RayTracing")) TreeTrail(section, key, trail);
-			bool rt = IsRtSection(section);
-			for (const RtSharedBlock& b : kRtSharedBlocks)
-				for (const VisualItem& item : b.Source->Items) rt = rt || VisualItemHas(item, section, key);
-			if (rt) trail.insert(trail.end(), { "Shaders", kRtTabId });
+			TreeTrail(section, key, trail);
 			const bool aoPickers = ScopeHas(kScopeAoMode, section, key) || ScopeHas(kScopeSkyMode, section, key) || ScopeHas(kScopeGiMode, section, key);
 			bool ao = aoPickers;
 			for (const VisualItem& item : kAoPageItems) ao = ao || VisualItemHas(item, section, key);
 			if (ao) trail.insert(trail.end(), { "Shaders", kAoTabId });
-			if (aoPickers || ScopeHas(kScopeAaMode, section, key) || ScopeHas(kScopeQuickPage, section, key) ||
-					(DxvkCompute::Available() && ScopeHas(kScopeQuickPageRt, section, key)))
+			if (aoPickers || ScopeHas(kScopeAaMode, section, key) || ScopeHas(kScopeQuickPage, section, key))
 				trail.push_back(kQuickTabId);
 			if (DevOptionsShown() && VisualItemHas(kDeferredPageSunKeys, section, key)) trail.insert(trail.end(), { "Main", "Main.Main", kDeferredTabId });
 			if (DebugPageHas(section, key)) trail.insert(trail.end(), { "Main", "Main.Main", kDebugTabId });
-			if (ScopeHas(kScopeUnderDev, section, key)) trail.push_back(kUnderDevTabId);
-			if (ScopeHas(kScopeGearWeather, section, key)) trail.insert(trail.end(), { "Shaders", kGearWeatherTabId });
 			for (const CategoryScope& c : kCategoryScopes) if (ScopeHas(c.Scope, section, key)) trail.push_back(c.Id);
 			for (const std::string& row : trail) s_markedRows.insert(row);
 		}
@@ -8122,25 +6410,11 @@ static void DrawQuickSettingsEntry() {
 	ImGui::PopID();
 }
 
-// "Under Development" right below Quick settings.
-static void DrawUnderDevelopmentEntry() {
-	const bool shown = gMenu.page == kUnderDevTabId;
-	ImGui::PushID(kUnderDevTabId);
-	ImGui::PushStyleColor(ImGuiCol_Text, MenuSkin::Heading(shown ? 0.25f : 0.0f));
-	if (ImGui::Selectable("Under Development", shown)) gMenu.page = kUnderDevTabId;
-	MenuWidgets::MarkLastItem("Under Development", SidebarMarked(kUnderDevTabId));
-	ImGui::PopStyleColor();
-	if (ImGui::IsItemHovered())
-		ImGui::SetTooltip("Experimental features currently in active development: GearWeather, WorldSurface, MaterialSSS, and RealSunPath/SunSheen.");
-	ImGui::PopID();
-}
-
 static void RenderSidebar() {
 	RenderSearchBox();	// UNOFFICIAL 2026-10-25: menu search
 	if (SearchActive()) return RenderSearchSidebar();
 	ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f));
 	DrawQuickSettingsEntry();
-	DrawUnderDevelopmentEntry();
 
 	// The skin's IndentSpacing is 0 (the pages indent their own groups): the sidebar's folds get a small step per level
 	ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing, ImGui::GetFontSize());
@@ -8954,12 +7228,6 @@ static void DrawViewMenu() {
 	if (ImGui::IsItemHovered())
 		ImGui::SetTooltip("Puts every Developer options setting, and every internal setting the menu never shows, back to its\n"
 			"default. Your other settings stay. It asks first and says how many it reset.");
-	// UNOFFICIAL 2026-11-12 (core/PtApplies.h): the notes that say what each effect does while path tracing replaces the scene
-	if (ImGui::MenuItem("Path tracing notes", nullptr, gMenu.ptNotes)) {
-		gMenu.ptNotes = !gMenu.ptNotes;
-		TheSettingManager->SetSetting("Main.Menu.Developer", "PathTracingNotes", gMenu.ptNotes);
-		TheSettingManager->LoadSettings();
-	}
 	if (ImGui::IsItemHovered())
 		ImGui::SetTooltip("While path tracing replaces the scene, say what each effect still does: a line at the top of its\n"
 			"page, a tag beside its name in the effects list, and the whole list on the Ray tracing page.\n"
@@ -9268,7 +7536,6 @@ static void DrawMenuFrame() {
 	gMenu.devOptions = TheSettingManager->GetSettingI("Main.Menu.Developer", "DeveloperOptions") != 0;	// UNOFFICIAL 2026-10-25
 	gMenu.advanced = TheSettingManager->GetSettingI("Main.Menu.Developer", "AdvancedSettings") != 0;	// 2026-11-05
 	gMenu.showInternal = TheSettingManager->GetSettingI("Main.Menu.Developer", "ShowInternal") != 0;	// UNOFFICIAL 2026-11-12 (the file's key)
-	gMenu.ptNotes = TheSettingManager->GetSettingI("Main.Menu.Developer", "PathTracingNotes") != 0;	// UNOFFICIAL 2026-11-12 (View > Path tracing notes)
 	MenuTools::FrameUpdate();
 	if (MenuTools::ScreenshotMode) return;
 	PixelInspector::DrawUI();	// UNOFFICIAL 2026-10-26: [Main.Develop.PixelInspector] / shader counters window (only while one is on)

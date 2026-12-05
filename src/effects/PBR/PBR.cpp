@@ -55,7 +55,7 @@ void PBRShaders::SetFirstPersonWeapon(IDirect3DDevice9* Device, bool isWeapon) {
 		Constants.Metal.x = MetalSettings.FirstPerson;
 		Constants.Metal.y = MetalSettings.GreyMetal;
 		const ReflectionsEffect* refl = TheShaderManager ? TheShaderManager->Effects.Reflections : nullptr;
-		const float handoff = refl && refl->WeaponReflectionsActive() ? (1.0f - std::clamp(refl->Settings.RtWeapon * 0.7f, 0.0f, 0.85f)) : 1.0f;
+		const float handoff = refl && refl->WeaponReflectionsActive() ? (1.0f - std::clamp(refl->Settings.Weapon * 0.7f, 0.0f, 0.85f)) : 1.0f;
 		Constants.MetalLook.z = MetalSettings.Reflections * reflectivity * handoff;
 	} else {
 		Constants.Metal.x = MetalSettings.World;
@@ -326,18 +326,9 @@ void PBRShaders::UpdateConstants() {
 			match ? 1.0f : 0.0f);
 	}
 
-	// UNOFFICIAL 2026-10-29 ShadowContrast (ObjectTemplate.hlsl), live once compiled in: indoors only (the lamp shadows' world).
-	{
-		static bool logged = false;
-		const float strength = std::clamp(TheSettingManager->GetSettingF("Shaders.ShadowsInteriors.Forward", "ShadowContrast"), 0.0f, 1.0f);
-		if (!logged) {
-			logged = true;
-			Logger::Log("UNOFFICIAL ShadowContrast: %s", ShadowContrastCompiledIn() ? "compiled into the one-pass lamp shader (ManyLampsOnePass / the six-lamp pass); live" :
-				"off (0 at startup: not compiled in; above 0 needs a restart the first time)");
-		}
-		Constants.ShadowContrast.x = ShadowContrastCompiledIn() && !TheShaderManager->GameState.isExterior ? strength : 0.0f;
-		CapturedNormals::ContrastStrength = Constants.ShadowContrast.x;	// the game's added lamp passes: MaterialBuffer + a step after the list
-	}
+	// ShadowContrast (ObjectTemplate.hlsl): off, no lamp shadows (PBR.h ShadowContrastCompiledIn)
+	Constants.ShadowContrast.x = 0.0f;
+	CapturedNormals::ContrastStrength = 0.0f;
 
 	// UNOFFICIAL TrimLampPasses (ObjectTemplate.hlsl DIFFUSE / POINT passes), live.
 	Constants.LampPassTrim.x = TheSettingManager->SettingsMain.Main.TrimLampPasses ? 1.0f : 0.0f;

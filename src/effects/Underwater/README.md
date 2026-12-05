@@ -1,5 +1,8 @@
 # Underwater effect spec
 
+**Native D3D9 fork (2026-11-28): no shadows.** The shadow effects (ShadowsExteriors, ShadowsInteriors, SunFar, PointShadows, CloudShadows, ContactHardening) are gone from this build. The shadow map binding is OrthoMap::NoShadowTexture (1x1, the old shadows-off clear value).
+
+
 Status 2026-11-02 (branch claude/rw3-lens): the D3D9 effect `src/hlsl/NewVegas/Effects/Underwater.fx.hlsl` and the four Vulkan passes (`Compute/UnderwaterGodrays.frag`, `UnderwaterBlur.frag`, `UnderwaterWater.frag`, `UnderwaterDistortion.frag`, shared `Underwater.glsl`) were written fresh from this spec. The text below describes the new shader. Fixed from the old one: caustic projection plane (now the water surface height, TESR_WaterSettings x, not the underwater flag z: open question 1); sun vertical component guarded (open question 3); no horizontal-view division (open question 4). TESR_FogColor is no longer declared (it was never used; open question 7). Not changed: the settings, the pass order, the wobble clock (open question 2).
 
 Source read: `the source tree` (read only). Covers the D3D9 effect, its Vulkan (Vegas Shaders DXVK) port, and the settings it reads.

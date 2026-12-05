@@ -7,15 +7,13 @@
 #include "TemporalBackbone.h"	// UNOFFICIAL 2026-11-01 the temporal backbone (TESR_FrameNoise, [Main.Main.Quality] SharedNoise)
 #include "AlphaHash.h"	// UNOFFICIAL 2026-11-03 SmoothCutouts (TESR_AlphaHash)
 #include "Diagnostics.h"	// UNOFFICIAL 2026-11-01 the report burst's VL stages (Diagnostics::VLCapturing)
-#include "LampVisibility.h"	// UNOFFICIAL 2026-10-30 VisibleRanking
 #include "PortalVisibility.h"	// UNOFFICIAL 2026-11-24 PortalVisibility (zero-cost visible-room lamp ranking)
 #include "BeatSeries.h"	// UNOFFICIAL 2026-11-11 the beat detector's per-frame series
 #include "FlickerWatch.h"	// UNOFFICIAL 2026-10-23 test only
 #include "GpuProfiler.h"
 #include "PixelInspector.h"	// UNOFFICIAL 2026-10-26 (debugging tool)
 #include "Diagnostics.h"	// UNOFFICIAL 2026-11-01 the flash detector's stage probes (StageMark)
-#include "PointShadowSlots.h"
-#include "PointShadowForward.h"
+#include "GamePass.h"	// the game's render pass record (was PointShadowForward.h)
 #include "DeferredLamps.h"	// UNOFFICIAL 2026-10-31 DeferredLamps (the deferred records)
 #include "DeferredDepth.h"	// UNOFFICIAL 2026-11-14 DeferredDepth
 #include "DeferredSun.h"	// UNOFFICIAL 2026-11-14 DeferredSun
@@ -25,16 +23,11 @@
 #include "DeferredFirstPerson.h"	// UNOFFICIAL 2026-11-15 first person through the deferred renderer (+ GearWeather)
 #include "WorldSurface.h"	// UNOFFICIAL 2026-11-24 world-space detail & weathering over deferred objects & terrain
 #include "DeferredTransparents.h"	// UNOFFICIAL 2026-11-15 forward+ for the blended list
-#include "CapsuleShadows.h"	// UNOFFICIAL 2026-10-31 CapsuleShadows (INTERIOR-SHADOWS-MODERN steps 2-3)
 #include "BackDepth.h"	// UNOFFICIAL 2026-10-31 BackDepth (ROOT-ASSUMPTIONS-PLAN B3)
 #include "EffectPrecompile.h"	// UNOFFICIAL 2026-10-28 the effects compiled in parallel at startup
-#include "LampFixtures.h"
 #include "EffectSelfTest.h"
 #include "../effects/GpuParticles/GpuParticles.h"	// UNOFFICIAL 2026-10-26 (NVR DXVK 1.5-particles)
-#include "SunDepthFit.h"	// UNOFFICIAL 2026-10-27 FitToDepth
 #include "../effects/CoverMap/CoverMap.h"	// UNOFFICIAL 2026-10-27 Persistent wetness and snow
-#include "RtCore.h"	// UNOFFICIAL 2026-10-28 (NVR DXVK) the ray tracing core
-#include "RtSunShadows.h"	// UNOFFICIAL 2026-10-28 RT sun shadows
 #include "Upscaler.h"	// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction (RayReconstructionFrameBegin)
 #include "EffectChain.h"	// UNOFFICIAL 2026-11-02 the post-process chain as step tables
 #include "ScopeOverlay.h"	// UNOFFICIAL 2026-11-12 [Main.Main.Scope] (its settings, read below)
@@ -43,8 +36,7 @@
 #include "ShaderFallback.h"	// UNOFFICIAL 2026-11-12 ShaderFallback (the family's members loaded again after a drop)
 #include "GameShaderPairs.h"	// UNOFFICIAL 2026-11-13 [Main.Main.Misc] GameShaderPairCheck / GameShaderPairRepair (its settings, read below)
 #include "ShelvedEffects.h"	// UNOFFICIAL 2026-11-16 BloodFlow and DustMotes are left out of release builds
-#include "ShaderPrecompile.h"	// UNOFFICIAL 2026-11-16 fast-restart (LateInteriors: the workers' jobs still running)
-#include "LateInteriors.h"	// UNOFFICIAL 2026-11-16 fast-restart
+#include "ShaderPrecompile.h"	// UNOFFICIAL 2026-11-16 fast-restart
 #include <unordered_map>	// UNOFFICIAL 2026-10-27 RenderScale v2 (RenderRect::RescaleRegistered)
 extern D3DXVECTOR4 NvrGameMultisample;	// UNOFFICIAL 2026-11-04 Hooks/Settings.cpp (TESR_GameMultisample)
 
@@ -98,6 +90,11 @@ void ShaderManager::Initialize() {
 
 	// initializing the list of effect names
 	EffectPrecompile::Start();	// UNOFFICIAL 2026-10-28 ParallelShaderCompile: every effect prepared on worker threads; each LoadEffect waits for its own
+	// Native D3D9 fork (2026-11-28): the top-down ortho map (core/OrthoMap.h), what is left of ShadowsExteriors: before the effects that read it.
+	sm->Ortho = new OrthoMap();
+	sm->Ortho->UpdateSettings();
+	sm->Ortho->RegisterConstants();
+	sm->Ortho->RegisterTextures();
 	EnrollEffect<AvgLumaEffect>(sm, sm->Effects.AvgLuma);
 	EnrollEffect<SkyViewEffect>(sm, sm->Effects.SkyView);
 	EnrollEffect<AmbientLightEffect>(sm, sm->Effects.AmbientLight);
@@ -123,12 +120,6 @@ void ShaderManager::Initialize() {
 	EnrollEffect<RainEffect>(sm, sm->Effects.Rain);
 	EnrollEffect<SharpeningEffect>(sm, sm->Effects.Sharpening);
 	EnrollEffect<BounceLightEffect>(sm, sm->Effects.BounceLight);
-	EnrollEffect<ShadowsExteriorEffect>(sm, sm->Effects.ShadowsExteriors);
-	EnrollEffect<ShadowsInteriorsEffect>(sm, sm->Effects.ShadowsInteriors);
-	EnrollEffect<PointShadowsEffect>(sm, sm->Effects.PointShadows);
-	EnrollEffect<PointShadows2Effect>(sm, sm->Effects.PointShadows2);
-	EnrollEffect<SunShadowsEffect>(sm, sm->Effects.SunShadows);
-	EnrollEffect<SunFarEffect>(sm, sm->Effects.SunFar);	// UNOFFICIAL 2026-10-19
 	EnrollEffect<SpecularEffect>(sm, sm->Effects.Specular);
 	EnrollEffect<SnowEffect>(sm, sm->Effects.Snow);
 	// UNOFFICIAL 2026-10-27 Persistent wetness and snow (CoverMap.h): the cover map WetWorld and SnowAccumulation read when their
@@ -165,7 +156,6 @@ void ShaderManager::Initialize() {
 	sm->Effects.DustMotes = nullptr;	// never created: the chain steps and every reader skip a null slot
 	Logger::Log("%s", ShelvedEffects::LogLine());
 	TheSettingManager->GetSettingI(ShelvedEffects::kSettingSections[0], "Enabled");	// (reads as 0; notes whether the saved file had it on)
-	if (ShelvedEffects::SavedOn) Logger::Log("Capsule shadows ([Shaders.ShadowsInteriors.Capsules] Enabled) are not part of this release (work in progress): left off although your settings file has them on; the setting is kept as it is.");
 	TheSettingManager->GetSettingI("Main.Main.Quality", "DistantLand");
 	TheSettingManager->GetSettingI("Main.Main.Quality", "DistantLandSuppressVanilla");
 	if (ShelvedEffects::DistantLandSavedOn) Logger::Log("Distant Land ([Main.Main.Quality] DistantLand) is shelved for this release: left off although your settings file has it on; the setting is kept as it is.");
@@ -197,7 +187,6 @@ void ShaderManager::Initialize() {
 		{ "TESR_OcclusionWorldViewProjTransform", (D3DXVECTOR4*)&sm->ShaderConst.OcclusionMap.OcclusionWorldViewProj },
 		{ "TESR_LightPosition", (D3DXVECTOR4*)&sm->LightPosition },
 		{ "TESR_LightColor", (D3DXVECTOR4*)&sm->LightColor },
-		{ "TESR_ExtraLights", (D3DXVECTOR4*)&sm->ExtraLights },	// UNOFFICIAL, GetNearbyLights
 		{ "TESR_SpotLightPosition", (D3DXVECTOR4*)&sm->SpotLightPosition },
 		{ "TESR_SpotLightColor", (D3DXVECTOR4*)&sm->SpotLightColor },
 		{ "TESR_SpotLightDirection", (D3DXVECTOR4*)&sm->SpotLightDirection },
@@ -481,7 +470,7 @@ template <typename T> void ShaderManager::RegisterShaderCollection(T** slot) {
  * Drops the cached texture pointer for a named sampler across EVERY loaded game shader.
  *
  * Counterpart to EffectRecord's per-effect ClearSampler. Call both whenever a TESR_ texture
- * is released and recreated (see ShadowsExteriorEffect::RecreateTextures): each shader owns
+ * is released and recreated (see OrthoMap::ReleaseTextures): each shader owns
  * a private TextureRecord holding a raw IDirect3DTexture9*, which SetCT only re-resolves
  * when it is null. Miss one and it keeps sampling the released texture -- which the D3D9
  * device is usually still holding a reference to, so instead of failing it quietly returns
@@ -504,11 +493,9 @@ void ShaderManager::RegisterConstant(const char* constantName, D3DXVECTOR4* valu
 //  - TESR_ReciprocalResolution: the picture's size (the sky's view direction is rebuilt from the pixel: Includes/Sky.hlsl);
 //  - TESR_RenderScale: 1 (the picture is never drawn into a part of its target);
 //  - TESR_ViewSpaceLightDir / TESR_ScreenSpaceLightDir: the sun through this camera, as UpdateConstants makes them;
-//  - the sun shadow cascades, the ortho map, the cross-fade's old cascades and the character map: their matrices take positions
-//    relative to the camera they were drawn for, and their centres are relative to it too. Each is moved to this camera's position
-//    (T(this camera - that camera) x matrix, centre minus the same), exactly as ShadowManager moves a cascade it keeps for a frame.
-//    The maps themselves are the last drawn ones (the picture is drawn before the frame's own shadow maps): what they cover round the
-//    player is shaded in the picture, what lies past the last cascade behaves as it does in the main view at that distance.
+//  - the ortho map: its matrix takes positions relative to the camera it was drawn for, and its centre is relative to it too. It is
+//    moved to this camera's position (T(this camera - that camera) x matrix, centre minus the same). The map itself is the last drawn
+//    one (the picture is drawn before the frame's own maps).
 // Everything is saved first and put back as it was by EndExtraCamera (plain copies: the main frame's values are bit-identical). The
 // caller forces the next shader bind to upload again after each call (Render.cpp ForcePixelConstants / ForceVertexConstants): the
 // uploads pass ConstantFilter like any other, which compares them with what the device holds, so nothing stale is skipped.
@@ -517,15 +504,11 @@ void ShaderManager::RegisterConstant(const char* constantName, D3DXVECTOR4* valu
 // every screen-space buffer a shader reads by pixel position (soft particles' depth, terrain blending, the reflection buffer).
 namespace {
 	struct ExtraCameraSave {
-		bool						active = false, shadows = false;
+		bool						active = false, ortho = false;
 		RenderManager::CameraState	camera;
 		D3DXVECTOR4					reciprocal, viewLight, screenLight, renderScale;
-		D3DXMATRIX					cascade[5];
-		D3DXVECTOR4					centre[5];
-		D3DXMATRIX					oldCascade[4];
-		D3DXVECTOR4					oldCentre[4];
-		D3DXMATRIX					character;
-		D3DXVECTOR4					characterCentre;
+		D3DXMATRIX					orthoMatrix;
+		D3DXVECTOR4					orthoCentre;
 	};
 	ExtraCameraSave ExtraSave;
 
@@ -563,29 +546,14 @@ bool ShaderManager::BeginExtraCamera(NiCamera* camera, UINT width, UINT height, 
 	D3DXVec4Transform(&ShaderConst.ViewSpaceLightDir, &ShaderConst.SunDir, &TheRenderManager->ViewMatrix);
 	D3DXVec4Normalize(&ShaderConst.ViewSpaceLightDir, &ShaderConst.ViewSpaceLightDir);
 
-	ShadowsExteriorEffect* shadows = Effects.ShadowsExteriors;
-	s.shadows = shadows != nullptr;
-	if (shadows) {
+	s.ortho = Ortho != nullptr;
+	if (Ortho) {
 		const NiPoint3& at = camera->m_worldTransform.pos;
 		const D3DXVECTOR3 eye(at.x, at.y, at.z);
-		for (int i = ShadowsExteriorEffect::MapNear; i <= ShadowsExteriorEffect::MapOrtho; i++) {
-			ShadowsExteriorEffect::ShadowMapSettings& map = shadows->ShadowMaps[i];
-			s.cascade[i] = map.ShadowCameraToLight;
-			s.centre[i] = map.ShadowMapCascadeCenterRadius;
-			MoveCameraRelative(map.ShadowCameraToLight, map.ShadowMapCascadeCenterRadius, map.CameraTranslation, eye);
-		}
-		// The cross-fade's old cascades were set relative to the main camera of the last frame: the near cascade's camera position
-		// is that one (ShadowManager sets it every frame, drawn or kept).
-		const D3DXVECTOR3 mainEye = shadows->ShadowMaps[ShadowsExteriorEffect::MapNear].CameraTranslation;
-		for (int i = 0; i < 4; i++) {
-			s.oldCascade[i] = shadows->Constants.OldCameraToLight[i];
-			s.oldCentre[i] = shadows->Constants.OldCenter[i];
-			MoveCameraRelative(shadows->Constants.OldCameraToLight[i], shadows->Constants.OldCenter[i], mainEye, eye);
-		}
-		s.character = shadows->Constants.CharacterCameraToLight;
-		s.characterCentre = shadows->Constants.CharacterCenter;
-		if (shadows->Constants.CharacterData.w > 0.0f)	// (0: the map is not read: the first-person pass leaves it so)
-			MoveCameraRelative(shadows->Constants.CharacterCameraToLight, shadows->Constants.CharacterCenter, shadows->CharacterMap.CameraTranslation, eye);
+		ShadowMapSettings& map = Ortho->Map;
+		s.orthoMatrix = map.ShadowCameraToLight;
+		s.orthoCentre = map.ShadowMapCascadeCenterRadius;
+		MoveCameraRelative(map.ShadowCameraToLight, map.ShadowMapCascadeCenterRadius, map.CameraTranslation, eye);
 	}
 	return true;
 }
@@ -599,18 +567,9 @@ void ShaderManager::EndExtraCamera() {
 	ShaderConst.ViewSpaceLightDir = s.viewLight;
 	ShaderConst.ScreenSpaceLightDir = s.screenLight;
 	TAAEffect::RenderScaleConstant = s.renderScale;
-	ShadowsExteriorEffect* shadows = Effects.ShadowsExteriors;
-	if (!s.shadows || !shadows) return;
-	for (int i = ShadowsExteriorEffect::MapNear; i <= ShadowsExteriorEffect::MapOrtho; i++) {
-		shadows->ShadowMaps[i].ShadowCameraToLight = s.cascade[i];
-		shadows->ShadowMaps[i].ShadowMapCascadeCenterRadius = s.centre[i];
-	}
-	for (int i = 0; i < 4; i++) {
-		shadows->Constants.OldCameraToLight[i] = s.oldCascade[i];
-		shadows->Constants.OldCenter[i] = s.oldCentre[i];
-	}
-	shadows->Constants.CharacterCameraToLight = s.character;
-	shadows->Constants.CharacterCenter = s.characterCentre;
+	if (!s.ortho || !Ortho) return;
+	Ortho->Map.ShadowCameraToLight = s.orthoMatrix;
+	Ortho->Map.ShadowMapCascadeCenterRadius = s.orthoCentre;
 }
 
 
@@ -756,10 +715,6 @@ void ShaderManager::UpdateConstants() {
 		cutCamera = camera;
 		cutInterior = interior;
 		cutKnown = true;
-		// UNOFFICIAL 2026-11-15 RT master switches ([Main.Main.RayTracing] RTInteriors / RTExteriors, RtCore::Gated): the frame's gate, from
-		// the same interior test as everything else here. A gate that changes with the helper up (a switch flipped in place; a door is a cut
-		// already) makes this frame a camera cut, so the traced histories and their raster twins' start over instead of blending old frames.
-		if (RtCore::UpdateGate(!interior)) cameraCutThisFrame = true;
 	}
 	GameState.isCellChanged = cellChangedThisFrame;
 	GameState.isCameraCut = cameraCutThisFrame;
@@ -1048,6 +1003,7 @@ void ShaderManager::UpdateConstants() {
 	if (TheSettingManager->SettingsChanged) {
 		for (const auto& entry : EffectsNames) (*entry.second)->UpdateSettings();
 		for (const auto& entry : ShaderNames) (*entry.second)->UpdateSettings();
+		if (Ortho) Ortho->UpdateSettings();
 		sunAmount.w = TheSettingManager->GetSettingF("Shaders.Sky.Main", "GlareStrength");
 		updateClock.LogTime("ShaderManager::UpdateSettings for shaders & effects");
 	}
@@ -1072,7 +1028,7 @@ void ShaderManager::UpdateConstants() {
 	// (AmbientOcclusion.h UpdateSkyConstants; with AmbientLight off as well the sky stays off, as before).
 	if (!Effects.AmbientOcclusion->Enabled) Effects.AmbientOcclusion->UpdateSkyConstants();
 	// UNOFFICIAL 2026-10-31 RT water: the water shaders' TESR_RTWaterData, the effect on or off (off: 0, the planar map).
-	if (Effects.Reflections) Effects.Reflections->UpdateWaterConstants();
+	if (Effects.Reflections) Effects.Reflections->UpdateForwardConstants();
 
 	// The skin, hair and grass shaders route their light and ambient terms through
 	// TESR_PBRData (see Shaders/Includes/PBRScale.hlsl) and render black at a zero scale, so
@@ -1084,12 +1040,9 @@ void ShaderManager::UpdateConstants() {
 	// loaded), there is no storm, and they sway exactly as the game's.
 	if (!Effects.Sandstorm->Enabled || !Effects.Sandstorm->Effect) Effects.Sandstorm->ClearWind();
 
-	// Constants other effects borrow while their owner is off: the underwater effect reads the water family's,
-	// the interior shadows the exterior shadows effect's (they share one settings block).
+	// Constants other effects borrow while their owner is off: the underwater effect reads the water family's.
 	WaterShaders* const water = Shaders.Water;
 	if (Effects.Underwater->Enabled && !water->Enabled) water->UpdateConstants();
-	ShadowsExteriorEffect* const sunShadows = Effects.ShadowsExteriors;
-	if (!sunShadows->Enabled && Effects.ShadowsInteriors->Enabled) sunShadows->UpdateConstants();
 
 	TheSettingManager->SettingsChanged = false;	// handled for this frame
 	updateClock.LogTime("ShaderManager::UpdateConstants");
@@ -1213,7 +1166,6 @@ void ShaderManager::ReloadShaders() {
 		for (NiD3DPixelShaderEx* s : pixel) { s->DisposeShader(); LoadShader(s); ps++; }
 	}
 	Logger::Log("RELOAD SHADERS: %u vertex and %u pixel shaders loaded again from their .hlsl", vs, ps);
-	RtCore::Restart("reloadshaders: it starts again with the Compute\\Rt .spv files as they are now");	// UNOFFICIAL 2026-11-02 (warm slot RT iterations)
 	timer.LogTime("ShaderManager::ReloadShaders");
 }
 
@@ -1326,250 +1278,8 @@ static void TouchCacheCopy(const char* sub, const char* name) {
 	CloseHandle(f);
 }
 
-// UNOFFICIAL 2026-11-16 fast-restart (docs/next/FAST-RESTART.md): a lit pixel shader's lamp-shadow records, moved out of LoadShader
-// (pixel) unchanged so LateInteriors can make them after the start: the Interior record (with its shorter levels, FitLevel / Refused /
-// ReadDropped, and the deferred records made from its overrides: DeferredLamps::LoadRecord, DeferredRenderer::LoadInterior,
-// DeferredTransparents::Load), then the RT ExteriorForward record made from the shader the game uses outdoors.
-static void LoadLampShadowRecords(NiD3DPixelShaderEx* pixel, const ShaderTemplate& tmpl) {
-	// UNOFFICIAL interior forward point-light shadows (PointShadowForward.h): the lit pixel shaders get an Interior record
-	// from their own source with INTERIOR_SHADOWS, the sun's code compiled out (it never runs indoors). Only with the
-	// setting on at startup; exteriors keep their records.
-	if (!pixel->ShaderProg[ShaderRecordType::Interior] && pixel->ShaderProg[ShaderRecordType::Default] &&
-		PointShadowForward::Eligible(pixel->Name, tmpl) &&
-		TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "Enabled")) {
-		// UNOFFICIAL 2026-10-20 (P82 tester): when the GPU refuses a record (too long), shorter ones in turn (PointShadowForward.hlsl
-		// POINT_SHADOW_FIT, each with its own cache folder; the first is the old one exactly, also what ShaderPrecompile makes), and
-		// PointShadowForward::FitLevel / Refused keep every object to what the shortest one loaded can do.
-		// UNOFFICIAL 2026-11-15 (docs/next/FD-NATIVEFIX.md, bench batch 8) a last level, only with the traced / capsule read compiled in
-		// (RtLampShadows::CompiledIn: CapsuleShadows on native, RT lamp shadows on the fork): the full filter WITHOUT that read (POINT_SHADOW_RT 0;
-		// POINT_SHADOW_S15_TAKEN: s15 stays the read's, the sixth lamp lit). On native with Capsules the six-lamp shiny records (SLS2034-2036)
-		// did not fit at any level with the read (4,038-5,120 slots, since 1.0.9 at least): the [ERROR] below set Refused, and that turned
-		// every lamp shadow map off for the session (forward AND the deferred passes: 0 atlas tiles). Without the read: 3,117-3,146 slots.
-		// Those objects then take people's lamp shadows from the maps (CapsuleShadows::DropActors is held off: RtLampShadows::ReadDropped).
-		static D3DXMACRO overrides[5][8] = {
-			{ { "INTERIOR_SHADOWS", "1" }, { "FORWARD_SHADOWS", "0" }, { "SUN_CROSSFADE", "0" }, { "CONTACT_HARDENING", "0" }, { NULL, NULL } },
-			{ { "INTERIOR_SHADOWS", "1" }, { "FORWARD_SHADOWS", "0" }, { "SUN_CROSSFADE", "0" }, { "CONTACT_HARDENING", "0" }, { "POINT_SHADOW_FIT", "1" }, { NULL, NULL } },
-			{ { "INTERIOR_SHADOWS", "1" }, { "FORWARD_SHADOWS", "0" }, { "SUN_CROSSFADE", "0" }, { "CONTACT_HARDENING", "0" }, { "POINT_SHADOW_FIT", "2" }, { NULL, NULL } },
-			{ { "INTERIOR_SHADOWS", "1" }, { "FORWARD_SHADOWS", "0" }, { "SUN_CROSSFADE", "0" }, { "CONTACT_HARDENING", "0" }, { "POINT_SHADOW_FIT", "3" }, { NULL, NULL } },
-			{ { "INTERIOR_SHADOWS", "1" }, { "FORWARD_SHADOWS", "0" }, { "SUN_CROSSFADE", "0" }, { "CONTACT_HARDENING", "0" }, { "POINT_SHADOW_RT", "0" }, { "POINT_SHADOW_S15_TAKEN", "1" }, { NULL, NULL } } };
-		// UNOFFICIAL 2026-10-21 LampFalloff (Includes/LampFalloff.hlsl): these records draw indoors only, so without [Shaders.PBR.LampFalloff]
-		// Interior they get no lamp shape (LAMP_FALLOFF_ON 1 = MatchEverywhere only, 0 = nothing): the six-lamp shaders stay as long as they
-		// were (SLS2035: 3592 slots with the user's settings; the shape takes it to ~3700, past what the GPU takes, and the next level).
-		static const bool lampFalloffOverride = [] {
-			const char* value = PBRShaders::LampFalloffInteriorDefine();
-			if (value) for (auto& level : overrides) for (auto& d : level) if (!d.Name) { d = { "LAMP_FALLOFF_ON", value }; break; }
-			return value != nullptr;
-		}();
-		(void)lampFalloffOverride;
-		static const char* const cache[5] = { "Interiors\\", "Interiors\\Fit1\\", "Interiors\\Fit2\\", "Interiors\\Fit3\\", "Interiors\\NoRtRead\\" };
-		static const char* const what[5] = { "", "the High/Ultra taps in a loop (the same shadows)",
-			"no High/Ultra: lamp shadow Quality is held at Medium for every object", "also no blocker search: contact hardening and LampSize are off for every object's lamp shadows",
-			"the full filter without the capsule / traced lamp shadow read: the objects drawn with it take people's lamp shadows from the shadow maps (DropActors held off)" };
-		const int levels = RtLampShadows::CompiledIn ? 5 : 4;
-		ShaderRecordPixel* record = nullptr;
-		int level = 0;
-		for (; level < levels && !record; level++) {
-			if (level) Logger::Log("UNOFFICIAL lamp shadows: %s with lamp shadows did not load; trying a shorter version (%d of %d: %s).", pixel->Name, level, levels - 1, what[level]);
-			record = (ShaderRecordPixel*)ShaderRecord::LoadShader(pixel->Name, NULL, tmpl, cache[level], overrides[level]);
-		}
-		if (record) {
-			if (--level == 4) {	// (2026-11-15) the full filter: FitLevel unchanged; the read is gone for this shader only
-				Logger::Log("[WARNING] UNOFFICIAL lamp shadows: %s loaded without the capsule / traced lamp shadow read (its other versions are too long for this GPU): "
-					"its objects keep their lamp shadow maps at the full filter and take people's shadows from the maps; CapsuleShadows' DropActors is held off.", pixel->Name);
-				RtLampShadows::ReadDropped = true;
-				EffectStatus::Level((std::string(pixel->Name) + " lamp shadows").c_str(), "no capsule / traced read (DropActors held off)", false);
-			}
-			else if (level) {
-				Logger::Log("UNOFFICIAL lamp shadows: %s with lamp shadows loaded at the shorter version %d (%s).", pixel->Name, level, what[level]);
-				if (level > PointShadowForward::FitLevel) PointShadowForward::FitLevel = level;
-				EffectStatus::Level((std::string(pixel->Name) + " lamp shadows").c_str(), what[level], false);	// UNOFFICIAL 2026-11-01 (REPORT / FLASH dumps)
-			}
-			record->PointShadowForward = true;
-			pixel->ShaderProg[ShaderRecordType::Interior] = record;
-			if (!level) DeferredLamps::LoadRecord(pixel, pixel->Name, tmpl, overrides[0], record);	// UNOFFICIAL 2026-10-31 DeferredLamps (the many-lamp family's deferred record)
-			DeferredRenderer::LoadInterior(pixel, pixel->Name, tmpl, overrides[0], record);	// UNOFFICIAL 2026-11-14 full deferred renderer 1 (LAMPS_DEFERRED 3; off: nothing)
-			DeferredTransparents::Load(pixel, pixel->Name, tmpl, overrides[0]);	// UNOFFICIAL 2026-11-15 forward+ for blended draws (LAMPS_DEFERRED 4; off: nothing)
-			PointShadowForward::CompiledIn = true;
-			PointShadowForward::CompiledCount++;
-		}
-		else {
-			Logger::Log("[ERROR] UNOFFICIAL lamp shadows: no version of %s with lamp shadows loads on this GPU. Forward lamp shadows are off: every object "
-				"uses the screen-space lamp shadows, as with [Shaders.ShadowsInteriors.Forward] Enabled off (the objects drawn with it would otherwise lose "
-				"their lamp shadows whenever enough lamps reach them).", pixel->Name);
-			PointShadowForward::Refused = true;
-			EffectStatus::Level((std::string(pixel->Name) + " lamp shadows").c_str(), "no version loads: forward lamp shadows OFF", false);	// UNOFFICIAL 2026-11-01
-		}
-	}
-	// UNOFFICIAL 2026-10-30 RT lamp shadows ExteriorForward: the same lit shaders get an outdoor record too, from the shader the game uses
-	// outdoors (the Exterior record's folder, else the default) with the lamps' traced shadows added (INTERIOR_SHADOWS + POINT_SHADOW_RT_ONLY:
-	// no cube-map code, the sun's code kept). Only with the RT lamp shadows and the switch on at startup; a refused one leaves that shader
-	// without outdoor lamp shadows (logged), the others keep theirs.
-	if (pixel->ShaderProg[ShaderRecordType::Interior] && pixel->ShaderProg[ShaderRecordType::Interior]->PointShadowForward &&
-		PointShadowForward::Eligible(pixel->Name, tmpl) &&
-		TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.RT", "Enabled") && TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.RT", "ExteriorForward")) {
-		// levels: every lamp; then (the skin shaders, SkinTemplate SKIN_PT_LAMPS) the first 2, the first 1 (SKIN2011 ran out of temp registers)
-		static D3DXMACRO exteriorLamps[3][4] = {
-			{ { "INTERIOR_SHADOWS", "1" }, { "POINT_SHADOW_RT_ONLY", "1" }, { NULL, NULL } },
-			{ { "INTERIOR_SHADOWS", "1" }, { "POINT_SHADOW_RT_ONLY", "1" }, { "SKIN_PT_LAMPS", "2" }, { NULL, NULL } },
-			{ { "INTERIOR_SHADOWS", "1" }, { "POINT_SHADOW_RT_ONLY", "1" }, { "SKIN_PT_LAMPS", "1" }, { NULL, NULL } } };
-		static const char* const exteriorCache[3] = { "ExteriorLamps\\", "ExteriorLamps\\Fit1\\", "ExteriorLamps\\Fit2\\" };
-		const bool customExterior = pixel->ShaderProg[ShaderRecordType::Exterior] != nullptr;
-		const bool skin = tmpl.Name && strstr(tmpl.Name, "SkinTemplate") == tmpl.Name;
-		// 2026-11-12 (Puddles room): a "failed last time" note in the cache (a fallback copy newer than the full one) counts only while it is
-		// also newer than the sources it was built from (the template and Includes\Wetness.hlsl / Includes\Skin.hlsl): after a shader
-		// change the full version is tried again (before, a stale dry copy kept 20 records dry after their water layer was made to fit).
-		auto newerThanSources = [&](const FILETIME& t) { return FallbackNewerThanSources(t, tmpl.Name, skin ? "Includes\\Skin.hlsl" : "Includes\\Wetness.hlsl"); };
-		ShaderRecordPixel* record = nullptr;
-		int exteriorLevel = 0;
-		// UNOFFICIAL 2026-11-09: the skin's many-lamp variants with 3+ lamps (SKIN2010 POINTS 4, SKIN2011 POINTS 3) never fit with every
-		// lamp shadowed outdoors (X4505, 32 temps, at both compile flags; offline template_compile with the user's toml). A failed compile
-		// is not cached, so trying them cost ~13 s at EVERY start (two shaders x the flow-control retry). They start at the 2-lamp level,
-		// which is what they always ended up with.
-		// (MANY only: SKIN2009, DIFFUSE with 3 lamps, fits with every lamp)
-		if (skin) {
-			bool many = false; int points = 0;
-			for (const D3DXMACRO& d : tmpl.Defines) {
-				if (d.Name && !strcmp(d.Name, "MANY")) many = true;
-				if (d.Name && !strcmp(d.Name, "POINTS") && d.Definition) points = atoi(d.Definition);
-			}
-			if (many && points >= 3) exteriorLevel = 1;
-			// 2026-11-12 (Puddles room): SKIN2010 / SKIN2011 do not fit at the 2-lamp level either (X4505 in every slot run): they end at the
-			// 1-lamp copy in Cache\ExteriorLamps\Fit2, and the failed 2-lamp try (not cached) cost ~9 s at EVERY start. A next-level copy that
-			// is newer than this level's (or this level has none) says this level failed last time: start at the next one. (Deleting
-			// Cache\ExteriorLamps\Fit2 makes it try again after a template change.)
-			const std::string cache = std::string(ShadersPath) + "Cache\\";
-			while (exteriorLevel < 2) {
-				WIN32_FILE_ATTRIBUTE_DATA here = {}, next = {};
-				const bool hasHere = GetFileAttributesExA((cache + exteriorCache[exteriorLevel] + pixel->Name).c_str(), GetFileExInfoStandard, &here) != 0;
-				const bool hasNext = GetFileAttributesExA((cache + exteriorCache[exteriorLevel + 1] + pixel->Name).c_str(), GetFileExInfoStandard, &next) != 0;
-				if (!hasNext || (hasHere && CompareFileTime(&next.ftLastWriteTime, &here.ftLastWriteTime) <= 0) || !newerThanSources(next.ftLastWriteTime)) break;
-				exteriorLevel++;
-			}
-		}
-		// 2026-11-11 Puddles: a record that did not fit with the water layer is never cached, so trying it again cost ~11 s at EVERY start
-		// (SLS2027, the flow-control retry). Its dry copy in Cache\ExteriorLampsDry, newer than any fitted copy in Cache\ExteriorLamps, says it did not
-		// fit last time: straight to the dry one. (Delete Cache\ExteriorLampsDry to try the water layer again after a template change.)
-		// (2026-11-13 fork port) only with Puddles on: with Wetness Effects alone the outdoor lamp records stay dry, as before
-		const bool wetAll = !skin && TheSettingManager->GetSettingI("Shaders.WetnessEffects.Status", "Enabled") && TheSettingManager->GetSettingI("Shaders.Puddles.Status", "Enabled");
-		if (wetAll) {
-			const std::string cache = std::string(ShadersPath) + "Cache\\";
-			// (2026-11-11 second try: a fitted copy from before the water layer existed stays in Cache\ExteriorLamps, so "no fitted copy" never
-			// held; a dry copy NEWER than the fitted one says the last try failed.)
-			WIN32_FILE_ATTRIBUTE_DATA dry = {}, wet = {};
-			const bool hasDry = GetFileAttributesExA((cache + "ExteriorLampsDry\\" + pixel->Name).c_str(), GetFileExInfoStandard, &dry) != 0;
-			const bool hasWet = GetFileAttributesExA((cache + "ExteriorLamps\\" + pixel->Name).c_str(), GetFileExInfoStandard, &wet) != 0;
-			if (hasDry && (!hasWet || CompareFileTime(&dry.ftLastWriteTime, &wet.ftLastWriteTime) > 0) && newerThanSources(dry.ftLastWriteTime))
-				exteriorLevel = 1;	// the loop below is skipped
-		}
-		const int firstLevel = exteriorLevel;
-		for (; exteriorLevel < (skin ? 3 : 1) && !record; exteriorLevel++)
-			record = (ShaderRecordPixel*)ShaderRecord::LoadShader(pixel->Name, customExterior ? "Exteriors\\" : NULL, tmpl,
-				exteriorCache[exteriorLevel], exteriorLamps[exteriorLevel]);
-		if (record && exteriorLevel - 1 > firstLevel) TouchCacheCopy(exteriorCache[exteriorLevel - 1], pixel->Name);	// a level failed: note it
-		// 2026-11-09 Puddles / Wetness Effects: the outdoor record carries the water layer too (ObjectTemplate / ParallaxTemplate with
-		// POINT_SHADOW_RT_ONLY). Where that does not fit (SLS2027 in game: X4505, though it fits offline), it is made again without the water
-		// layer (WETNESS_OFF) rather than losing the lamp shadows: no wetness on that shader near lamps, the shadows kept.
-		if (!record && wetAll) {
-			static D3DXMACRO exteriorLampsDry[4] = { { "INTERIOR_SHADOWS", "1" }, { "POINT_SHADOW_RT_ONLY", "1" }, { "WETNESS_OFF", "1" }, { NULL, NULL } };
-			record = (ShaderRecordPixel*)ShaderRecord::LoadShader(pixel->Name, customExterior ? "Exteriors\\" : NULL, tmpl, "ExteriorLampsDry\\", exteriorLampsDry);
-			if (record) TouchCacheCopy("ExteriorLampsDry\\", pixel->Name);	// 2026-11-12: the note that the wet one failed (see FallbackNewerThanSources)
-			if (record) Logger::Log("UNOFFICIAL RT lamp shadows: %s's outdoor lamp-shadow record did not fit with the water layer: made without it "
-				"(the lamp shadows kept; no Wetness Effects / Puddles on it near lamps).", pixel->Name);
-		}
-		if (record && exteriorLevel > 1)
-			Logger::Log("UNOFFICIAL RT lamp shadows: %s's outdoor lamp-shadow record shadows only the first %d lamp(s) of a draw (the full one did not fit).",
-				pixel->Name, exteriorLevel == 2 ? 2 : 1);
-		if (record) {
-			record->PointShadowForward = true;
-			PointShadowForward::ExteriorRecords[pixel] = record;
-			Logger::Log("UNOFFICIAL RT lamp shadows: %s has an outdoor lamp-shadow record (ExteriorForward).", pixel->Name);
-		}
-		else Logger::Log("[ERROR] UNOFFICIAL RT lamp shadows: %s with outdoor lamp shadows did not load (ExteriorForward): it stays without them outdoors.", pixel->Name);
-	}
-}
-
-// UNOFFICIAL 2026-11-16 fast-restart (core/LateInteriors.h, docs/next/FAST-RESTART.md): the Interior lamp-shadow records off the start.
-namespace LateInteriors {
-	struct Entry { NiD3DPixelShaderEx* shader; ShaderTemplate tmpl; };
-	static std::vector<Entry> Pending;	// in load order
-	static bool Attached = false;		// the first attach ran: every later load makes its records in place again
-	static int WantedState = -1;
-	static unsigned Made = 0;
-
-	bool Wanted() {
-		if (WantedState < 0) {
-			WantedState = TheSettingManager->GetSettingI("Main.Main.Performance", "ParallelShaderCompile") != 0 &&
-				TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "Enabled") != 0 && DeferredRenderer::Mode() != 1 ? 1 : 0;
-			// (DeferredRenderer 1: DeferredRenderer::Load, run at load, would make its LAMPS_DEFERRED 3 record from the default overrides for a
-			// shader whose Interior record is not there yet, and LoadInterior would then keep that one: that mode keeps the old order)
-		}
-		return WantedState == 1;
-	}
-	bool Defer(void* shader, const ShaderTemplate& tmpl) {
-		NiD3DPixelShaderEx* pixel = (NiD3DPixelShaderEx*)shader;
-		if (Attached || !Wanted() || pixel->ShaderProg[ShaderRecordType::Interior] || !pixel->ShaderProg[ShaderRecordType::Default] ||
-			!PointShadowForward::Eligible(pixel->Name, tmpl)) return false;
-		for (Entry& e : Pending) if (e.shader == pixel) { e.tmpl = tmpl; return true; }	// (loaded again: ShaderFallback, ReloadShaders)
-		Pending.push_back({ pixel, tmpl });
-		return true;
-	}
-	void Forget(void* shader) {
-		Pending.erase(std::remove_if(Pending.begin(), Pending.end(), [shader](const Entry& e) { return e.shader == shader; }), Pending.end());
-	}
-	bool Any() { return !Pending.empty(); }
-	// The deferred renderer's records were made at load with the Default record as their forward partner (DeferredRenderer::Load and
-	// DeferredSkin::Load take the Interior record when there is one): the blended-draw swap (Pairs) and the span-end swap (ForwardOf) get
-	// the Interior record now, as they would have at load.
-	static void FixForwardPartners(NiD3DPixelShaderEx* pixel) {
-		ShaderRecordPixel* interior = (ShaderRecordPixel*)pixel->ShaderProg[ShaderRecordType::Interior];
-		if (!interior || !interior->ShaderHandle) return;
-		auto fix = [interior](ShaderRecordPixel* deferred) {
-			if (!deferred || !deferred->ShaderHandle) return;
-			auto pair = DeferredRenderer::Pairs.find(deferred->ShaderHandle);
-			if (pair == DeferredRenderer::Pairs.end()) return;
-			pair->second.forward = interior;
-			DeferredLamps::ForwardOf[deferred->ShaderHandle] = interior->ShaderHandle;
-		};
-		auto r = DeferredRenderer::Records.find(pixel);
-		if (r != DeferredRenderer::Records.end()) fix(r->second);
-		auto k = DeferredSkin::Records.find(pixel);
-		if (k != DeferredSkin::Records.end()) fix(k->second);
-	}
-	// Every pending shader's records, in load order, as LoadShader would have made them (the workers' results taken; waits for the ones still
-	// compiling). where: for the log line.
-	static void Attach(const char* where) {
-		if (Pending.empty()) { Attached = true; return; }
-		const auto t0 = std::chrono::steady_clock::now();
-		const unsigned running = ShaderPrecompile::Running();
-		if (running > 0) {
-			CompileProgress::BeginLate("Vegas Shaders - Finishing Interior Shaders", (int)ShaderPrecompile::TotalJobs());
-		}
-		std::vector<Entry> list;
-		list.swap(Pending);
-		Attached = true;
-		const int countBefore = PointShadowForward::CompiledCount;
-		for (Entry& e : list) {
-			LoadLampShadowRecords(e.shader, e.tmpl);
-			FixForwardPartners(e.shader);
-		}
-		if (running > 0) {
-			CompileProgress::Finish();
-		}
-		Made += (unsigned)list.size();
-		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-		Logger::Log("UNOFFICIAL lamp-shadow records: the Interior records of %u lit shaders made at %s (%d loaded; %u compiles were still running then, "
-			"%.1f s spent here)%s", (unsigned)list.size(), where, PointShadowForward::CompiledCount - countBefore, running, ms / 1000.0,
-			running ? ": the start no longer waits for them, this was the one wait" : "");
-	}
-	void Tick(bool inInterior) {
-		if (Pending.empty()) return;
-		if (inInterior) Attach("the first interior frame");
-		else if (ShaderPrecompile::Running() == 0) Attach("the main menu / outdoors (their compiles had finished)");
-	}
-}
-
 /*
-* The pixel-shader version of the above, plus the UNOFFICIAL lamp-shadow records (interior forward shadows, RT exterior lamps).
+* The pixel-shader version of the above.
 */
 bool ShaderManager::LoadShader(NiD3DPixelShader* Shader) {
 
@@ -1613,52 +1323,6 @@ bool ShaderManager::LoadShader(NiD3DPixelShader* Shader) {
 			Logger::Log("UNOFFICIAL Puddles: %s's main record did not fit with the full puddles: made with the lean path (PUDDLES_LEAN).", pixel->Name);
 		}
 	}
-	// UNOFFICIAL 2026-11-16 fast-restart (LateInteriors below): while the start's shaders load, the lamp-shadow records wait for LateInteriors'
-	// attach (their compiles run on the worker threads after everything the start needs); any other time, and with ParallelShaderCompile
-	// off or DeferredRenderer 1, right here as before.
-	if (!LateInteriors::Defer(pixel, tmpl)) LoadLampShadowRecords(pixel, tmpl);
-	// UNOFFICIAL 2026-10-30 RT lamp shadows ExteriorForward on the land: the land shaders with lamps (TerrainTemplate, NUM_PT_LIGHTS) get an
-	// outdoor record with TERRAIN_LAMP_RT (their lamps matched by position to the traced entries). Only with terrain blending off: its
-	// depth takes s15, the one stage the land has left (register audit 2026-10-30).
-	if (pixel->ShaderProg[ShaderRecordType::Default] && tmpl.Name && !strcmp(tmpl.Name, "TerrainTemplate") &&
-		TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.RT", "Enabled") && TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.RT", "ExteriorForward")) {
-		bool lamps = false;
-		for (const D3DXMACRO& d : tmpl.Defines) if (d.Name && !strcmp(d.Name, "NUM_PT_LIGHTS")) lamps = true;
-		if (lamps && TheSettingManager->GetSettingI("Shaders.Terrain.Blending", "Enabled")) {
-			static bool told = false;
-			if (!told) { told = true; Logger::Log("UNOFFICIAL RT lamp shadows: the land gets no outdoor lamp shadows: Terrain Blending is on (it takes s15, the land's last free stage)."); }
-		}
-		else if (lamps) {
-			static D3DXMACRO terrainLamps[2] = { { "TERRAIN_LAMP_RT", "1" }, { NULL, NULL } };
-			// 2026-11-12: a dry copy newer than the fitted one and than the sources = it did not fit last time (a failed compile is not
-			// cached; each retry cost seconds at every start): straight to the dry one
-			bool skipWet = false;
-			const bool landWet = TheSettingManager->GetSettingI("Shaders.WetnessEffects.Status", "Enabled") && TheSettingManager->GetSettingI("Shaders.Puddles.Status", "Enabled");	// (2026-11-13 fork port: Puddles only)
-			if (landWet) {
-				const std::string cache = std::string(ShadersPath) + "Cache\\";
-				WIN32_FILE_ATTRIBUTE_DATA dry = {}, wet = {};
-				const bool hasDry = GetFileAttributesExA((cache + "ExteriorLampsDry\\" + pixel->Name).c_str(), GetFileExInfoStandard, &dry) != 0;
-				const bool hasWet = GetFileAttributesExA((cache + "ExteriorLamps\\" + pixel->Name).c_str(), GetFileExInfoStandard, &wet) != 0;
-				skipWet = hasDry && (!hasWet || CompareFileTime(&dry.ftLastWriteTime, &wet.ftLastWriteTime) > 0) &&
-					FallbackNewerThanSources(dry.ftLastWriteTime, tmpl.Name, "Includes\\Wetness.hlsl");
-			}
-			ShaderRecordPixel* record = skipWet ? nullptr : (ShaderRecordPixel*)ShaderRecord::LoadShader(pixel->Name, NULL, tmpl, "ExteriorLamps\\", terrainLamps);
-			// 2026-11-09 Puddles: the land's lamp record carries the water layer on its own registers (TerrainTemplate WETNESS_ALT_REGS); if that
-			// does not fit, the record is made again without it rather than losing the lamp shadows (as the objects' above).
-			if (!record && landWet) {
-				static D3DXMACRO terrainLampsDry[3] = { { "TERRAIN_LAMP_RT", "1" }, { "WETNESS_OFF", "1" }, { NULL, NULL } };
-				record = (ShaderRecordPixel*)ShaderRecord::LoadShader(pixel->Name, NULL, tmpl, "ExteriorLampsDry\\", terrainLampsDry);
-				if (record && !skipWet) TouchCacheCopy("ExteriorLampsDry\\", pixel->Name);	// 2026-11-12: the note that the wet one failed
-				if (record) Logger::Log("UNOFFICIAL RT lamp shadows: %s (land)'s outdoor lamp-shadow record did not fit with the water layer: made without it.", pixel->Name);
-			}
-			if (record) {
-				PointShadowForward::ExteriorRecords[pixel] = record;
-				PointShadowForward::TerrainRecords.insert(pixel);
-				Logger::Log("UNOFFICIAL RT lamp shadows: %s (land) has an outdoor lamp-shadow record (ExteriorForward).", pixel->Name);
-			}
-			else Logger::Log("[ERROR] UNOFFICIAL RT lamp shadows: %s (land) with outdoor lamp shadows did not load (ExteriorForward).", pixel->Name);
-		}
-	}
 	{	// UNOFFICIAL 2026-11-14 full deferred renderer phase 0 (mode 2's lighting-free records)
 		// (2026-11-18 DeferredStandalone) with no forward record and puddles in, the lean copy newer than the full one and the sources says the
 		// full one failed last time (as the forward record's leanFirst above): straight to it, and its copy stamped when it was made again
@@ -1696,931 +1360,61 @@ bool ShaderManager::LoadShader(NiD3DPixelShader* Shader) {
 
 
 void ShaderManager::GetNearbyLights(ShadowSceneLight* ShadowLightsList[], NiPointLight* LightsList[], NiSpotLight* SpotLightList[]) {
+	// Native D3D9 fork (2026-11-28): no lamp shadows, so no shadow slots. The lamps in front of the player (or with the player inside
+	// their reach) and whose whole reach is within 8000 units, nearest first, fill the tracked list (TrackedLightsMax); ShadowLightsList
+	// stays empty (the caller cleared it). LightColor keeps its layout: the first ShadowCubeMapsScreen entries (the old shadow lamps)
+	// stay zero, the tracked lamps follow.
 	const D3DXVECTOR4 playerAt = Player->pos.toD3DXVEC4();
 	TimeLogger lightsClock;
 
-	// create a map of all nearby valid lights and sort them per distance to player
-	std::multimap<float, ShadowSceneLight*> rankedLamps;	// UNOFFICIAL: a multimap (two lamps with the same key used to drop one)
-	NiTList<ShadowSceneLight>::Entry* node = SceneNode->lights.start;
-	ShadowPool::BeginRanking();	// UNOFFICIAL 2026-10-29 ShadowPool: the shadow-casting lamps the live slots have no room for, in order
-
-	ShadowsExteriorEffect* const shadowsEffect = Effects.ShadowsExteriors;
-	ShadowsExteriorEffect::InteriorsStruct* lampCfg = &shadowsEffect->Settings.Interiors;	// the lamp-shadow settings
-	ShadowsExteriorEffect::ShadowStruct* shadowConsts = &shadowsEffect->Constants;
-
-	// The lights given cube-map slots last frame (filled at the end). UNOFFICIAL, with forward shadows on
-	// ([Shaders.ShadowsInteriors.Forward] LampSwitchMargin): such a lamp keeps its shadow unless another is clearly nearer,
-	// and stays while somewhat behind you. Lamps at the edge of the LightPoints cap or of the "in front" test otherwise
-	// switch in and out as you move and turn, and their shadows pop on and off.
-	static const void* previousSlots[ShadowCubeMapsMax] = {};
-	const float switchMargin = lampCfg->Forward.Enabled ? lampCfg->Forward.LampSwitchMargin : 0.0f;	// (read on change, see ShadowsExteriorEffect::UpdateSettings)
-	auto wasCaster = [&](const ShadowSceneLight* light) {
-		if (!(switchMargin > 0.0f)) return false;
-		for (int s = 0; s < ShadowCubeMapsMax; s++) if (previousSlots[s] == light) return true;
-		return false;
-	};
-
-	// UNOFFICIAL, with forward shadows on: a lamp counts when its light reaches what the camera sees -- its sphere against
-	// the view frustum's four sides and the plane through the eye (not the far plane), from the camera. The old test, "in
-	// front of the player", changed as you turned and dropped lamps beside or behind you whose light (and shadows) fell
-	// on what you look at: their shadows came and went with the view angle.
-	const bool viewTest = lampCfg->Forward.Enabled;
-	// UNOFFICIAL CameraIndependent (2026-10-08, with forward shadows on): no view test at all -- every lamp in range competes
-	// by its rank round the player. A busy room has far more lamps than cube maps (the Tops: 50-70 for 11; LogLamps showed
-	// most swaps were 'its light does not reach the view'), so with the view test turning the camera swapped lamps in and
-	// out constantly and their shadows popped at the edges of the screen. Now only walking changes them (LampSwitchMargin).
-	const bool cameraIndependent = viewTest && lampCfg->Forward.CameraIndependent;
-	// UNOFFICIAL FillLightRadius (2026-10-08, with forward shadows on): a lamp reaching farther than this is a level's big fill
-	// light (the Tops: reach 500-980 against 180-420 for its real lamps, often dimmer x 1.25-1.9), hidden up in the ceiling to
-	// brighten a whole area. Its cube map saw the ceiling round it, so with a shadow all its light was taken off every floor
-	// piece it lights (dark rectangles along the floor's mesh pieces); it also took cube maps from real lamps (its rank is
-	// high). It still lights as before, without a shadow, and still counts as a tracked lamp for the darkening.
-	const float fillLightRadius = viewTest ? lampCfg->Forward.FillLightRadius : 0.0f;
-	const D3DXMATRIX& camera = TheRenderManager->InvViewMatrix;
-	const D3DXVECTOR3 camRight(camera._11, camera._12, camera._13), camUp(camera._21, camera._22, camera._23), camForward(camera._31, camera._32, camera._33);
-	const float tanX = fabsf(TheRenderManager->InvProjMatrix._11), tanY = fabsf(TheRenderManager->InvProjMatrix._22);
-	const float normX = 1.0f / sqrtf(1.0f + tanX * tanX), normY = 1.0f / sqrtf(1.0f + tanY * tanY);
-	// UNOFFICIAL LampRanking 1 (with forward shadows on): lamps ranked by what they light of the scene -- brightness x how far
-	// their light reaches / distance -- instead of nearest first. Many small bulbs near you used to push a big room lamp
-	// out of the LightPoints cap as you strafed, and its shadows vanished.
-	const int lampRanking = viewTest ? lampCfg->Forward.LampRanking : 0;
-	// UNOFFICIAL LogLamps: every lamp that gains or loses its shadow is logged with the reason (diagnostic).
-	const bool logLamps = lampCfg->Forward.LogLamps;
-	struct LampNote { const ShadowSceneLight* light; int reason; float distance, key, radius; D3DXVECTOR4 position, colour; int carry; };
-	static LampNote notes[128];
-	int noteCount = 0;
-	auto note = [&](const ShadowSceneLight* light, int reason, float distance, float key, NiPointLight* source) {
-		if (!logLamps || noteCount >= 128 || !source) return;
-		notes[noteCount++] = { light, reason, distance, key, source->Spec.r, source->m_worldTransform.pos.toD3DXVEC4(),
-			D3DXVECTOR4(source->Diff.r, source->Diff.g, source->Diff.b, source->Dimmer), (int)source->CanCarry };
-	};
-	// UNOFFICIAL InvisibleLightShadowStrength (2026-10-20, with forward shadows on, indoors): a light with no glowing lamp
-	// within FixtureDistance (LampFixtures.h: the level designers' invisible fill and key lights, most of New Vegas's interior
-	// lights) casts that share of a shadow; at 0 none, and it leaves its cube map to lamps that are really there (it still
-	// lights as before and still counts for the darkening, as a fill light does). LogLamps lists every light's answer once.
-	const bool indoorsForward = viewTest && !GameState.isExterior;
-	const float invisibleStrength = indoorsForward ? lampCfg->Forward.InvisibleLightShadowStrength : 1.0f;
-	const bool classifyLamps = indoorsForward && (invisibleStrength < 1.0f || lampCfg->Forward.InvisibleLightSize > 0.0f ||
-		!lampCfg->Forward.LampModelShadows || lampCfg->Forward.InvisibleShadowFromLamp > 0.0f || !LampFixtures::NoShadowWords.empty() || logLamps ||
-		lampCfg->Forward.SkipOwnFixture ||	// UNOFFICIAL 2026-11-11 (its fixture list)
-		(lampCfg->Forward.ShadowClusterEnabled && lampCfg->Forward.ShadowClusterInvisibleOnly));	// (they need the cell's lamps listed)
-	if (classifyLamps) LampFixtures::Update(Player->parentCell, logLamps);
-	LampFixtures::LogModels = logLamps;
-
-	auto reachesView = [&](const D3DXVECTOR4& lightPosition, float reach) {
-		const D3DXVECTOR3 v(lightPosition.x - TheRenderManager->CameraPosition.x, lightPosition.y - TheRenderManager->CameraPosition.y,
-			lightPosition.z - TheRenderManager->CameraPosition.z);
-		const float x = D3DXVec3Dot(&v, &camRight), y = D3DXVec3Dot(&v, &camUp), z = D3DXVec3Dot(&v, &camForward);
-		if (z < -reach) return false;
-		if ((tanX * z - x) * normX < -reach || (tanX * z + x) * normX < -reach) return false;
-		if ((tanY * z - y) * normY < -reach || (tanY * z + y) * normY < -reach) return false;
-		return true;
-	};
-
-	// UNOFFICIAL 2026-11-01 FadeOut ([Shaders.ShadowsInteriors.Forward] FadeOut, see the slot assignment below): the lamps a fading slot may
-	// keep (only these: a lamp gone from the game's list may be freed, a culled or switched-off one lights nothing).
-	static std::vector<const void*> aliveLamps;
-	aliveLamps.clear();
-	const bool collectAlive = indoorsForward && lampCfg->Forward.FadeOut > 0.0f;
-	const bool portalRank = !GameState.isExterior && PortalVisibility::Active(SceneNode);
-	if (TheFrameRateManager) PortalVisibility::OnFrame((UInt32)TheFrameRateManager->FrameNumber);
-
-	// Creating list of lights in order of distance to the player
-	while (node) {
-		// UNOFFICIAL 2026-10-16 (bug hunt): an entry without a light (the loop below checks the same) was dereferenced.
-		if (!node->data || !node->data->sourceLight) { node = node->next; continue; }
-		if (FlashlightLamp::Is(node->data->sourceLight)) { node = node->next; continue; }	// UNOFFICIAL 2026-11-04 the flashlight's game lamp (core/FlashlightLamp.h)
+	std::multimap<float, ShadowSceneLight*> rankedLamps;	// (a multimap: two lamps at the same distance are both kept)
+	for (NiTList<ShadowSceneLight>::Entry* node = SceneNode->lights.start; node; node = node->next) {
+		if (!node->data || !node->data->sourceLight) continue;
+		if (FlashlightLamp::Is(node->data->sourceLight)) continue;	// the flashlight's game lamp (core/FlashlightLamp.h)
 		NiPointLight* lamp = node->data->sourceLight;
-		D3DXVECTOR4 lampAt = lamp->m_worldTransform.pos.toD3DXVEC4();
-
-		// Culled, or too dim to matter (lights placed with a near-black colour): skipped.
 		const bool isCulled = lamp->m_flags & NiAVObject::NiFlags::APP_CULLED;
 		const bool isLit = (lamp->Diff.r + lamp->Diff.g + lamp->Diff.b) * lamp->Dimmer > 5.0 / 255.0;
-		if (BeatSeries::On) {	// UNOFFICIAL 2026-11-11 BeatSeries: every lamp's on / off state for the main view this frame (read only)
+		if (BeatSeries::On) {	// BeatSeries: every lamp's on / off state for the main view this frame (read only)
 			const unsigned mask = node->data->bIsEnabled;
 			BeatSeries::Mix(BeatSeries::LampStateHash, BeatSeries::Item((uintptr_t)node->data, mask, (isCulled ? 1u : 0u) | (isLit ? 2u : 0u)));
 			if (mask == 0xFF) BeatSeries::Add(BeatSeries::LampsOffForView);
 			if (isCulled || !isLit) BeatSeries::Add(BeatSeries::LampsCulledOrDark);
 		}
-		if (isCulled || !isLit) {
-			if (GpuTimer::Enabled && ShadowHold::Continuous(node->data)) (isCulled ? ShadowHold::StatCulled : ShadowHold::StatDimmed)++;	// UNOFFICIAL 2026-10-30
-			note(node->data, isCulled ? 1 : 2, lamp->GetDistance(&Player->pos), 0.0f, lamp);
-			node = node->next;
-			continue;
-		}
-		if (collectAlive) aliveLamps.push_back(node->data);	// UNOFFICIAL 2026-11-01 FadeOut: in the game's list, lit and not culled
+		if (isCulled || !isLit) continue;
 
-		D3DXVECTOR4 toLamp = lampAt - playerAt;
+		D3DXVECTOR4 toLamp = lamp->m_worldTransform.pos.toD3DXVEC4() - playerAt;
 		D3DXVec4Normalize(&toLamp, &toLamp);
-		const bool incumbent = wasCaster(node->data);
-		// (A lamp that had a shadow last frame keeps counting a little beyond the edge of the view: LampSwitchMargin.)
-		bool inFront = cameraIndependent ||
-			(viewTest ? reachesView(lampAt, lamp->Spec.r * lampCfg->LightRadiusMult * (incumbent ? 1.0f + switchMargin : 1.0f))
-			: D3DXVec4Dot(&toLamp, &TheRenderManager->CameraForward) > (incumbent ? -0.5f : 0.0f));
-		float lampDistance = lamp->GetDistance(&Player->pos);
-		float lampReach = lamp->Spec.r * lampCfg->LightRadiusMult;
-
-		// Tracked: in front (or the player inside its reach), and the whole reach within 8000 units.
-		const float trackRange = 8000;
-		if ((inFront || lampDistance < lampReach) && (lampDistance + lampReach) < trackRange) {
-			float key = lampDistance * (incumbent ? 1.0f - switchMargin : 1.0f);
-			if (lampRanking) {
-				const float brightness = (std::max)(0.0f, (lamp->Diff.r + lamp->Diff.g + lamp->Diff.b) / 3.0f * lamp->Dimmer);
-				key = -brightness * lamp->Spec.r / (std::max)(lampDistance, 0.25f * lamp->Spec.r + 1.0f) * (incumbent ? 1.0f + switchMargin : 1.0f);
-			}
-			if (portalRank) {
-				const int tier = PortalVisibility::LightTier(SceneNode, node->data);
-				PortalVisibility::NoteShadowRank(tier);
-				if (tier == 1) key += 1.0e5f;
-				else if (tier >= 2) key += 1.0e6f;
-			}
-			rankedLamps.insert({ key, node->data });
-			note(node->data, 0, lampDistance, key, lamp);
-		}
-		else note(node->data, inFront ? 4 : 3, lampDistance, 0.0f, lamp);
-
-		node = node->next;
+		const bool inFront = D3DXVec4Dot(&toLamp, &TheRenderManager->CameraForward) > 0.0f;
+		const float lampDistance = lamp->GetDistance(&Player->pos);
+		const float lampReach = lamp->Spec.r * LampReachMult;
+		if ((inFront || lampDistance < lampReach) && (lampDistance + lampReach) < 8000.0f)
+			rankedLamps.insert({ lampDistance, node->data });
 	}
 
-	// UNOFFICIAL 2026-10-30 VisibleRanking ([Shaders.ShadowsInteriors.Forward] VisibleRanking, core/LampVisibility.h): indoors with forward
-	// shadows, the lamps ranked by brightness x how much of the VISIBLE picture they light (walls hide what is behind them), measured a few
-	// frames back; lamps not measured yet follow in the old order, lamps that light nothing visible go last. LampSwitchMargin favours the
-	// slot holders as before; ShadowHold above 0 keeps a slot holder first for that many seconds after it last ranked inside the slots, while
-	// it still lights something visible. Off: the ranking above, unchanged.
-	const int visibleRanking = indoorsForward && !LampVisibility::Failed ? LampVisibility::Setting() : 0;
-	LampVisibility::On = visibleRanking != 0;
-	ShadowHold::VisiblePixels = LampVisibility::On ? &LampVisibility::Pixels : nullptr;
-	if (LampVisibility::On) {
-		std::vector<LampVisibility::Want> wants;
-		wants.reserve(rankedLamps.size());
-		for (const auto& e : rankedLamps) {
-			NiPointLight* L = e.second->sourceLight;
-			if (L) wants.push_back({ e.second, D3DXVECTOR3(L->m_worldTransform.pos.x, L->m_worldTransform.pos.y, L->m_worldTransform.pos.z), L->Spec.r * lampCfg->LightRadiusMult });
-		}
-		LampVisibility::Request(wants);
-	}
-	if (visibleRanking == 1) {
-		auto inSlots = [&](const void* light) { for (int s = 0; s < ShadowCubeMapsMax; s++) if (previousSlots[s] == light) return true; return false; };
-		std::vector<std::pair<float, ShadowSceneLight*>> keyed;
-		keyed.reserve(rankedLamps.size());
-		for (const auto& e : rankedLamps) {
-			NiPointLight* L = e.second->sourceLight;
-			const float pixels = LampVisibility::Pixels(e.second);
-			const float brightness = L ? (std::max)(0.0f, (L->Diff.r + L->Diff.g + L->Diff.b) / 3.0f * L->Dimmer) : 0.0f;
-			float key;
-			if (pixels > 0.5f) key = -brightness * pixels * (switchMargin > 0.0f && inSlots(e.second) ? 1.0f + switchMargin : 1.0f);
-			else if (pixels < 0.0f) key = 1.0e6f + e.first;	// not measured yet: after every lamp lighting something visible, in the old order
-			else key = 2.0e6f + e.first;					// lights nothing visible
-			keyed.push_back({ key, e.second });
-		}
-		std::stable_sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-		const float hold = ShadowHold::Seconds();
-		if (hold > 0.0f) {
-			const double now = ShadowHold::Now();
-			const int inside = (std::max)(1, lampCfg->LightPoints);
-			for (size_t k = 0; k < keyed.size() && (int)k < inside; k++) LampVisibility::Lamps[keyed[k].second].lastInside = now;
-			for (auto& k : keyed)
-				if (inSlots(k.second) && LampVisibility::Pixels(k.second) != 0.0f && now - LampVisibility::Lamps[k.second].lastInside <= hold) {
-					if (GpuTimer::Enabled && k.first > -1.0e7f) ShadowHold::StatLiveHeld++;
-					k.first -= 1.0e7f;
-				}
-			std::stable_sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-		}
-		rankedLamps.clear();
-		for (const auto& k : keyed) rankedLamps.insert(rankedLamps.end(), { k.first, k.second });
-	}
-
-	// Last frame's lamps cleared: positions of the tracked list (TrackedLightsMax of them, nearest first) ...
-	memset(TheShaderManager->LightPosition, 0, sizeof(D3DXVECTOR4) * TrackedLightsMax);
-	// Must be cleared. The fill loop below only zeroes trailing slots once it runs out of scene
-	// lights; with more lights than slots it never reaches that branch, and a slot left holding
-	// last frame's position keeps GetPointLightAmount sampling a cubemap nobody redraws.
-	memset(&shadowConsts->ShadowLightPosition, 0, ShadowCubeMapsScreen * sizeof(D3DXVECTOR4));
-	memset(TheShaderManager->LightColor, 0, sizeof(D3DXVECTOR4) * (TrackedLightsMax + ShadowCubeMapsScreen));	// ... and every colour
-	memset(ExtraLights, 0, sizeof(ExtraLights));	// UNOFFICIAL: the mask's extra lamps, filled below with forward shadows
-
-	// ShadowManager::RenderShadowMaps only renders cubemaps for the first LightPoints slots.
-	// Filling past that gives the shader a live position and colour for a face that is never
-	// redrawn, so it samples whatever that cubemap last held -- a shadow frozen from an earlier
-	// frame or cell. Lights beyond the cap fall through to the non-shadowing tracked list.
-	// (UNOFFICIAL: with forward shadows indoors, up to ShadowCubeMapsMax -- PointShadowForward::ShadowedSlots)
-	const bool allSlots = PointShadowForward::UsesAllSlots(TheShaderManager->GameState.isExterior);
-	// UNOFFICIAL ExteriorLightPoints: outdoors above 12, that many lamps get shadows, every slot sampled (in batches).
-	const bool batched = PointShadowForward::ExteriorBatched(TheShaderManager->GameState.isExterior);
-	const int ShadowLightsMax = batched ? PointShadowForward::ShadowedSlots(true) : min(lampCfg->LightPoints, allSlots ? (int)ShadowCubeMapsMax : (int)ShadowCubeMapsScreen);
-	memset(BatchLightPosition, 0, sizeof(BatchLightPosition));
-	memset(BatchLightColor, 0, sizeof(BatchLightColor));
-
-	// Fill counters: shadow slots and tracked (unshadowed) slots used so far.
-	int shadowSlot = 0, trackedSlot = 0;
-	TheShadowManager->PointLightsNum = 0;
-	ShadowSceneLight* ShadowCasters[ShadowCubeMapsMax] = { NULL }; // shadow casting lights, nearest first
-	const D3DXVECTOR4 noLight(0, 0, 0, 0);
+	memset(LightPosition, 0, sizeof(LightPosition));
+	memset(LightColor, 0, sizeof(LightColor));
 
 	// The only spot light is the player's flashlight, which the engine does not list: FlashlightEffect::UpdateConstants publishes
 	// its SpotLightPosition/Direction/Color (one read of the bone for the cone and the cookie matrix), and it is the spot list.
-	FlashlightEffect* const torch = TheShaderManager->Effects.Flashlight;
+	FlashlightEffect* const torch = Effects.Flashlight;
 	torch->UpdateConstants();
 	SpotLightList[0] = (torch->Enabled && torch->spotLightActive) ? torch->SpotLight : nullptr;
 
-	// UNOFFICIAL 2026-10-26 ShadowClusterEnabled ([Shaders.ShadowsInteriors.Forward]): indoors, lamps closer together than
-	// ShadowClusterDistance share one shadow. The brightest lamp of each group keeps its shadow; the others light exactly as
-	// before but without a shadow of their own, so a room of many bulbs no longer runs out of shadow slots. Off: as before.
-	std::vector<const void*> clusterMembers;
-	std::vector<const void*> clusterLeaders;	// UNOFFICIAL 2026-11-11 BeatSeries: clusterMembers[i] shares clusterLeaders[i]'s shadow (diagnostic only)
-	if (lampCfg->Forward.ShadowClusterEnabled && !TheShaderManager->GameState.isExterior && lampCfg->Forward.ShadowClusterDistance > 0.0f) {
-		struct Cand { const void* key; NiPointLight* light; float brightness; };
-		std::vector<Cand> cands;
-		for (auto& e : rankedLamps) {
-			NiPointLight* L = e.second->sourceLight;
-			if (!L || L->EffectType != NiDynamicEffect::EffectTypes::POINT_LIGHT || L->Spec.r * lampCfg->LightRadiusMult <= 10) continue;
-			// A lamp switched off for the main view (+0x110 = 0xFF: the game's view test, or FNV-Occlusion-Culling's bLampCulling
-			// when its whole reach is covered) is never a group's shadow: the next-brightest lit lamp near it takes the group.
-			if (e.second->bIsEnabled == 0xFF) continue;
-			cands.push_back({ e.second, L, (L->Diff.r + L->Diff.g + L->Diff.b) * L->Dimmer });
-		}
-		std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.brightness > b.brightness; });
-		const float d2max = lampCfg->Forward.ShadowClusterDistance * lampCfg->Forward.ShadowClusterDistance;
-		// UNOFFICIAL 2026-10-29 (user: "not all invisible lights just ones where there's a lot in one place. vault 21 like 900 lights"):
-		// ShadowClusterInvisibleOnly: a lamp that is really there (a glowing part within FixtureDistance, LampFixtures) keeps its own
-		// shadow; only the level designers' invisible fill lights join a neighbour's. ShadowClusterMinLights: and only where at least that
-		// many lights (itself included) stand within ShadowClusterDistance, so rooms with a few lights keep every shadow. 0 / off: as before.
-		const bool invisibleOnly = lampCfg->Forward.ShadowClusterInvisibleOnly;
-		const int minLights = lampCfg->Forward.ShadowClusterMinLights;
-		std::vector<bool> mayJoin(cands.size(), true);
-		for (size_t m = 0; m < cands.size(); m++) {
-			if (invisibleOnly && !LampFixtures::Invisible(cands[m].light, lampCfg->Forward.FixtureDistance)) { mayJoin[m] = false; continue; }
-			if (minLights > 1) {
-				const NiPoint3& mp = cands[m].light->m_worldTransform.pos;
-				int neighbours = 0;
-				for (size_t o = 0; o < cands.size() && neighbours < minLights; o++) {
-					const NiPoint3& op = cands[o].light->m_worldTransform.pos;
-					const float dx = op.x - mp.x, dy = op.y - mp.y, dz = op.z - mp.z;
-					if (dx * dx + dy * dy + dz * dz < d2max) neighbours++;
-				}
-				if (neighbours < minLights) mayJoin[m] = false;
-			}
-		}
-		std::vector<bool> taken(cands.size(), false);
-		for (size_t r = 0; r < cands.size(); r++) {
-			if (taken[r]) continue;	// r is a representative: it takes every untaken lamp near it
-			const NiPoint3& rp = cands[r].light->m_worldTransform.pos;
-			for (size_t m = r + 1; m < cands.size(); m++) {
-				if (taken[m] || !mayJoin[m]) continue;
-				const NiPoint3& mp = cands[m].light->m_worldTransform.pos;
-				const float dx = mp.x - rp.x, dy = mp.y - rp.y, dz = mp.z - rp.z;
-				if (dx * dx + dy * dy + dz * dz < d2max) { taken[m] = true; clusterMembers.push_back(cands[m].key); clusterLeaders.push_back(cands[r].key); }
-			}
-		}
-		static int logCountdown = 0;
-		if (lampCfg->Forward.LogLamps && --logCountdown <= 0) {
-			logCountdown = 300;
-			Logger::Log("ShadowCluster: %u candidate lamps, %u share a brighter neighbour's shadow (%u groups), distance %.0f",
-				(unsigned)cands.size(), (unsigned)clusterMembers.size(), (unsigned)(cands.size() - clusterMembers.size()), lampCfg->Forward.ShadowClusterDistance);
-		}
-	}
-
-	// UNOFFICIAL 2026-11-11 BeatSeries: the grouping as numbers for the beat detector, and a journal line when a lamp's group lamp is
-	// not last frame's (a flicker lamp crossing its neighbour's brightness, or a lamp switched off for the view, moves a shadow from
-	// one lamp to another with no slot change). Read only: the grouping above is used exactly as before.
-	if (BeatSeries::On) {
-		static std::vector<const void*> lastMembers, lastLeaders;
-		unsigned flips = 0;
-		int journalled = 0;
-		for (size_t m = 0; m < clusterMembers.size(); m++) {
-			BeatSeries::Mix(BeatSeries::ClusterHash, BeatSeries::Item((uintptr_t)clusterMembers[m], (unsigned)(uintptr_t)clusterLeaders[m]));
-			const void* before = nullptr;
-			for (size_t k = 0; k < lastMembers.size(); k++) if (lastMembers[k] == clusterMembers[m]) { before = lastLeaders[k]; break; }
-			if (before == clusterLeaders[m]) continue;
-			flips++;
-			if (journalled++ < 4) {
-				if (before) FRAME_JOURNAL("lamp shadow group: lamp %p now shares lamp %p's shadow (was lamp %p's)", clusterMembers[m], clusterLeaders[m], before);
-				else FRAME_JOURNAL("lamp shadow group: lamp %p now shares lamp %p's shadow (had its own or none)", clusterMembers[m], clusterLeaders[m]);
-			}
-		}
-		for (size_t k = 0; k < lastMembers.size(); k++) {
-			if (std::find(clusterMembers.begin(), clusterMembers.end(), lastMembers[k]) != clusterMembers.end()) continue;
-			flips++;
-			if (journalled++ < 4) FRAME_JOURNAL("lamp shadow group: lamp %p left lamp %p's group (its own shadow again, or out of the ranking)", lastMembers[k], lastLeaders[k]);
-		}
-		BeatSeries::Set(BeatSeries::ClusterMembers, (unsigned)clusterMembers.size());
-		BeatSeries::Set(BeatSeries::ClusterFlips, flips);
-		lastMembers = clusterMembers; lastLeaders = clusterLeaders;
-	}
-
-	auto v = rankedLamps.begin();
-	const int slotVisits = TrackedLightsMax + ShadowCubeMapsMax;
-	for (int i = 0; i < slotVisits; i++) {
-		// Out of lamps: the rest of the tracked list is emptied (unused shadow slots stay cleared: they are assigned after this loop).
-		if (v == rankedLamps.end()) {
-			if (trackedSlot < TrackedLightsMax) {
-				LightsList[trackedSlot] = NULL;
-				LightPosition[trackedSlot] = LightColor[ShadowCubeMapsScreen + trackedSlot] = noLight;
-				trackedSlot++;
-			}
-			continue;
-		}
-
+	int trackedSlot = 0;
+	for (auto v = rankedLamps.begin(); v != rankedLamps.end() && trackedSlot < TrackedLightsMax; ++v) {
 		NiPointLight* lamp = v->second->sourceLight;
-		if (!lamp) {
-			v++;
-			continue;
-		}
-
-		if (lamp->EffectType == NiDynamicEffect::EffectTypes::POINT_LIGHT) {
-			// Every lamp may cast (the plugin's cast-shadow flag is not read: JIP breaks it), unless one of the rules below says not.
-			bool castsShadow = true;
-			if (fillLightRadius > 0.0f && lamp->Spec.r > fillLightRadius) {	// UNOFFICIAL FillLightRadius, see above
-				// (FillLightShadowStrength above 0: it keeps a shadow, that much of a full one: PointShadowForward::Publish)
-				castsShadow = lampCfg->Forward.FillLightShadowStrength > 0.0f;
-				static const void* loggedFill[64] = {};
-				static int loggedFillCount = 0;
-				if (logLamps && loggedFillCount < 64) {
-					bool seen = false;
-					for (int f = 0; f < loggedFillCount; f++) if (loggedFill[f] == v->second) seen = true;
-					if (!seen) {
-						loggedFill[loggedFillCount++] = v->second;
-						const D3DXVECTOR4 at = lamp->m_worldTransform.pos.toD3DXVEC4();
-						Logger::Log("LAMP %p is a fill light (reach %.0f > FillLightRadius %.0f): it lights as before, its shadow at strength %.2f (0: none) | at %.0f %.0f %.0f, colour %.2f %.2f %.2f x %.2f",
-							v->second, lamp->Spec.r, fillLightRadius, lampCfg->Forward.FillLightShadowStrength, at.x, at.y, at.z, lamp->Diff.r, lamp->Diff.g, lamp->Diff.b, lamp->Dimmer);
-					}
-				}
-			}
-
-			if (classifyLamps && castsShadow) {	// UNOFFICIAL InvisibleLightShadowStrength, see above
-				const bool invisible = LampFixtures::Invisible(lamp, lampCfg->Forward.FixtureDistance);
-				if (invisible) castsShadow = invisibleStrength > 0.0f;
-				static std::unordered_map<const void*, unsigned> loggedKind;	// light -> glow list generation it was logged for
-				if (logLamps && loggedKind.size() < 512) {
-					auto seen = loggedKind.find(v->second);
-					if (seen == loggedKind.end() || seen->second != LampFixtures::Generation) {
-						loggedKind[v->second] = LampFixtures::Generation;
-						const D3DXVECTOR4 at = lamp->m_worldTransform.pos.toD3DXVEC4();
-						Logger::Log("LAMP %p is %s: nearest glowing mesh %.0f units (GLOW %d; FixtureDistance %.0f; %u glowing meshes in the cell)%s | at %.0f %.0f %.0f, reach %.0f, colour %.2f %.2f %.2f x %.2f",
-							v->second, invisible ? "an INVISIBLE light" : "at a lamp", LampFixtures::NearestGlow(lamp), LampFixtures::NearestGlowIndex(lamp),
-							lampCfg->Forward.FixtureDistance, (unsigned)LampFixtures::Glows.size(),
-							invisible ? (invisibleStrength > 0.0f ? ", its shadow at InvisibleLightShadowStrength" : ", no shadow") : "",
-							at.x, at.y, at.z, lamp->Spec.r, lamp->Diff.r, lamp->Diff.g, lamp->Diff.b, lamp->Dimmer);
-					}
-				}
-			}
-
-			float lampReach = lamp->Spec.r * lampCfg->LightRadiusMult;
-			D3DXVECTOR4 lampPos = lamp->m_worldTransform.pos.toD3DXVEC4();
-			lampPos.w = lampReach;
-
-			if (castsShadow && !clusterMembers.empty() && std::find(clusterMembers.begin(), clusterMembers.end(), (const void*)v->second) != clusterMembers.end())
-				castsShadow = false;	// UNOFFICIAL ShadowClusterEnabled: its group's brightest lamp casts the shadow
-
-			if (castsShadow && shadowSlot >= ShadowLightsMax && lampReach > 10) ShadowPool::NoteCandidate(v->second);	// UNOFFICIAL 2026-10-29 ShadowPool
-			if (castsShadow && shadowSlot < ShadowLightsMax && lampReach > 10) {
-				// add found light to the ranked list of lights that cast shadows (slots are assigned below)
-				ShadowCasters[shadowSlot] = v->second;
-
-				shadowSlot++;
-				TheShadowManager->PointLightsNum++; // Constant to track number of shadow casting lights are present
-			}
-			else if (trackedSlot < TrackedLightsMax) {
-				LightsList[trackedSlot] = lamp;
-				LightPosition[trackedSlot] = lampPos;
-				LightColor[ShadowCubeMapsScreen + trackedSlot] = D3DXVECTOR4(lamp->Diff.r, lamp->Diff.g, lamp->Diff.b, lamp->Dimmer);
-				trackedSlot++;
-			};
-		}
-		else if (lamp->EffectType == NiDynamicEffect::EffectTypes::SPOT_LIGHT) {
-			// Here will go the collecting of the spotlights and setting of constants
-		}
-		v++;
+		if (lamp->EffectType != NiDynamicEffect::EffectTypes::POINT_LIGHT) continue;
+		D3DXVECTOR4 lampPos = lamp->m_worldTransform.pos.toD3DXVEC4();
+		lampPos.w = lamp->Spec.r * LampReachMult;
+		LightsList[trackedSlot] = lamp;
+		LightPosition[trackedSlot] = lampPos;
+		LightColor[ShadowCubeMapsScreen + trackedSlot] = D3DXVECTOR4(lamp->Diff.r, lamp->Diff.g, lamp->Diff.b, lamp->Dimmer);
+		trackedSlot++;
 	}
-
-	// Give every caster a cubemap slot, each light keeping the slot it had last frame (PointShadowSlots.h): a light that
-	// only changed rank no longer forces its cubemap to be redrawn. The slot order does not change the image, except for
-	// the last slot, which PointShadows.fx lights without a shadow lookup: it keeps the farthest caster, as the plain
-	// distance order gave it, and only slots 0..10 take part in the stable assignment.
-	{
-		const int casters = TheShadowManager->PointLightsNum;
-		const int sampledSlots = allSlots || batched ? ShadowLightsMax : min(ShadowLightsMax, (int)ShadowCubeMapsSampled);
-		const int stableCasters = min(casters, sampledSlots);
-		const void* ranked[ShadowCubeMapsMax] = {};
-		const void* assigned[ShadowCubeMapsMax] = {};
-		for (int r = 0; r < stableCasters; r++) ranked[r] = ShadowCasters[r];
-		// UNOFFICIAL 2026-11-01 FadeOut ([Shaders.ShadowsInteriors.Forward] FadeOut, seconds, live, 0 = off; docs/next/FLICKER-PROGRAM.md part 3),
-		// indoors with the forward lamp shadows: a lamp's shadow faded IN over FadeIn when it got a slot but vanished at once when it lost it.
-		// Now a slot holder that drops out of the ranked casters keeps its slot (so its cube map, its atlas tile and its RT slot) while its
-		// shadow fades out over FadeOut (PointShadowForward::FadeOutLeft, multiplied into the slot's fade by Publish), then lets it go; if it
-		// ranks again before that, its shadow climbs back at the same rate. A newcomer takes a free slot at once if there is one, otherwise it
-		// waits (it lights unshadowed, as any lamp past the cap does, and takes the slot when it is free, then fades in). The choice: the
-		// slots stay the LightPoints ones (a fading lamp does not use slots above LightPoints: those have no cube map drawn, and the pool
-		// draws through the last one), so LightPoints stays the cap of shadowed lamps, full or fading, and nothing costs more. A lamp it drops
-		// that the ShadowPool also holds is let go at once (FadeOutPooled: the pool's still map takes over, unfaded); a lamp that leaves the
-		// game's list, is culled or switched off is let go at once. 0: AssignStablePointShadowSlots as before.
-		const float fadeOut = indoorsForward && allSlots && !batched ? lampCfg->Forward.FadeOut : 0.0f;
-		bool fadeHeld[ShadowCubeMapsMax] = {}, fadeWaiting[ShadowCubeMapsMax] = {};
-		int fadeHeldCount = 0, fadeWaitingCount = 0;
-		{
-			static double fadeClock = 0.0;
-			const double fadeNow = ShadowHold::Now();
-			const float step = fadeClock > 0.0 ? (float)(std::min)((std::max)(fadeNow - fadeClock, 0.0), 0.1) : 0.0f;	// (capped: a loading screen is not a fade)
-			fadeClock = fadeNow;
-			if (fadeOut > 0.0f) {
-				auto isRanked = [&](const void* light) { for (int r = 0; r < stableCasters; r++) if (ranked[r] == light) return true; return false; };
-				auto isAlive = [&](const void* light) { return std::find(aliveLamps.begin(), aliveLamps.end(), light) != aliveLamps.end(); };
-				for (int s = 0; s < sampledSlots; s++) {
-					const ShadowSceneLight* light = (const ShadowSceneLight*)previousSlots[s];
-					if (!light) continue;
-					float& left = PointShadowForward::FadeOutLeft[s];
-					if (PointShadowForward::FadeOutLamp[s] != light) { PointShadowForward::FadeOutLamp[s] = light; left = 1.0f; }
-					if (isRanked(light)) { left = (std::min)(1.0f, left + step / fadeOut); continue; }
-					if (PointShadowForward::FadeOutPooled[s] || !isAlive(light)) continue;	// let go at once
-					const bool first = left >= 1.0f;
-					left -= step / fadeOut;
-					if (!(left > 0.0f)) continue;	// faded out: let go
-					fadeHeld[s] = true;
-					fadeHeldCount++;
-					static unsigned fadeLogs = 0;
-					if (first && logLamps && fadeLogs < 200) { fadeLogs++; Logger::Log("LAMP %p is outranked: it keeps slot %d while its shadow fades out (FadeOut %.2f s)", (const void*)light, s, fadeOut); }
-				}
-			}
-			for (int s = 0; s < ShadowCubeMapsMax; s++) PointShadowForward::FadeOutPooled[s] = false;
-		}
-		if (fadeOut > 0.0f) {
-			AssignStablePointShadowSlotsHeld(previousSlots, ranked, stableCasters, sampledSlots, fadeHeld, assigned, fadeWaiting);
-			for (int r = 0; r < stableCasters; r++) if (fadeWaiting[r]) fadeWaitingCount++;
-		}
-		else AssignStablePointShadowSlots(previousSlots, ranked, stableCasters, sampledSlots, assigned);
-		for (int s = 0; s < ShadowCubeMapsMax; s++)	// (a slot's FadeOut entry follows whoever has it now; a new holder starts full)
-			if (s >= sampledSlots || PointShadowForward::FadeOutLamp[s] != assigned[s]) {
-				PointShadowForward::FadeOutLamp[s] = s < sampledSlots ? (const ShadowSceneLight*)assigned[s] : nullptr;
-				PointShadowForward::FadeOutLeft[s] = 1.0f;
-			}
-		// FadeOut: the lamps fading in a slot are not also in the tracked (unshadowed) list, which the fill loop above gave them; the
-		// newcomers waiting for a slot go to its front (they rank above every lamp in it) as unshadowed lamps, and into the pool's candidates.
-		if (fadeHeldCount || fadeWaitingCount) {
-			NiPointLight* keepLight[TrackedLightsMax] = {};
-			D3DXVECTOR4 keepPos[TrackedLightsMax], keepColour[TrackedLightsMax];
-			int kept = 0;
-			for (int r = 0; r < stableCasters && kept < TrackedLightsMax; r++) {
-				if (!fadeWaiting[r] || !ShadowCasters[r] || !ShadowCasters[r]->sourceLight) continue;
-				NiPointLight* L = ShadowCasters[r]->sourceLight;
-				keepLight[kept] = L;
-				keepPos[kept] = L->m_worldTransform.pos.toD3DXVEC4();
-				keepPos[kept].w = L->Spec.r * lampCfg->LightRadiusMult;
-				keepColour[kept] = D3DXVECTOR4(L->Diff.r, L->Diff.g, L->Diff.b, L->Dimmer);
-				kept++;
-			}
-			auto heldLight = [&](const NiPointLight* L) {
-				for (int s = 0; s < sampledSlots; s++) if (fadeHeld[s] && assigned[s] && ((const ShadowSceneLight*)assigned[s])->sourceLight == L) return true;
-				return false;
-			};
-			for (int t = 0; t < trackedSlot && kept < TrackedLightsMax; t++) {
-				if (!LightsList[t] || heldLight(LightsList[t])) continue;
-				keepLight[kept] = LightsList[t]; keepPos[kept] = LightPosition[t]; keepColour[kept] = LightColor[ShadowCubeMapsScreen + t];
-				kept++;
-			}
-			for (int t = 0; t < TrackedLightsMax; t++) {
-				LightsList[t] = t < kept ? keepLight[t] : nullptr;
-				LightPosition[t] = t < kept ? keepPos[t] : noLight;
-				LightColor[ShadowCubeMapsScreen + t] = t < kept ? keepColour[t] : noLight;
-			}
-			trackedSlot = kept;
-			if (fadeWaitingCount && ShadowPool::Wanted() > 0) {
-				std::vector<ShadowSceneLight*> waiting;
-				for (int r = 0; r < stableCasters; r++) if (fadeWaiting[r] && ShadowCasters[r]) waiting.push_back(ShadowCasters[r]);
-				ShadowPool::Candidates.insert(ShadowPool::Candidates.begin(), waiting.begin(), waiting.end());
-			}
-		}
-		// LogLamps: the lamps that gained or lost their shadow since last frame, and why. Only lamps in this frame's notes are
-		// read (a lamp gone from the game's list may be freed: only its address is printed).
-		static unsigned lampLogLines = 0;
-		if (logLamps && lampLogLines < 600) {
-			auto inSet = [](const void* const* set, int count, const void* light) { for (int s = 0; s < count; s++) if (set[s] == light) return true; return false; };
-			auto find = [&](const void* light) -> const LampNote* { for (int n = 0; n < noteCount; n++) if (notes[n].light == light) return &notes[n]; return nullptr; };
-			auto rankOf = [&](const void* light) { int r = 1; for (const auto& entry : rankedLamps) { if (entry.second == light) return r; r++; } return 0; };
-			static const char* const why[] = { "outranked", "culled by the game", "off or too dim", "its light does not reach the view", "too far (8000)" };
-			for (int s = 0; s < sampledSlots && lampLogLines < 600; s++) {
-				const void* lost = previousSlots[s];
-				if (lost && !inSet(assigned, sampledSlots, lost)) {
-					lampLogLines++;
-					const LampNote* n = find(lost);
-					if (!n) Logger::Log("LAMP %p lost its shadow: no longer in the game's light list.", lost);
-					else Logger::Log("LAMP %p lost its shadow: %s (rank %d of %d, %d get shadows) | at %.0f %.0f %.0f radius %.0f, %.0f away, colour %.2f %.2f %.2f x %.2f, key %.3f",
-						lost, why[n->reason], n->reason ? 0 : rankOf(lost), (int)rankedLamps.size(), sampledSlots, n->position.x, n->position.y, n->position.z,
-						n->radius, n->distance, n->colour.x, n->colour.y, n->colour.z, n->colour.w, n->key);
-				}
-				const void* gained = assigned[s];
-				if (gained && !inSet(previousSlots, sampledSlots, gained) && lampLogLines < 600) {
-					lampLogLines++;
-					const LampNote* n = find(gained);
-					if (n) Logger::Log("LAMP %p got a shadow (slot %d, rank %d of %d) | at %.0f %.0f %.0f radius %.0f, %.0f away, colour %.2f %.2f %.2f x %.2f, key %.3f, carry flag %d, cube radius %.0f",
-						gained, s, rankOf(gained), (int)rankedLamps.size(), n->position.x, n->position.y, n->position.z, n->radius, n->distance,
-						n->colour.x, n->colour.y, n->colour.z, n->colour.w, n->key, n->carry, n->radius * lampCfg->LightRadiusMult);
-				}
-			}
-			if (lampLogLines >= 600) Logger::Log("LAMP log: 600 lines, stopping until restart.");
-		}
-		if (!allSlots && !batched && casters > sampledSlots) assigned[ShadowCubeMapsScreen - 1] = ShadowCasters[sampledSlots];
-		// UNOFFICIAL 2026-11-01 (SessionLog / frame journal): each slot that changed lamp (a handover redraws its cube map), and how many
-		// lamps crossed the 16th place of the ranking (a pixel's first 16 lamps get the deferred lamps' full filter)
-		for (int s = 0; s < sampledSlots; s++) {
-			if (assigned[s] == previousSlots[s]) continue;
-			SessionLog::Count.lampSlotChanges++;
-			FRAME_JOURNAL("lamp shadow slot %d: %p out, %p in", s, previousSlots[s], assigned[s]);
-		}
-		{	// (2026-11-01: always, for the in-memory ring of the FLASH / REPORT dumps: 16 x 16 pointer compares)
-			static const void* lastTop[16] = {};
-			const void* top[16] = {};
-			const int topCount = min(casters, 16);
-			for (int r = 0; r < topCount; r++) top[r] = ShadowCasters[r];
-			int crossed = 0;
-			for (int r = 0; r < 16; r++) {
-				if (!top[r]) continue;
-				bool before = false;
-				for (int k = 0; k < 16 && !before; k++) before = lastTop[k] == top[r];
-				if (!before) crossed++;
-			}
-			if (crossed) FRAME_JOURNAL("lamp ranking: %d lamps entered the first 16 (%d casters)", crossed, casters);
-			memcpy(lastTop, top, sizeof(top));
-		}
-		for (int s = 0; s < ShadowCubeMapsMax; s++) previousSlots[s] = s < sampledSlots ? assigned[s] : nullptr;
-
-		for (int s = 0; s < ShadowCubeMapsMax; s++) {
-			ShadowSceneLight* shadowLight = (ShadowSceneLight*)assigned[s];
-			ShadowLightsList[s] = shadowLight;
-			if (!shadowLight) continue; // position and colour stay cleared
-			NiPointLight* lamp = shadowLight->sourceLight;
-			D3DXVECTOR4 lampPos = lamp->m_worldTransform.pos.toD3DXVEC4();
-			lampPos.w = lamp->Spec.r * lampCfg->LightRadiusMult;
-			BatchLightPosition[s] = lampPos;
-			BatchLightColor[s] = D3DXVECTOR4(lamp->Diff.r, lamp->Diff.g, lamp->Diff.b, lamp->Dimmer);
-			if (s >= ShadowCubeMapsScreen) continue;	// (the screen-space passes' arrays end at 12; see below)
-			if (batched && s == ShadowCubeMapsScreen - 1) continue;	// (batched: slot 11 is the second batch's, with its shadow)
-			shadowConsts->ShadowLightPosition[s] = lampPos;
-			LightColor[s] = D3DXVECTOR4(lamp->Diff.r, lamp->Diff.g, lamp->Diff.b, lamp->Dimmer);
-		}
-		// UNOFFICIAL (2026-10-08): the darkening mask (KeepDarkening, PointShadows.fx) knows 12 shadow lamps and 12 tracked
-		// ones. Lamps in the forward slots past 12 go to the front of the tracked list, so what they light is not darkened as
-		// unlit; what no longer fits there (forward slots past 24, the tracked lamps they push off) goes to the extra list,
-		// which the mask reads too (TESR_ExtraLights, the next ExtraLightsMax: the mask then knows the 40 nearest lamps). One
-		// register per lamp: w packs the radius (whole units) and the weight the mask gives it, luma(colour) x dimmer.
-		if (allSlots && sampledSlots > ShadowCubeMapsScreen) {
-			NiPointLight* keepLight[TrackedLightsMax] = {};
-			D3DXVECTOR4 keepPos[TrackedLightsMax], keepColour[TrackedLightsMax];
-			int kept = 0, extra = 0;
-			auto take = [&](NiPointLight* light, const D3DXVECTOR4& pos, const D3DXVECTOR4& colour) {
-				if (kept < TrackedLightsMax) { keepLight[kept] = light; keepPos[kept] = pos; keepColour[kept] = colour; kept++; }
-				else if (extra < ExtraLightsMax && pos.w >= 1.0f) {
-					const float weight = (0.2126f * colour.x + 0.7152f * colour.y + 0.0722f * colour.z) * colour.w;	// Helpers.hlsl luma
-					ExtraLights[extra] = pos;
-					ExtraLights[extra].w = floorf(pos.w) * 8.0f + std::clamp(weight, 0.0f, 7.99f);
-					extra++;
-				}
-			};
-			for (int s = ShadowCubeMapsScreen; s < sampledSlots; s++) {
-				ShadowSceneLight* shadowLight = (ShadowSceneLight*)assigned[s];
-				if (!shadowLight || !shadowLight->sourceLight) continue;
-				NiPointLight* lamp = shadowLight->sourceLight;
-				D3DXVECTOR4 pos = lamp->m_worldTransform.pos.toD3DXVEC4();
-				pos.w = lamp->Spec.r * lampCfg->LightRadiusMult;
-				take(lamp, pos, D3DXVECTOR4(lamp->Diff.r, lamp->Diff.g, lamp->Diff.b, lamp->Dimmer));
-			}
-			for (int t = 0; t < trackedSlot; t++)
-				if (LightsList[t]) take(LightsList[t], LightPosition[t], LightColor[ShadowCubeMapsScreen + t]);
-			for (int t = 0; t < TrackedLightsMax; t++) {
-				LightsList[t] = t < kept ? keepLight[t] : nullptr;
-				LightPosition[t] = t < kept ? keepPos[t] : noLight;
-				LightColor[ShadowCubeMapsScreen + t] = t < kept ? keepColour[t] : noLight;
-			}
-		}
-	}
+	for (int t = trackedSlot; t < TrackedLightsMax; t++) LightsList[t] = nullptr;
 
 	lightsClock.LogTime("ShaderManager::GetNearbyLights");
 }
-
-
-// UNOFFICIAL ExteriorLightPoints (2026-10-13): the screen-space point-shadow pass reads 11 shadowed lamps at once (ps_3_0 has 16
-// samplers), so outdoors past those the shadow slots are drawn in batches of 11 more: the slots' cube maps put in the first
-// 11 cube samplers' places (the samplers read through these pointers at each bind) and their lamps in the first 11 entries,
-// then the pass's AddShadowedLamps technique adds their light to the buffer (blend one, one). The sum is saturated where it
-// is read, as the single pass saturated its own; the lamps without shadows and the flashlight are in the first batch only.
-void ShaderManager::RenderPointShadowBatches() {
-	ShadowsExteriorEffect* shadows = Effects.ShadowsExteriors;
-	const int slots = PointShadowForward::ShadowedSlots(true);
-	const int batchSize = ShadowCubeMapsSampled;	// 11
-	if (slots <= batchSize || !Effects.PointShadows->Effect || Effects.PointShadows->Effect->GetTechnique(1) == NULL) return;
-	IDirect3DCubeTexture9* savedCube[ShadowCubeMapsScreen];
-	D3DXVECTOR4 savedPosition[ShadowCubeMapsScreen], savedColour[ShadowCubeMapsScreen];
-	for (int k = 0; k < ShadowCubeMapsScreen; k++) {
-		savedCube[k] = shadows->Textures.ShadowCubeMapTexture[k];
-		savedPosition[k] = shadows->Constants.ShadowLightPosition[k];
-		savedColour[k] = LightColor[k];
-	}
-	int drawn = 0;
-	for (int first = batchSize; first < slots; first += batchSize) {
-		bool any = false;
-		for (int k = 0; k < ShadowCubeMapsScreen; k++) {
-			const int s = first + k;
-			IDirect3DCubeTexture9* cube = k < batchSize && s < slots ? shadows->Textures.ShadowCubeMapTexture[s] : nullptr;
-			const bool live = cube && BatchLightPosition[s].w > 0.0f;
-			shadows->Textures.ShadowCubeMapTexture[k] = live ? cube : savedCube[k];	// (an unused entry keeps a valid cube bound)
-			shadows->Constants.ShadowLightPosition[k] = live ? BatchLightPosition[s] : D3DXVECTOR4(0, 0, 0, 0);
-			LightColor[k] = live ? BatchLightColor[s] : D3DXVECTOR4(0, 0, 0, 0);
-			any |= live;
-		}
-		if (any) { RenderEffectToRT(shadows->Textures.ShadowPassSurface, Effects.PointShadows, false, 1); drawn++; }
-	}
-	int live = 0;
-	for (int s = 0; s < slots; s++) live += BatchLightPosition[s].w > 0.0f;
-	static int loggedLive = -1, loggedDrawn = -1;
-	if (live != loggedLive || drawn != loggedDrawn) {
-		Logger::Log("UNOFFICIAL ExteriorLightPoints: %d lamps with shadows (of %d slots), %d further batch(es) drawn", live, slots, drawn);
-		loggedLive = live; loggedDrawn = drawn;
-	}
-	for (int k = 0; k < ShadowCubeMapsScreen; k++) {
-		shadows->Textures.ShadowCubeMapTexture[k] = savedCube[k];
-		shadows->Constants.ShadowLightPosition[k] = savedPosition[k];
-		LightColor[k] = savedColour[k];
-	}
-}
-
-// Whether the shadow pass runs this frame: indoors with the interior shadows on; outdoors when an ortho map is wanted or
-// the sun shadows are on (setting and effect).
-bool ShaderManager::ShouldRenderShadowMaps() {
-	if (!GameState.isExterior) return Effects.ShadowsInteriors->Enabled;
-	const ShadowsExteriorEffect* sun = Effects.ShadowsExteriors;
-	return orthoRequired || orthoSkyRequired || (sun->Settings.Exteriors.Enabled && sun->Enabled);
-}
-
-/*
-* Renders a given effect to an arbitrary render target
-*/
-float LampContactStrength();	// UNOFFICIAL 2026-10-16 (effects\ShadowsExterior.cpp)
-bool LampMaskHalfRes();	// UNOFFICIAL 2026-10-16 MaskHalfRes (effects\ShadowsExterior.cpp)
-IDirect3DTexture9* LampMaskHalfTexture();
-IDirect3DSurface9* LampMaskHalfSurface();
-
-/*
-* UNOFFICIAL 2026-10-18 LampMaskScissor (contribution audit, work\bench\deep-roadmap\evidence\contrib-LOG.md). The lamp mask
-* (PointShadows.fx Shadow(), technique MergedPointShadows) is the sum of the lamps' light at each pixel's reconstructed position
-* world_pos = TESR_CameraPosition + toWorld(uv) * depth. Every lamp term is exactly 0 where that position is not inside the
-* lamp's sphere (its radius = the .w the shader divides by): a shadowed slot returns 0 when !(distance < 1) (w 0 included: the
-* distance is then INF or NaN), slot 11 and the tracked lamps go through GetPointLightAtten / LampReach, both exactly 0 from
-* distance 1 on, the flashlight's attenuation is saturate((1 - s)^2 / (1 + 5 s)) = 0 at s = 1, and saturate(0) = 0. Since
-* world_pos lies on the pixel's own view ray (toWorld uses the view matrix's axes and 1 / P00, 1 / P11, exactly what is read
-* here), a pixel whose ray misses every lamp's sphere is written 0. So: the screen rectangle holding the projections of the lamps'
-* spheres (each sphere's world-aligned bounding box, widened by 2 % + 2 units, its 8 corners projected, +-1 pixel) is the only
-* place the pass can write anything but 0. No lamp (or none on screen): the target is just cleared (the pass's own first step);
-* otherwise cleared, then the pass drawn with the scissor test on that rectangle. A box reaching behind the camera, a lamp list
-* this does not cover (the extra lamps), an unusual radius or camera: the whole pass, as before.
-* Returns 0 = draw as before, 1 = nothing to draw (clear only), 2 = draw inside 'rect'.
-*/
-int LampMaskRect(RECT& rect, int& lampCount) {	// (not static: EffectChain.cpp)
-	lampCount = 0;
-	if (TheShaderManager->ExtraLights[0].w != 0.0f) return 0;	// (the extra lamps: forward shadows indoors only; not covered)
-	D3DXVECTOR4 lamps[ShadowCubeMapsScreen + TrackedLightsMax + 1];
-	for (int i = 0; i < ShadowCubeMapsScreen; i++)
-		if (TheShaderManager->Effects.ShadowsExteriors->Constants.ShadowLightPosition[i].w != 0.0f) lamps[lampCount++] = TheShaderManager->Effects.ShadowsExteriors->Constants.ShadowLightPosition[i];
-	for (int i = 0; i < TrackedLightsMax; i++)
-		if (TheShaderManager->LightPosition[i].w != 0.0f) lamps[lampCount++] = TheShaderManager->LightPosition[i];
-	if (TheShaderManager->SpotLightPosition[0].w != 0.0f) lamps[lampCount++] = TheShaderManager->SpotLightPosition[0];
-	if (lampCount == 0) return 1;
-	// The camera as the shader sees it, read from the same memory its constants are uploaded from at this moment
-	// (TESR_ViewTransform = viewMatrix, TESR_ProjectionTransform = projMatrix, TESR_CameraPosition). The effect gets the matrices
-	// as stored (Depth.hlsl's projectPosition multiplies a row vector by TESR_ProjectionTransform, D3D style, and works), so
-	// toWorld's TESR_ViewTransform[0..2][2] is the view matrix's third column, the camera's forward axis (right, up: columns 1, 2).
-	const D3DXMATRIX& V = TheRenderManager->viewMatrix;
-	const D3DXMATRIX& P = TheRenderManager->projMatrix;
-	const D3DXVECTOR3 R(V._11, V._21, V._31), U(V._12, V._22, V._32), F(V._13, V._23, V._33);
-	// Sanity: a rotation (unit, orthogonal axes) and a perspective projection; anything else draws the pass whole.
-	if (fabsf(D3DXVec3Length(&F) - 1.0f) > 1e-3f || fabsf(D3DXVec3Length(&R) - 1.0f) > 1e-3f || fabsf(D3DXVec3Length(&U) - 1.0f) > 1e-3f ||
-		fabsf(D3DXVec3Dot(&F, &R)) > 1e-3f || fabsf(D3DXVec3Dot(&F, &U)) > 1e-3f || !(P._11 > 0.0f) || !(P._22 > 0.0f) || P._44 != 0.0f) {
-		static bool reported = false;
-		if (!reported) { reported = true; Logger::Log("LAMP MASK SCISSOR: unusual camera matrices (forward %.4f %.4f %.4f, P44 %.3f): the pass is drawn whole", F.x, F.y, F.z, P._44); }
-		return 0;
-	}
-	{	// once: the forward axis next to the camera's (InvViewMatrix, the world camera) for the record
-		static bool logged = false;
-		const D3DXMATRIX& I = TheRenderManager->InvViewMatrix;
-		if (!logged) { logged = true; Logger::Log("LAMP MASK SCISSOR: view forward %.4f %.4f %.4f, world camera forward %.4f %.4f %.4f, P00 %.4f P11 %.4f", F.x, F.y, F.z, I._31, I._32, I._33, P._11, P._22); }
-	}
-	const float W = (float)TheRenderManager->width, H = (float)TheRenderManager->height;
-	const D3DXVECTOR3 C(TheRenderManager->CameraPosition.x, TheRenderManager->CameraPosition.y, TheRenderManager->CameraPosition.z);
-	float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
-	bool any = false;
-	for (int k = 0; k < lampCount; k++) {
-		const float radius = lamps[k].w;
-		if (!(radius > 0.0f) || radius > 1e6f) return 0;
-		const float reach = radius * 1.02f + 2.0f;
-		float lx0 = 1e30f, ly0 = 1e30f, lx1 = -1e30f, ly1 = -1e30f;
-		// fixes-a #14: the box's corners in camera space (x right, y up, z forward). A pixel's reconstructed position has z = its depth,
-		// which is never behind the near plane, so only the part of the box with z >= kNearClip can meet a pixel: a box entirely behind
-		// that costs nothing (the lamp is skipped), and a box that straddles it is clipped to it (the 12 edges that cross the plane
-		// give the new vertices; the hull of a convex polygon's projection is the hull of its vertices' projections). The old code
-		// drew the whole pass for either, so one lamp behind the camera switched the scissor off. kNearClip is a tenth of the world
-		// near plane NVR sets (2.5, CameraManager.cpp), so nothing visible is cut (the in-game LampMaskScissorCheck compares it).
-		const float kNearClip = 0.25f;
-		D3DXVECTOR3 cam[8];
-		bool front[8];
-		int inFront = 0;
-		for (int corner = 0; corner < 8; corner++) {
-			const D3DXVECTOR3 p(lamps[k].x + ((corner & 1) ? reach : -reach) - C.x, lamps[k].y + ((corner & 2) ? reach : -reach) - C.y,
-				lamps[k].z + ((corner & 4) ? reach : -reach) - C.z);
-			cam[corner] = D3DXVECTOR3(D3DXVec3Dot(&p, &R), D3DXVec3Dot(&p, &U), D3DXVec3Dot(&p, &F));
-			front[corner] = cam[corner].z >= kNearClip;
-			if (front[corner]) inFront++;
-		}
-		if (inFront == 0) continue;	// the whole box is behind the camera: this lamp reaches no pixel
-		auto grow = [&](float x, float y, float z) {
-			const float u = (x / z * P._11 + 1.0f) * 0.5f * W;	// toWorld inverted: 2u - 1 = (x / z) * P00
-			const float v = (1.0f - y / z * P._22) * 0.5f * H;	// 2v - 1 = -(y / z) * P11
-			lx0 = (std::min)(lx0, u); lx1 = (std::max)(lx1, u); ly0 = (std::min)(ly0, v); ly1 = (std::max)(ly1, v);
-		};
-		for (int corner = 0; corner < 8; corner++) {
-			if (!front[corner]) continue;
-			grow(cam[corner].x, cam[corner].y, cam[corner].z);
-			if (inFront == 8) continue;
-			for (int bit = 1; bit < 8; bit <<= 1) {	// an edge from this corner to one behind the plane: its crossing point
-				const int other = corner ^ bit;
-				if (front[other]) continue;
-				const float t = (kNearClip - cam[corner].z) / (cam[other].z - cam[corner].z);
-				grow(cam[corner].x + (cam[other].x - cam[corner].x) * t, cam[corner].y + (cam[other].y - cam[corner].y) * t, kNearClip);
-			}
-		}
-		if (lx1 < -1.0f || ly1 < -1.0f || lx0 > W + 1.0f || ly0 > H + 1.0f) continue;	// off screen: no pixel's ray meets it
-		any = true;
-		minX = (std::min)(minX, lx0); maxX = (std::max)(maxX, lx1); minY = (std::min)(minY, ly0); maxY = (std::max)(maxY, ly1);
-	}
-	if (!any) return 1;
-	rect.left = (LONG)(std::max)(0.0f, floorf(minX) - 1.0f);
-	rect.top = (LONG)(std::max)(0.0f, floorf(minY) - 1.0f);
-	rect.right = (LONG)(std::min)(W, ceilf(maxX) + 1.0f);
-	rect.bottom = (LONG)(std::min)(H, ceilf(maxY) + 1.0f);
-	if (rect.right <= rect.left || rect.bottom <= rect.top) return 1;
-	if (rect.left == 0 && rect.top == 0 && rect.right == (LONG)W && rect.bottom == (LONG)H) return 0;	// the whole screen anyway
-	return 2;
-}
-
-#if NVR_TEST_TOOLS
-/*
-* DIAGNOSTIC [Main.Main.Performance] LampMaskScissorCheck 1 (development builds only; release builds leave it out): every 8th
-* frame in which LampMaskScissor cleared or scissored the lamp mask, that buffer is read back, the whole pass is drawn over it
-* as without the switch, read back too, and the two are compared texel by texel (G16R16). The frame then goes on with the whole
-* pass's buffer, so the picture is the old one. Exact in any scene, moving or not (both from the same frame's inputs). A
-* test-only GPU stall.
-*/
-void LampMaskSelfCheck(IDirect3DDevice9* Device, IDirect3DSurface9* surface, int maskMode, const RECT& rect) {	// (not static: EffectChain.cpp)
-	static int check = 0;
-	static unsigned frame = 0, checks = 0, checksCleared = 0, diffInside = 0, diffOutside = 0, maxDiff = 0, reported = 0;
-	if ((frame % 60) == 0) check = TheSettingManager->GetSettingI("Main.Main.Performance", "LampMaskScissorCheck");
-	frame++;
-	if (check <= 0 || (frame % 8) != 0) return;
-	static IDirect3DSurface9* readA = nullptr;
-	static IDirect3DSurface9* readB = nullptr;
-	static D3DSURFACE_DESC have = {};
-	D3DSURFACE_DESC d = {};
-	if (FAILED(surface->GetDesc(&d)) || d.Format != D3DFMT_G16R16) return;
-	if (!readA || d.Width != have.Width || d.Height != have.Height) {
-		if (readA) { readA->Release(); readA = nullptr; }
-		if (readB) { readB->Release(); readB = nullptr; }
-		if (FAILED(Device->CreateOffscreenPlainSurface(d.Width, d.Height, d.Format, D3DPOOL_SYSTEMMEM, &readA, NULL)) ||
-			FAILED(Device->CreateOffscreenPlainSurface(d.Width, d.Height, d.Format, D3DPOOL_SYSTEMMEM, &readB, NULL))) {
-			Logger::Log("LAMP MASK CHECK: could not create the read-back surfaces");
-			if (readA) { readA->Release(); readA = nullptr; }
-			return;
-		}
-		have = d;
-	}
-	if (FAILED(Device->GetRenderTargetData(surface, readA))) return;
-	TheShaderManager->RenderEffectToRT(surface, TheShaderManager->Effects.PointShadows, true);	// the whole pass, as before
-	if (FAILED(Device->GetRenderTargetData(surface, readB))) return;
-	D3DLOCKED_RECT la = {}, lb = {};
-	if (FAILED(readA->LockRect(&la, NULL, D3DLOCK_READONLY))) return;
-	if (FAILED(readB->LockRect(&lb, NULL, D3DLOCK_READONLY))) { readA->UnlockRect(); return; }
-	unsigned inside = 0, outside = 0, worst = 0, firstX = 0, firstY = 0;
-	for (UINT y = 0; y < d.Height; y++) {
-		const UInt16* pa = (const UInt16*)((const UInt8*)la.pBits + (size_t)y * la.Pitch);
-		const UInt16* pb = (const UInt16*)((const UInt8*)lb.pBits + (size_t)y * lb.Pitch);
-		for (UINT x = 0; x < d.Width * 2; x++) {
-			if (pa[x] == pb[x]) continue;
-			const unsigned diff = pa[x] > pb[x] ? pa[x] - pb[x] : pb[x] - pa[x];
-			const bool in = maskMode == 2 && (LONG)(x / 2) >= rect.left && (LONG)(x / 2) < rect.right && (LONG)y >= rect.top && (LONG)y < rect.bottom;
-			if (!inside && !outside) { firstX = x / 2; firstY = y; }
-			if (in) inside++; else outside++;
-			if (diff > worst) worst = diff;
-		}
-	}
-	readB->UnlockRect();
-	readA->UnlockRect();
-	checks++;
-	if (maskMode == 1) checksCleared++;
-	diffInside += inside; diffOutside += outside; maxDiff = (std::max)(maxDiff, worst);
-	if ((inside || outside) && reported < 10) {
-		reported++;
-		Logger::Log("LAMP MASK CHECK: DIFFERENCE, mode %d rect %d %d %d %d: %u values inside, %u outside, max %u (16-bit units), first at %u %u",
-			maskMode, (int)rect.left, (int)rect.top, (int)rect.right, (int)rect.bottom, inside, outside, worst, firstX, firstY);
-	}
-	if (checks % 30 == 0)
-		Logger::Log("LAMP MASK CHECK: %u checks (%u cleared only, %u scissored), differing values: %u inside the rectangles, %u outside, max %u",
-			checks, checksCleared, checks - checksCleared, diffInside, diffOutside, maxDiff);
-}
-#endif
-
-#if NVR_TEST_TOOLS
-/*
-* DIAGNOSTIC [Main.Main.Performance] InteriorShadowFoldCheck N (development builds only): every Nth frame in which InteriorShadowFold
-* would apply, the frame takes the old path (the separate ShadowsInteriors pass, then the fog), and the scene as it was before that
-* pass is kept (FoldCheckScene). After the fog the result is read back, the folded fog pass is drawn from the kept scene into a spare
-* target with the same AO / sky inputs (VolumetricFogEffect sceneOverride / targetOverride), read back too, and the two are compared
-* bit for bit (16-bit float RGB). The frame goes on with the old result. Exact in any scene, moving or not (same frame, same inputs).
-*/
-static IDirect3DTexture9* FoldCheckSceneTexture = nullptr;
-IDirect3DSurface9* FoldCheckSceneSurface = nullptr;	// (not static: EffectChain.cpp)
-static IDirect3DTexture9* FoldCheckOutTexture = nullptr;
-static IDirect3DSurface9* FoldCheckOutSurface = nullptr;
-static IDirect3DSurface9* FoldCheckReadA = nullptr;
-static IDirect3DSurface9* FoldCheckReadB = nullptr;
-bool FoldCheckSurfaces(IDirect3DDevice9* Device, IDirect3DSurface9* like) {	// (not static: EffectChain.cpp)
-	D3DSURFACE_DESC d = {}, have = {};
-	if (!like || FAILED(like->GetDesc(&d)) || d.Format != D3DFMT_A16B16G16R16F) return false;
-	if (FoldCheckSceneSurface && SUCCEEDED(FoldCheckSceneSurface->GetDesc(&have)) && have.Width == d.Width && have.Height == d.Height) return true;
-	IUnknown* old[] = { FoldCheckSceneSurface, FoldCheckSceneTexture, FoldCheckOutSurface, FoldCheckOutTexture, FoldCheckReadA, FoldCheckReadB };
-	for (IUnknown* o : old) if (o) o->Release();
-	FoldCheckSceneSurface = FoldCheckOutSurface = FoldCheckReadA = FoldCheckReadB = nullptr;
-	FoldCheckSceneTexture = FoldCheckOutTexture = nullptr;
-	if (FAILED(Device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &FoldCheckSceneTexture, NULL)) ||
-		FAILED(FoldCheckSceneTexture->GetSurfaceLevel(0, &FoldCheckSceneSurface)) ||
-		FAILED(Device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &FoldCheckOutTexture, NULL)) ||
-		FAILED(FoldCheckOutTexture->GetSurfaceLevel(0, &FoldCheckOutSurface)) ||
-		FAILED(Device->CreateOffscreenPlainSurface(d.Width, d.Height, d.Format, D3DPOOL_SYSTEMMEM, &FoldCheckReadA, NULL)) ||
-		FAILED(Device->CreateOffscreenPlainSurface(d.Width, d.Height, d.Format, D3DPOOL_SYSTEMMEM, &FoldCheckReadB, NULL))) {
-		Logger::Log("INTERIOR SHADOW FOLD CHECK: could not create its surfaces");
-		FoldCheckSceneSurface = nullptr;	// (leaked on purpose: test only)
-		return false;
-	}
-	return true;
-}
-
-void InteriorFoldSelfCheck(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget, IDirect3DSurface9* SourceSurface,
-	bool ao, IDirect3DTexture9* aoTexture, IDirect3DTexture9* skyTexture) {
-	static unsigned checks = 0, differing = 0, failed = 0, reported = 0;
-	static unsigned long long differingPixels = 0;
-	static unsigned worst = 0;
-	VolumetricFogEffect* Fog = TheShaderManager->Effects.VolumetricFog;
-	IDirect3DSurface9* result = TheTextureManager->RenderedSurface;
-	if (!FoldCheckSceneSurface || !result || FAILED(Device->GetRenderTargetData(result, FoldCheckReadA))) { failed++; return; }
-	const int foldRound = TheSettingManager->SettingsMain.Main.InteriorShadowFoldRound;
-	Fog->compositeShadow = false;
-	Fog->compositeInteriorShadow = true;
-	Fog->compositeRound = foldRound == 1 ? 1.0f : foldRound == 2 ? 2.0f : foldRound == 3 ? 0.0f : Fog->halfStoreMode == 2 ? 2.0f : 0.0f;
-	Fog->compositeAO = ao;
-	Fog->compositeAOTexture = aoTexture;
-	Fog->compositeSkyTexture = ao ? skyTexture : nullptr;
-	Fog->compositeApplied = false;
-	Fog->gridTexture = nullptr;
-	Fog->sceneOverride = FoldCheckSceneTexture;
-	Fog->targetOverride = FoldCheckOutSurface;
-	{ Fog->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface); PixelInspector::AfterFrame(Fog); }
-	const bool applied = Fog->compositeApplied;
-	Fog->sceneOverride = nullptr;
-	Fog->targetOverride = nullptr;
-	Fog->compositeShadow = Fog->compositeAO = Fog->compositeApplied = Fog->compositeInteriorShadow = false;
-	Fog->compositeSkyTexture = nullptr;
-	Device->SetRenderTarget(0, RenderTarget);
-	if (!applied || FAILED(Device->GetRenderTargetData(FoldCheckOutSurface, FoldCheckReadB))) { failed++; return; }
-	D3DSURFACE_DESC d = {};
-	FoldCheckReadA->GetDesc(&d);
-	D3DLOCKED_RECT la = {}, lb = {};
-	if (FAILED(FoldCheckReadA->LockRect(&la, NULL, D3DLOCK_READONLY))) { failed++; return; }
-	if (FAILED(FoldCheckReadB->LockRect(&lb, NULL, D3DLOCK_READONLY))) { FoldCheckReadA->UnlockRect(); failed++; return; }
-	unsigned pixels = 0, frameWorst = 0, firstX = 0, firstY = 0;
-	for (UINT y = 0; y < d.Height; y++) {
-		const UInt16* pa = (const UInt16*)((const UInt8*)la.pBits + (size_t)y * la.Pitch);
-		const UInt16* pb = (const UInt16*)((const UInt8*)lb.pBits + (size_t)y * lb.Pitch);
-		for (UINT x = 0; x < d.Width; x++) {
-			bool differs = false;
-			for (int c = 0; c < 3; c++) {
-				const UInt16 a = pa[x * 4 + c], b = pb[x * 4 + c];
-				if (a == b) continue;
-				differs = true;
-				const unsigned diff = a > b ? a - b : b - a;	// in 16-bit float steps (same sign)
-				if (diff > frameWorst) frameWorst = diff;
-			}
-			if (differs) { if (!pixels) { firstX = x; firstY = y; } pixels++; }
-		}
-	}
-	FoldCheckReadB->UnlockRect();
-	FoldCheckReadA->UnlockRect();
-	checks++;
-	if (pixels) { differing++; differingPixels += pixels; worst = (std::max)(worst, frameWorst); }
-	if (pixels && reported < 12) {
-		reported++;
-		Logger::Log("INTERIOR SHADOW FOLD CHECK: DIFFERENCE, %u of %u pixels differ (max %u 16-bit float steps), first at %u %u",
-			pixels, d.Width * d.Height, frameWorst, firstX, firstY);
-	}
-	if (checks % 10 == 0 || (checks < 10 && !pixels))
-		Logger::Log("INTERIOR SHADOW FOLD CHECK: %u frames compared (old separate pass vs folded fog pass, same frame), %u differ (%llu pixels in all, max %u steps); %u checks could not run",
-			checks, differing, (unsigned long long)differingPixels, worst, failed);
-}
-#endif
 
 // One effect drawn into a surface of its own: that surface is target, rendered and source buffer at once.
 void ShaderManager::RenderEffectToRT(IDirect3DSurface9* renderTarget, EffectRecord* effect, bool clearRenderTarget, UINT techniqueIndex) {
@@ -2802,9 +1596,8 @@ static void LogActiveImageSpaceEffects() {
 static void LogActiveSwitches(bool force) {
 	static std::string lastLine;
 	static const char* sections[][2] = { { "Main.Main.Performance", "performance" }, { "Main.Main.ReducedQuality", "reduced quality" },
-		{ "Shaders.Terrain.Parallax", "terrain parallax" }, { "Shaders.ShadowsExteriors.SunSmoothing", "sun smoothing" },
+		{ "Shaders.Terrain.Parallax", "terrain parallax" },
 		{ "Shaders.BounceLight.Status", "bounce light" }, { "Shaders.BounceLight.Main", "bounce light" },
-		{ "Shaders.ContactHardening.Status", "contact hardening" }, { "Shaders.ContactHardening.Main", "contact hardening" },
 		{ "Shaders.Particles.Status", "lit particles" }, { "Shaders.Particles.Main", "lit particles" } };
 	typedef SettingManager::Configuration Config;
 	std::string line;	// " <section>: key=value key=value | <section>: ..."

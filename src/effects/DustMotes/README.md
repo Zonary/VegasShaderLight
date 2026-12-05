@@ -1,5 +1,8 @@
 # DustMotes - effect spec
 
+**Native D3D9 fork (2026-11-28): no shadows.** The shadow effects (ShadowsExteriors, ShadowsInteriors, SunFar, PointShadows, CloudShadows, ContactHardening) are gone from this build. Lamps come from the plain nearby list only (reach x ShaderManager::LampReachMult); the shadowed batch slots are gone.
+
+
 NEW 2026-11-03 (branch claude/dust-motes). FIXED the same day after the first bench (saloon16, int23: nothing visible): see section 10. Seen in game since (bench crops, saloon16); the cost below is still worked out, not measured.
 
 ## 1. Purpose

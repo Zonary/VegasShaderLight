@@ -1,5 +1,5 @@
 #include "Hooks.h"
-#include "../../core/PointShadowForward.h"
+#include "../../core/GamePass.h"	// the game's render pass record (was PointShadowForward.h)
 #include "../../core/ClothWind.h"	// UNOFFICIAL 2026-10-19 cloth round 5: the partition draw hook
 #include "../../core/ParticleSize.h"	// UNOFFICIAL 2026-11-04 soft particles
 #include "../../core/GrassTiming.h"	// UNOFFICIAL 2026-11-09 grass-cache study (test builds, GrassTiming key)
@@ -202,17 +202,6 @@ void AttachHooks() {
 	InstallFaceGenInteriorPatch();
 	kPipboyPostProcessDetour.ReplaceVirtualFunc(0x10780AC + 20 * 4, FOPipboyManager__RenderPostProcess);	// UNOFFICIAL 2026-11-04: raindrops on the Pip-Boy screen (HudRaindrops)
 
-	// UNOFFICIAL KeepLampsInView (PointShadowForward.h): the game's one lamp view test call, with forward shadows, unless another
-	// plugin has taken it.
-	if (TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "Enabled") ||
-		TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "KeepLampsInView")) {
-		const UInt32 site = PointShadowForward::kTestFrustumCallSite;
-		if (*(UInt8*)site == 0xE8 && site + 5 + *(SInt32*)(site + 1) == PointShadowForward::kTestFrustumCull) {
-			WriteRelCall(site, (UInt32)&PointShadowForward::TestFrustumCullHook);
-			Logger::Log("UNOFFICIAL KeepLampsInView: the game's lamp view test (ShadowSceneNode::PreOnVisible) is checked against the render camera");
-		}
-		else Logger::Log("UNOFFICIAL KeepLampsInView: the call at %08X is not the game's lamp view test (another plugin?); not hooked", site);
-	}
 
 	InstallGrassFirstHooks();	// UNOFFICIAL 2026-10-17 GrassFirst (Render.cpp): pass-through unless [Shaders.Grass.Main] DrawFirst = true
 	// UNOFFICIAL 2026-11-04 ParticleSize (core/ParticleSize.h): each particle's size on its vertices, for soft particles; lit particles on at startup only.

@@ -131,7 +131,7 @@ namespace PassFamilyView {
 	// Early in the pass hooks: true = skip this pass (the added passes of a several-pass object).
 	inline bool Skip(const void* passPtr, bool world) {
 		if (!Mode || !world || !passPtr) return false;
-		const UInt16 e = ((const PointShadowForward::RenderPassView*)passPtr)->passEnum;
+		const UInt16 e = ((const GamePass::RenderPassView*)passPtr)->passEnum;
 		return LampsInOnePass::Census::IsLampPass(e) || LampsInOnePass::Census::IsHighlightPass(e) || (e >= 0x14A && e <= 0x153) ||
 			(e >= 0x248 && e <= 0x256);
 	}
@@ -139,7 +139,7 @@ namespace PassFamilyView {
 	// Right before the game draws the pass (nothing can skip it after this): note the object, colour it if no new bind follows.
 	inline void BeforeDraw(IDirect3DDevice9* device, const void* passPtr, bool world) {
 		if (!Mode || !world || !passPtr) return;
-		const PointShadowForward::RenderPassView* pass = (const PointShadowForward::RenderPassView*)passPtr;
+		const GamePass::RenderPassView* pass = (const GamePass::RenderPassView*)passPtr;
 		InPass = true;
 		Geometry = pass->geometry;
 		PassEnum = pass->passEnum;

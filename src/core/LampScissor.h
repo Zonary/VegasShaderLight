@@ -55,7 +55,7 @@ namespace LampScissor {
 	}
 
 	// Diagnostic (profile on): an example of each kind of 'unusual' lamp, once per pass type, at most 40 lines a launch.
-	inline void LogUnusual(Unusual why, const PointShadowForward::RenderPassView* pass, int k) {
+	inline void LogUnusual(Unusual why, const GamePass::RenderPassView* pass, int k) {
 		static const char* names[UnusualKinds] = { "own colour (barrel glow)", "camera or viewport", "no light", "not a point light", "no source light", "radius", "scissor state" };
 		if (UnusualLogged >= 40) return;
 		static std::vector<unsigned> done;
@@ -130,7 +130,7 @@ namespace LampScissor {
 
 	// Before an object's draw (RenderPassStandardHook). Skip: nothing of it can be lit; otherwise drawn, maybe scissored.
 	// ownColour: the object adds a colour of its own in these passes (the GunFX barrel glow), never scissored.
-	inline Result Before(const PointShadowForward::RenderPassView* pass, bool world, bool ownColour) {
+	inline Result Before(const GamePass::RenderPassView* pass, bool world, bool ownColour) {
 		Scissored = false;
 		if (!Enabled || !LampOnlyPass || !world || !pass || !pass->numLights || !pass->lights) return Draw;
 		const bool stats = GpuTimer::Enabled;

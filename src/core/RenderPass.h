@@ -12,10 +12,8 @@ public:
 	ShaderRecordVertex*	VertexShader;	// the pass's shaders (set by ShadowManager)
 	ShaderRecordPixel*	PixelShader;
 
-	// UNOFFICIAL 2026-10-13: draw every caster double-sided ([Shaders.ShadowsExteriors.Main] TwoSidedCasters, sun shadow maps
-	// only; ShadowManager::RenderShadowMap sets it round its draws). Each object's own cull mode otherwise skips one-sided walls
-	// seen from behind (the game uses them where the player never sees their other side), so the sun and the volumetric light
-	// shone straight through them. Closed objects come out the same either way: the face nearest the sun wins the depth test.
+	// UNOFFICIAL 2026-10-13: draw every caster double-sided (the reflection world cube sets it round its draws). Each object's own
+	// cull mode otherwise skips one-sided walls seen from behind (the game uses them where the player never sees their other side).
 	static inline bool TwoSided = false;
 	// UNOFFICIAL 2026-10-14: while the light grid's sun map is drawn (ShadowManager, ShadowGridColor.pso), each caster's diffuse
 	// texture is bound at s0 so the map records its colour; TESR_ShadowData.w says whether one was bound.
@@ -23,30 +21,13 @@ public:
 	// UNOFFICIAL 2026-11-24: while the reflection world cubemap is drawn (ShadowManager::RenderReflectionCubeFace, ReflCube.pso),
 	// each non-Hair/non-FaceGen caster's glow map (ppTextures[2]) is bound at s1; TESR_ShadowData.z says whether one was bound.
 	static inline bool BindGlow = false;
-	// UNOFFICIAL 2026-10-17 (TB-1, terrain blending shadow band): while Terrain Blending is on, the land is drawn into the sun
-	// shadow maps LandDrop game units lower than it is (ShadowManager::RenderShadowMap sets it to BlendDistance * ShadowDrop;
-	// 0 = off, nothing changes). The land fades away over the part of an object it covers by less than BlendDistance; with the
-	// land at its true height that part sits in the land's own shadow, so the fade revealed a darkened strip. A plane lowered
-	// by d moves its sun-map depth by d / sin(sun elevation), exactly what a point buried by d is behind the surface. The
-	// shader is untouched: the offset is in the caster's world matrix (UpdateShadowWorld).
-	static inline float LandDrop = 0.0f;
-	// UNOFFICIAL 2026-10-21 (sunshadow) SunCascadeLeanDraws: set by ShadowManager around a sun cascade's draws. Each caster after a
+	// UNOFFICIAL 2026-10-21 SunCascadeLeanDraws: set by ShadowManager around the reflection world cube's draws. Each caster after a
 	// pass's first uploads only the shader constants whose values changed (SetCTLean), and the cloth / plant wind calls are left
 	// out for a caster they would leave as it is (WindLeavesStill). The same draws with the same values: see RenderPass.cpp.
 	static inline bool Lean = false;
-	static inline std::unordered_set<NiGeometry*> LandSet;	// this map's land geometry (filled while its cells' land is accumulated)
-	// UNOFFICIAL 2026-10-31 SunLayers ([Main.Main.ReducedQuality], ShadowManager.cpp): set by ShadowManager round a middle / far sun
-	// cascade's static layer (1) or its per-frame overlay (2), 0 elsewhere. In 1 a caster that moves by itself (skinned, a SpeedTree when
-	// LayerTreePass is set, cloth or plant wind by its texture) is not drawn: its reference (LayerGeoRef, noted while accumulated) goes
-	// into *LayerMovingRefs, which the overlay then draws every frame.
-	static inline int LayerMode = 0;
 	// UNOFFICIAL 2026-10-31 BackDepth (BackDepth.h): every caster's cull mode turned round, so only its back faces draw
 	static inline bool FlipCull = false;
 	static inline bool FirstPerson = false;	// UNOFFICIAL 2026-11-21: true during RenderViewModelShadowMap (skip cloth/plant displacement)
-	static inline RenderPass* LayerTreePass = nullptr;
-	static inline std::unordered_map<NiGeometry*, const void*> LayerGeoRef;
-	static inline std::unordered_set<const void*>* LayerMovingRefs = nullptr;
-	static inline unsigned LayerHeldBack = 0;	// casters left out of static layers (stats)
 	static void UpdateShadowWorld(NiGeometry* Geo);
 	static void BindDiffuseOf(NiGeometry* Geo);
 	static void BindGlowOf(NiGeometry* Geo);

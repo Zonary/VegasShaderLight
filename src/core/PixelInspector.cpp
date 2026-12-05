@@ -227,7 +227,7 @@ void AfterOwnTarget(EffectRecord* Effect, IDirect3DSurface9* Target, UINT Techni
 	if (chain.IsActive() && Target == chain.FinalSurface()) return;
 	IDirect3DCubeTexture9* cube = nullptr;
 	if (SUCCEEDED(Target->GetContainer(__uuidof(IDirect3DCubeTexture9), (void**)&cube)) && cube) { cube->Release(); return; }
-	const bool shadow = effects.ShadowsExteriors && Target == effects.ShadowsExteriors->Textures.ShadowPassSurface;
+	const bool shadow = false;	// (no shadow buffer drawn any more)
 	char label[64];
 	_snprintf_s(label, sizeof(label), _TRUNCATE, "%s t%u -> %s", Effect->Name, Technique, shadow ? "shadow buffer" : "own target");
 	Capture(label, Target, Buffer);

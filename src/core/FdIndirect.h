@@ -14,12 +14,9 @@
 //    x the gain in place of COLOR1 (ALAlbedo).
 //  - DeferredRRGuides: the DLSS Ray Reconstruction guides take the shading normal (ShadingNormals) and the G-buffer's albedo (its RRAlbedo 2
 //    path: base x (1 - metal) diffuse, the metal's F0 specular) whatever RRAlbedo says.
-// The fourth phase-6 item (RT sun shadows as DeferredSun's visibility term) is a shader define of the sun pass: DeferredRtSunFirst
-// (core/DeferredSun.h, DeferredSun.hlsl DS_RT_SUN_FIRST).
 #include "CapturedNormals.h"
 #include "SettingForce.h"
 #include "FdIndirectShaders.h"
-#include "RtAmbient.h"
 
 namespace FdIndirect {
 	inline const char* kSection = "Main.Main.Quality";
@@ -29,8 +26,7 @@ namespace FdIndirect {
 	inline bool Key(const char* key) { return TheSettingManager->GetSettingI(kSection, key) != 0; }
 	inline bool MaterialNow() { return CapturedNormals::MaterialTexture && CapturedNormals::MaterialData.x > 0.5f; }
 	inline bool ReflectionsOn() { return Base() && MaterialNow() && Key("DeferredReflections"); }
-	// UNOFFICIAL 2026-11-19: RT GI always splits diffuse albedo by (1 - metal) so metals receive zero diffuse GI (reflections carry metal indirect).
-	inline bool ALAlbedoOn() { return Base() && MaterialNow() && CapturedNormals::AlbedoTexture && CapturedNormals::AlbedoData.x > 0.5f && (Key("DeferredALAlbedo") || RtAmbient::Current.GI); }
+	inline bool ALAlbedoOn() { return Base() && MaterialNow() && CapturedNormals::AlbedoTexture && CapturedNormals::AlbedoData.x > 0.5f && Key("DeferredALAlbedo"); }
 	inline bool RRGuidesOn() { return Base() && MaterialNow() && Key("DeferredRRGuides"); }
 	// UNOFFICIAL 2026-11-18/19 DeferredBumpedNormals (live, default on; docs/bumped-normals-study.md): feeds the G-buffer's normal-mapped
 	// shading normals (with distance fade and grazing silhouette softening) to Reflections (SSR, Vulkan & RT), WetnessReflections, WetWorld,

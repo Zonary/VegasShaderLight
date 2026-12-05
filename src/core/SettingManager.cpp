@@ -639,46 +639,14 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 	}
 	// 2026-11-01 flicker bench: deferred lamp shadows flickered with TAA's jitter where lamps sit on a surface; PrecisionBias 1 -> 4 (a saved 1, the old default, moves once).
 	if (version < 75) replace("Shaders.ShadowsInteriors.Deferred", "PrecisionBias", 1.0, 4.0, false);
-	// 2026-11-07 (test 5 testers): FirstPersonBody off by default (its shadow is the third-person pose: a "reverse shadow" cut-out on the floor;
-	// the path tracer drew the inside of the head over the sky). A saved true, the old default, goes off once.
-	if (version < 76) {
-		tomlValue* saved = UserSection("Main.Main.RayTracing");
-		if (saved && saved->contains("FirstPersonBody") && saved->at("FirstPersonBody").is_boolean() && saved->at("FirstPersonBody").as_boolean()) {
-			(*saved)["FirstPersonBody"] = false;
-			changed += std::string(changed.empty() ? "" : ", ") + "Main.Main.RayTracing.FirstPersonBody true -> false";
-		}
-	}
-	// 2026-11-07 (ptaaa-firstperson, RT-PATH-TRACING.md "ptaaa-firstperson"): FirstPersonBody on again: the camera rays pass over it, and every
-	// ray that starts or ends within arm's reach of the eye passes over it too (Compute/Rt/RtHidden.glsl: the reverse shadow, the gun shadowed
-	// by the head). A saved false (version 76's, or the default of the hours between) goes on once.
-	if (version < 77) {
-		tomlValue* saved = UserSection("Main.Main.RayTracing");
-		if (saved && saved->contains("FirstPersonBody") && saved->at("FirstPersonBody").is_boolean() && !saved->at("FirstPersonBody").as_boolean()) {
-			(*saved)["FirstPersonBody"] = true;
-			changed += std::string(changed.empty() ? "" : ", ") + "Main.Main.RayTracing.FirstPersonBody false -> true";
-		}
-	}
-	// 78 (2026-11-09, user: "make any obvious default RT settings default by default so this doesn't happen again"; a tester's "deep fried" picture): the
-	// menu's Save writes every setting, and RT defaults replaced since 1.0.5 had no migration, so a saved config (the tester's: version 75) still held
-	// Actors / AlphaTested / HitTextures / GlowTextures false (the RT scene without people, cut-outs, the real hit textures and the glow maps: the bounce
-	// took each mesh's average colour), GIOffscreen 0.1 (1 since 1.0.4: 0.1 made most of the bounce 10 times too dark), ActorUpdateInterval 2 /
-	// ActorRebuildInterval 0 (1 / 8 since test 4) and AmbientLight AlbedoBuffer false (the bounce took a colour guessed from the lit picture: a
-	// room's tint applied twice). A saved old default goes to the new one once; anything else the player chose stays.
+	// 78 (2026-11-09): AmbientLight AlbedoBuffer false -> true (the bounce took a colour guessed from the lit picture: a room's tint applied
+	// twice). A saved old default goes to the new one once; anything else the player chose stays.
 	if (version < 78) {
-		auto toTrue = [&](const char* section, const char* key) {
-			tomlValue* saved = UserSection(section);
-			if (!saved || !saved->contains(key) || !saved->at(key).is_boolean() || saved->at(key).as_boolean()) return;
-			(*saved)[key] = true;
-			changed += std::string(changed.empty() ? "" : ", ") + section + "." + key + " false -> true";
-		};
-		toTrue("Main.Main.RayTracing", "Actors");
-		toTrue("Main.Main.RayTracing", "AlphaTested");
-		toTrue("Main.Main.RayTracing", "HitTextures");
-		toTrue("Main.Main.RayTracing", "GlowTextures");
-		replace("Main.Main.RayTracing", "ActorUpdateInterval", 2, 1, true);
-		replace("Main.Main.RayTracing", "ActorRebuildInterval", 0, 8, true);
-		replace("Shaders.AmbientOcclusion.RT", "GIOffscreen", 0.1, 1.0, false);
-		toTrue("Shaders.AmbientLight.Main", "AlbedoBuffer");
+		tomlValue* saved = UserSection("Shaders.AmbientLight.Main");
+		if (saved && saved->contains("AlbedoBuffer") && saved->at("AlbedoBuffer").is_boolean() && !saved->at("AlbedoBuffer").as_boolean()) {
+			(*saved)["AlbedoBuffer"] = true;
+			changed += std::string(changed.empty() ? "" : ", ") + "Shaders.AmbientLight.Main.AlbedoBuffer false -> true";
+		}
 	}
 	// 79 (2026-11-12, a rain run on an RTX card: the land's mean brightness 94.5 dry, 121.7 in rain): rain lit the land and the objects BRIGHTER than
 	// dry weather. On 2026-09-19 the dry groups' LightingScale went from 1.0 to 0.725 ([Shaders.Terrain.Main], [Shaders.PBR.Main]) and their Rain
@@ -801,23 +769,6 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 			changed += std::string(changed.empty() ? "" : ", ") + "Main.Main.Misc.GameShaderPairRepair false -> true";
 		}
 	}
-	// UNOFFICIAL 2026-11-13 c (83): [Shaders.ShadowsExteriors.RT] Mode 0 -> 1 and [Main.Main.RayTracing] Grass false -> true. The owner's
-	// rule: an enabled ray traced effect replaces its raster twin where the trace has an answer. Mode 1 was wrong before this build (the
-	// deferred apply could not stand in for the shaders' own lookup: people in shade came out sunlit); ForwardLookup fixes it. Without
-	// grass in the traced scene the grass casts no sun shadow inside the RT range, so the two move together. The menu's Save writes every
-	// key, so every saved file holds the old values. Neither does anything unless a ray traced effect is on.
-	if (version < 83) {
-		tomlValue* saved = UserSection("Shaders.ShadowsExteriors.RT");
-		if (saved && saved->contains("Mode") && saved->at("Mode").is_integer() && saved->at("Mode").as_integer() == 0) {
-			(*saved)["Mode"] = 1;
-			changed += std::string(changed.empty() ? "" : ", ") + "Shaders.ShadowsExteriors.RT.Mode 0 -> 1";
-		}
-		saved = UserSection("Main.Main.RayTracing");
-		if (saved && saved->contains("Grass") && saved->at("Grass").is_boolean() && !saved->at("Grass").as_boolean()) {
-			(*saved)["Grass"] = true;
-			changed += std::string(changed.empty() ? "" : ", ") + "Main.Main.RayTracing.Grass false -> true";
-		}
-	}
 	// 84 (2026-11-14): the flash detector, beat detector and history watch are off by default (their per-frame read-backs measured
 	// 4-7 ms a frame on native D3D9 (a CPU wait in the HUD step) and 0.3-0.6 ms on DXVK at 1440p, GTX 1070, every other setting the same). Menu saves hold the old true.
 	if (version < 84) {
@@ -937,18 +888,14 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 			changed += std::string(changed.empty() ? "" : ", ") + "Shaders.PBR.Rmaos.MetalFromMap false -> true (_rmaos maps decide metal)";
 		}
 	}
-	// 92 (2026-11-19): RT helper handover wait (HelperWait 0 -> 1, eliminates 5-8 ms GPU queue handover stall), Reflections RT
-	// RideMainExchange + FollowRenderScale on (single exchange + RenderScale sub-rect copies), ReplaceForward + ReflectionsOwnPuddles on.
+	// 92 (2026-11-19): ReplaceForward + ReflectionsOwnPuddles on.
 	if (version < 92) {
-		replace("Main.Main.RayTracing", "HelperWait", 0, 1, true);
 		auto toTrue = [&](const char* section, const char* key) {
 			tomlValue* saved = UserSection(section);
 			if (!saved || !saved->contains(key) || !saved->at(key).is_boolean() || saved->at(key).as_boolean()) return;
 			(*saved)[key] = true;
 			changed += std::string(changed.empty() ? "" : ", ") + section + "." + key + " false -> true";
 		};
-		toTrue("Shaders.Reflections.RT", "RideMainExchange");
-		toTrue("Shaders.Reflections.RT", "FollowRenderScale");
 		toTrue("Shaders.Reflections.Main", "ReplaceForward");
 		toTrue("Shaders.WetWorld.Main", "ReflectionsOwnPuddles");
 	}
@@ -1012,15 +959,6 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 	// saved configs move once).
 	if (version < 94) {
 		replace("Shaders.PBR.Main", "VanillaBridgeDielectricMax", 0.08, 0.04, false);
-	}
-	// 95 (2026-11-21): [Main.Main.RayTracing] ActorFlushPerSpace false -> true (avoids flushing and rebuilding all actors on every
-	// exterior cell crossing; flushes only on worldspace/interior change or >8192 unit camera jumps).
-	if (version < 95) {
-		tomlValue* saved = UserSection("Main.Main.RayTracing");
-		if (saved && saved->contains("ActorFlushPerSpace") && saved->at("ActorFlushPerSpace").is_boolean() && !saved->at("ActorFlushPerSpace").as_boolean()) {
-			(*saved)["ActorFlushPerSpace"] = true;
-			changed += std::string(changed.empty() ? "" : ", ") + "Main.Main.RayTracing.ActorFlushPerSpace false -> true";
-		}
 	}
 	// 96 (2026-11-22): [Shaders.ShadowsExteriors.Deferred] MatchSunDisc true -> false (matching vanilla FNV sun direction avoids
 	// flattening terrain normal/parallax relief when the sky sun sits high around midday/afternoon).
@@ -2391,7 +2329,6 @@ bool SettingManager::GetMenuShaderEnabled(const char* name) {
 	if (!strcmp(name, "AmbientLight")) {
 		Configuration::ConfigNode sunGi;
 		if (Config.FillNode(&sunGi, "Shaders.AmbientLight.Main", "SunGI") && sunGi.BoolValue) return true;
-		if (Config.FillNode(&sunGi, "Shaders.AmbientLight.Main", "RoomGI") && sunGi.BoolValue) return true;
 	}
 
 	char section[256];
@@ -2430,12 +2367,10 @@ bool SettingManager::GetMenuShaderEnabled(const char* name) {
 void SettingManager::SetMenuShaderEnabled(const char* name, bool enabled) {
 	if (!strcmp(name, "HudRaindrops")) { SetSetting("Shaders.WetnessEffects.HudRaindrops", "Enabled", enabled); return; }	// UNOFFICIAL 2026-11-04 (above)
 	if (!strcmp(name, "AmbientLight") && !enabled) {
-		// SunGI / RoomGI force AmbientLight on in GetMenuShaderEnabled() and UpdateSettings(), so clear both when turning AmbientLight off.
+		// SunGI forces AmbientLight on in GetMenuShaderEnabled() and UpdateSettings(), so clear it when turning AmbientLight off.
 		Configuration::ConfigNode node;
 		if (Config.FillNode(&node, "Shaders.AmbientLight.Main", "SunGI") && node.BoolValue)
 			SetSetting("Shaders.AmbientLight.Main", "SunGI", false);
-		if (Config.FillNode(&node, "Shaders.AmbientLight.Main", "RoomGI") && node.BoolValue)
-			SetSetting("Shaders.AmbientLight.Main", "RoomGI", false);
 	}
 	const MenuSwitch kind = GetMenuShaderSwitch(name);
 	if (kind == MenuSwitch::None) return;
@@ -2555,21 +2490,12 @@ bool SettingManager::IsShaderForced(const char* /*name*/) {
 }
 
 void SettingManager::FilterMenuSections(StringList* sections, const char* parent) {
-	if (!parent) return;
-	if (memcmp(parent, "Shaders.ShadowsExteriors", 24)) return;
-
-	// the quality level: below Custom (4) the advanced shadow sections are not listed
-	const int quality = GetSettingI("Shaders.ShadowsExteriors.Main", "Quality");
-	if (quality < 0 || quality >= 4) return;
-
-	static const char* const advanced[] = { "Forms", "ShadowMaps" };	// UNOFFICIAL 2026-11-04: one Forms for the four cascades (was FormsNear, FormsMiddle, FormsFar, FormsLod)
+	// Native D3D9 fork (2026-11-27): the shadows' entries are gone from the Shaders list. What is left in their sections is no shadow
+	// page: the top-down (rain / sky) map's settings (kept in the file) and the deferred renderer's (its own tab, Main > Deferred).
+	if (!parent || strcmp(parent, "Shaders")) return;
 	StringList shown;
-	for (const std::string& entry : *sections) {
-		bool hide = false;
-		for (const char* name : advanced)
-			if (entry == name) hide = true;
-		if (!hide) shown.push_back(entry);
-	}
+	for (const std::string& entry : *sections)
+		if (entry != "ShadowsExteriors" && entry != "ShadowsInteriors") shown.push_back(entry);
 	*sections = shown;
 }
 

@@ -141,8 +141,8 @@ void GpuParticles::Render(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTar
 	CombineDepthEffect* combine = TheShaderManager->Effects.CombineDepth;
 	IDirect3DBaseTexture9* depth = combine ? combine->Textures.CombinedDepthTexture : nullptr;
 	if (!depth) return;
-	ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
-	IDirect3DBaseTexture9* ortho = shadows ? shadows->ShadowMapOrthoTexture : nullptr;
+	OrthoMap* const orthoMap = TheShaderManager->Ortho;
+	IDirect3DBaseTexture9* ortho = orthoMap ? orthoMap->Texture : nullptr;
 
 	const auto& state = TheShaderManager->GameState;
 	const bool snow = state.isSnow;
@@ -166,7 +166,7 @@ void GpuParticles::Render(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTar
 
 	FrameBlock f = {};
 	f.viewProj = TheRenderManager->ViewProjMatrix;
-	f.orthoProj = shadows ? shadows->ShadowMaps[ShadowsExteriorEffect::MapOrtho].ShadowCameraToLight : TheRenderManager->ViewProjMatrix;
+	f.orthoProj = orthoMap ? orthoMap->Map.ShadowCameraToLight : TheRenderManager->ViewProjMatrix;
 	const D3DXMATRIX& inv = TheRenderManager->InvViewMatrix;
 	const float origin[4] = { inv._41, inv._42, inv._43, TheRenderManager->CameraData.y };
 	const float camDelta[4] = { delta.x, delta.y, delta.z, dt };

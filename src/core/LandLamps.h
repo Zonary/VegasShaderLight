@@ -18,7 +18,7 @@
 // code would write; a LAND LAMPS line gives the matched share and the largest colour difference. Under 90 % matched: nothing is added
 // (the positions are not in the space assumed here), logged once.
 #include "GpuProfiler.h"
-#include "PointShadowForward.h"
+#include "GamePass.h"	// the game's render pass record (was PointShadowForward.h)
 #include "ManyLamps.h"
 #include <vector>
 
@@ -55,7 +55,7 @@ namespace LandLamps {
 	}
 
 	// Before each land draw (Render.cpp ForwardShadowsForPass): the piece's own active lamps in its space.
-	inline void ForPass(const PointShadowForward::RenderPassView* pass) {
+	inline void ForPass(const GamePass::RenderPassView* pass) {
 		if (!Bound || !pass || !pass->geometry) return;
 		Pass = pass;
 		Own.clear();

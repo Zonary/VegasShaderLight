@@ -184,7 +184,7 @@ namespace FlashlightLamp {
 		Lamp->Dimmer = dimmer;
 		Changed = true;
 		// 2026-11-04 the per-pixel cone (ObjectTemplate.hlsl NVR_FlashLamp, c28-c30): which slot of the shader's lamps it is (light k of the
-		// pass is PSLightColor[k], one later in the two many-lamp OPT passes: PointShadowForward::FirstShaderLight), and the beam
+		// pass is PSLightColor[k], one later in the two many-lamp OPT passes: GamePass::FirstShaderLight), and the beam
 		const int slot = index - ((type == 0xCA || type == 0xD1) ? 1 : 0);
 		if (dimmer > 0.0f && slot >= 0 && Dimmer > 0.0f) {
 			const D3DXVECTOR4& cam = TheRenderManager->CameraPosition;

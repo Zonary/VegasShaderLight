@@ -114,7 +114,7 @@ namespace DeferredFoliage {
 	// DeferredRenderer::BeginFrame, once a frame (before CapturedNormals::BeginFrame reads CapturedNormals::FoliageDeferred).
 	// rendererLive: the renderer is live this frame in mode 2 (which needs DeferredSun outdoors).
 	inline void BeginFrame(bool rendererLive) {
-		Live = rendererLive && !Records.empty() && WantedAtStartup() && !RtPathTrace::Replacing();
+		Live = rendererLive && !Records.empty() && WantedAtStartup();
 		LampsLive = Live && !LampRecords.empty() && TheSettingManager->GetSettingI(kSection, "DeferredFoliageLamps") != 0 && ManyLamps::FroxelRows() && ManyLamps::TileRowsWanted();
 		CapturedNormals::FoliageDeferred = Live;
 		{

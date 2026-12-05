@@ -5,10 +5,6 @@
 #include "TemporalBackbone.h"
 #include "ImGuiManager.h"
 #include "EffectSelfTestCore.h"	// SelfTestCore::ConvertRow / SavePng (WIC, no device) for the report burst
-#include "RtCore.h"					// UNOFFICIAL 2026-11-01 the REPORT block's ray tracing line
-#include "RtSunShadows.h"
-#include "RtFogVisibility.h"	// UNOFFICIAL 2026-11-07 (ptaaa-fog) the REPORT block's line
-#include "RtPathTrace.h"	// UNOFFICIAL 2026-11-02 the reference path tracer's state line
 #include "VaMemoryMap.h"	// UNOFFICIAL 2026-11-23: 32-bit VA space breakdown for bug reports
 #include "../effects/Reflections/Reflections.h"
 #include "../effects/AmbientOcclusion/AmbientOcclusion.h"
@@ -1775,8 +1771,6 @@ namespace {
 		const Item items[] = {
 			{ nvrLog, L"VegasShaders.log" },
 			{ probeLog, L"FNVProbe.log" },
-			{ Newest(game + L"\\Data\\NVSE\\Plugins\\NvrRt", L"NvrRtHelper*.log"), L"NvrRtHelper.log" },
-			{ Newest(game, L"NvrRtHelper*.log"), L"NvrRtHelper (game folder).log" },
 			{ Newest(game + L"\\Data\\NVSE\\Plugins\\NvrDlss", L"NvrDlssHelper*.log"), L"NvrDlssHelper.log" },
 			{ Newest(game, L"NvrDlssHelper*.log"), L"NvrDlssHelper (game folder).log" },
 			{ game + L"\\FalloutNV_d3d9.log", L"FalloutNV_d3d9.log" },
@@ -2528,27 +2522,6 @@ namespace {
 			SessionLog::LogSettingsDiff(settingsHead);
 			sprintf_s(settingsHead, "REPORT %u test / internal settings changed", n);	// UNOFFICIAL 2026-11-12: the Developer options and Internal ones
 			SessionLog::LogTestSettingsDiff(settingsHead);
-		}
-		Logger::Log("REPORT %u ray tracing: core: %s | %s | %s | %s", n, RtCore::StatusText() ? RtCore::StatusText() : "?", RtSunShadows::StatusText().c_str(),
-			TheShaderManager->Effects.Reflections ? TheShaderManager->Effects.Reflections->RtStatusText().c_str() : "no Reflections effect", AmbientOcclusionEffect::RtStatusText().c_str());
-		Logger::Log("REPORT %u ray tracing: %s", n, RtPathTrace::StatusText().c_str());	// UNOFFICIAL 2026-11-02
-		Logger::Log("REPORT %u ray tracing: %s", n, RtFogVisibility::StatusText().c_str());	// UNOFFICIAL 2026-11-07 (ptaaa-fog)
-		{	// what the rays found: the traced outputs' means (a waiting 8x8 read-back of each, only here)
-			IDirect3DDevice9* device = TheRenderManager->device;
-			auto meanText = [&](const char* what, IDirect3DSurface9* surface, bool luma, const char* reading) {
-				float x = 0.0f, l = 0.0f;
-				const char* why = nullptr;
-				char t[200];
-				if (!surface) sprintf_s(t, "%s: not traced yet", what);
-				else if (MeanOfSurface(device, surface, x, l, why)) sprintf_s(t, "%s: mean %.4f (%s)", what, luma ? l : x, reading);
-				else sprintf_s(t, "%s: not read (%s)", what, why ? why : "?");
-				return std::string(t);
-			};
-			ReflectionsEffect* refl = TheShaderManager->Effects.Reflections;
-			Logger::Log("REPORT %u ray tracing outputs: %s | %s | %s", n,
-				meanText("traced sun visibility", RtSunShadows::VisibilitySurface(), false, "1.0000 = every ray missed: nothing in shadow; 0 = all in shadow").c_str(),
-				meanText("RT AO visibility", AmbientOcclusionEffect::RtRawSurface(), false, "1.0000 = no occlusion anywhere: the rays hit nothing").c_str(),
-				meanText("RT reflections hit distance", refl ? refl->Rt.HitSurface : nullptr, false, "0.0000 = no ray hit anything (or no rays cast)").c_str());
 		}
 		// Frame times
 		std::vector<float> times;

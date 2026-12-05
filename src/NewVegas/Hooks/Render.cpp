@@ -14,7 +14,7 @@
 #include "../../core/GpuTimeline.h"
 #include "../../core/PixelInspector.h"	// UNOFFICIAL 2026-10-26 (debugging tool)
 #include "../../core/Diagnostics.h"	// UNOFFICIAL 2026-11-01 flash detector + report key
-#include "../../core/PointShadowForward.h"
+#include "../../core/GamePass.h"	// the game's render pass record (was PointShadowForward.h)
 #include "../../core/ShaderWarmUp.h"
 #include "../../core/GlassMask.h"	// UNOFFICIAL 2026-10-29 glass reflections (RenderBlendedHook)
 #include "../../core/BlendedLayerFix.h"	// UNOFFICIAL 2026-11-23 BlendedLayerFix: draw surface-hugging AO/decal overlays before smoke/particles (RenderBlendedHook)
@@ -39,7 +39,6 @@
 #include "../../core/MaterialRules.h"
 #include "../../core/PbrPop.h"	// UNOFFICIAL 2026-10-18 PBR pop-in: SpecularFade, SpecularLODPasses (+ test diagnostic)
 #include "../../core/PassFamilyView.h"	// UNOFFICIAL 2026-10-21, diagnostic: which pass family draws each lit object
-#include "../../core/CasterView.h"	// UNOFFICIAL 2026-10-28, diagnostic: which objects cast into the sun cascade that covers them
 #include "../../core/LinearSceneCensus.h"	// UNOFFICIAL 2026-10-28, diagnostic: what draws into the world and how (linear-scene plan)
 #include "../../core/LinearScene.h"	// UNOFFICIAL 2026-10-28 LinearScene: the world's main list kept in linear light
 #define MIXCHECK_IMPLEMENTATION	// UNOFFICIAL 2026-10-30 NvrDxvkMixCheck: the check's bodies are compiled here, once
@@ -55,7 +54,6 @@
 #include "../../core/WorldSurface.h"	// UNOFFICIAL 2026-11-24 world-space detail & weathering over deferred world surfaces
 #include "../../core/DeferredTransparents.h"	// UNOFFICIAL 2026-11-15 forward+ for the blended list ([Main.Main.Quality] DeferredTransparents)
 #include "../../core/DeferredDepth.h"	// UNOFFICIAL 2026-11-14 DeferredDepth: the world depth for the deferred passes
-#include "../../core/ScreenSpaceShadows.h"	// UNOFFICIAL 2026-11-26 Screen-Space Shadows (Bottled Shaders port): the march at the deferred span's end
 #include "../../core/DeferredSun.h"	// UNOFFICIAL 2026-11-14 DeferredSun: the lighting-free records' sun in one pass
 #include "../../core/DeferredDistant.h"	// UNOFFICIAL 2026-11-14 DeferredDistant: the far world (geometry group 0) drawn in the G-buffer span
 #include "../../core/FlashlightDeferred.h"	// UNOFFICIAL 2026-11-04 the flashlight as a real spot light on the G-buffer
@@ -67,21 +65,14 @@
 #include "../../core/FoldHighlights.h"	// UNOFFICIAL 2026-10-21 FoldHighlights: several-pass objects draw their highlights with their lamps' light
 #include "../../core/FoldFog.h"	// UNOFFICIAL 2026-10-27 FoldFog: env-mapped objects fog in their lit pass, no fog pass
 #include "../../core/NewGrass.h"	// UNOFFICIAL 2026-10-18 NewGrass: blade geometry in place of the early grass card draws (GrassFirst)
-#include "../../core/GrassShadows.h"	// UNOFFICIAL 2026-10-27 grass sun shadows: the early grass drawn again into the near sun shadow map (GrassFirst)
-#include "../../core/RtCore.h"	// UNOFFICIAL 2026-10-30 RT grass: each grass pass's tufts into the ray tracing scene (GrassFirst::NoteRtGrass)
-#include "../../core/RtPathTrace.h"	// UNOFFICIAL 2026-11-10 PT early kick (SubmitBeforeWorld)
 #include "../../effects/Grass/GpuGrass.h"	// UNOFFICIAL 2026-10-27 GPU grass (NVR DXVK 1.7-grass): strands placed and culled on the GPU from the early grass draws
 #include "../../core/HdrOutput.h"	// UNOFFICIAL 2026-10-26 HDR output (needs NVR DXVK 1.5-hdr)
 void HdrOutputNoteDesktop() { HdrOutput::NoteDesktop(); }	// UNOFFICIAL 2026-10-29: from NVSEPlugin_Load (see HdrOutput.h)
 #include "../../core/ReflMaterial.h"	// UNOFFICIAL 2026-10-20 MaterialAware reflections
-#include "../../core/RtHairTint.h"	// UNOFFICIAL 2026-11-07 perf-mirrorfix: the hair's tint for the RT scene
 #include "../../core/AlphaHash.h"	// UNOFFICIAL 2026-11-03 SmoothCutouts
-#include "../../core/NpcCharacterMaps.h"	// UNOFFICIAL 2026-11-08 CharacterShadowMapNpcs: an NPC's draws get its own character map
-#include "../../core/CharacterObjectReach.h"	// UNOFFICIAL 2026-10-23 CharacterObjectReach: head/face/headgear object draws flagged (c204)
 #include "../../core/DustDraw.h"	// 2026-11-04 dust on top surfaces: static world draws flagged (b14)
 #include "../../core/DxvkCompute.h"	// UNOFFICIAL 2026-10-26: DXVK PROFILE lines (F10 profiling on NVR DXVK 1.5)
 #include "../../core/DxvkLoader.h"
-#include "../../core/ShadowAtlas.h"	// UNOFFICIAL 2026-10-30 ShadowAtlas (WorldStartConvert)
 #include "../../core/LandLamps.h"	// UNOFFICIAL 2026-10-30 LandAllLamps: the land lit by all of its own lamps (plan C)
 #include "../../core/ReactiveMask.h"	// UNOFFICIAL 2026-10-30 ReactiveMask: FSR's reactive mask from the world's alpha draws
 #include "../../core/SkyCoverage.h"	// UNOFFICIAL 2026-11-04 SkyCoverage: the game's MSAA, exact sky shares
@@ -90,8 +81,6 @@ void HdrOutputNoteDesktop() { HdrOutput::NoteDesktop(); }	// UNOFFICIAL 2026-10-
 #include <intrin.h>	// _ReturnAddress (ScopeScene below)
 #include "../../core/ScopeCamera.h"	// UNOFFICIAL 2026-11-12 [Main.Main.Scope] Detect / OwnCamera / ...: the picture-in-picture scope's scene (ScopeScene below)
 #include "../../core/ScopeFog.h"	// UNOFFICIAL 2026-11-12 [Main.Main.Scope] PostEffects 1: distance fog on that picture
-#include "../../core/ForwardCloudShadows.h"	// UNOFFICIAL 2026-11-04 ForwardCloudShadows: the clouds' shadow in the surface shaders
-#include "../../core/LateInteriors.h"	// UNOFFICIAL 2026-11-16 fast-restart: the Interior lamp-shadow records made after the start
 #include "../../gunfx/GunFX.h"	// 2026-11-16 (gunfx-builtin): GunFX built in: its heat, haze and smoke by direct calls
 #include "../../gunfx/GunFXHost.h"
 
@@ -252,9 +241,6 @@ namespace ShaderSplit {
 	static unsigned char CurrentKey = GpuTimeline::NoKey;
 	// Outside the world / reflection / first-person passes (an extra camera's scene included).
 	static bool NotAPass() { return CurrentContext >= Outside; }
-	// The world's pass, or an extra camera's scene of the world while the lamp-shadow lookups are right in it ([Main.Main.Scope]
-	// OwnCamera; not outdoors while the traced lamp shadows are the only ones: their result is the main view's screen).
-	static bool WorldOrScope() { return CurrentContext == World || (CurrentContext == ExtraCamera && ScopeCamera::Shadows && !PointShadowForward::ExteriorActive); }
 	static unsigned char SavedContext[8], SavedKey[8];
 	static unsigned Depth = 0;
 
@@ -674,7 +660,7 @@ namespace TerrainProbe {
 	static unsigned long long PerGeometry[9] = {}, Geometries = 0, Passes = 0;
 	static unsigned Frames = 0;
 
-	static void Note(const PointShadowForward::RenderPassView* pass) {
+	static void Note(const GamePass::RenderPassView* pass) {
 		if (!GpuTimer::Enabled || ShaderSplit::CurrentContext != ShaderSplit::World || !pass) return;
 		const UInt16 e = pass->passEnum;
 		if (!((e >= 0x93 && e <= 0x94) || (e >= 0x1EF && e <= 0x230))) return;
@@ -822,9 +808,6 @@ RenderMethod Render = reinterpret_cast<RenderMethod>(Hooks::Render);
 static bool MaterialWFor(const void* Pass, float& w, bool inSpan);	// UNOFFICIAL 2026-11-15 (below, MaterialForPass): c211.w for MergeCopies' key
 void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTexture, int Arg2, int Arg3) {
 	SessionLog::StageScope stage("game frame");	// 2026-11-04: the CRASH lines' stage (SessionLog.h)
-	// UNOFFICIAL 2026-11-16 fast-restart (core/LateInteriors.h): the lamp-shadow records left out of the start, before anything of this frame
-	// draws: as soon as their compiles are done, and at the latest when a game is loaded (waiting for them then)
-	if (LateInteriors::Any()) { SessionLog::StageScope late("lamp-shadow records"); LateInteriors::Tick(Player && Player->parentCell && Player->parentCell->IsInterior()); }
 	SessionLog::StallWatch::FrameScope stallFrame;	// UNOFFICIAL 2026-11-07 (perf-ptcost): the STALL watchdog's frame begin / end (SessionLog.h)
 	static CpuTimer gameRenderCpuTimer("Game render (CPU)"), presentCpuTimer("Present (CPU)"), gameUpdateCpuTimer("Game update (CPU)");
 	const double renderStart = CpuTimer::NowMs();
@@ -890,11 +873,9 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 	LampPassTest::BeginFrame();	// UNOFFICIAL, diagnostic: LampPassTestSkip
 #endif
 	DeferredRenderer::BeginFrame();	// UNOFFICIAL 2026-11-14 full deferred renderer (before LampsInOnePass: its one-pass wish; before DeferredLamps: its live switch)
-	InteriorRecordCensus::Frame(!TheShaderManager->GameState.isExterior && Player && Player->parentCell, DeferredRenderer::Live);	// UNOFFICIAL 2026-11-16 fast-restart (log only, F10)
 	DeferredTransparents::BeginFrame();	// UNOFFICIAL 2026-11-15 forward+ for the blended list (off: nothing)
 	LampsInOnePass::BeginFrame();	// UNOFFICIAL 2026-10-18 LampsInOnePass (before the scene walk builds the objects' passes)
 	ManyLamps::BeginFrame(ConstantFilter::Hooked);	// UNOFFICIAL 2026-10-27 ManyLampsOnePass (F10 statistics)
-	PointShadowForward::UpdateKeepLamps();	// UNOFFICIAL 2026-11-19: keep lamps whose radius reaches the view active indoors and outdoors even when RenderShadowMaps is skipped
 	DeferredLamps::BeginFrame();	// UNOFFICIAL 2026-10-31 DeferredLamps
 	DeferredSun::BeginFrame();	// UNOFFICIAL 2026-11-14 DeferredSun
 	DeferredFirstPerson::BeginFrame();	// UNOFFICIAL 2026-11-15 DeferredFirstPerson / GearWeather (off: nothing)
@@ -908,11 +889,9 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 	PbrPop::LodPasses::BeginFrame();	// UNOFFICIAL 2026-10-18 SpecularLODPasses (likewise before the scene walk)
 	PbrPop::SpecFade::BeginFrame();	// UNOFFICIAL 2026-10-18 SpecularFade
 	PbrPop::SpecDistance::BeginFrame();	// UNOFFICIAL 2026-10-27 SpecularDistance (before the scene walk builds the objects' passes)
-	CharacterObjectReach::BeginFrame();	// UNOFFICIAL 2026-10-23 CharacterObjectReach
 	DustDraw::BeginFrame();	// 2026-11-04 dust: which object draws may take it (core/DustDraw.h)
 	FoldHighlights::BeginFrame();	// UNOFFICIAL 2026-10-21 FoldHighlights
 	LinearScene::BeginFrame(TheRenderManager->device);	// UNOFFICIAL 2026-10-28 LinearScene
-	ForwardCloudShadows::BeginFrame(TheRenderManager->device);	// UNOFFICIAL 2026-11-04 ForwardCloudShadows (the clouds' last map, its constants)
 	{	// UNOFFICIAL 2026-10-28 CapturedNormals: captured while a reader will use them this frame (SnowAccumulation's CapturedNormals, or
 		// [Main.Main.Quality] CapturedNormals: merged into the normals buffer every effect reads)
 		SnowAccumulationEffect* snow = TheShaderManager->Effects.SnowAccumulation;
@@ -940,7 +919,7 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 	GrassShaders::CheckTstg(TheRenderManager->device);	// UNOFFICIAL 2026-11-21 TSTG c248-c249 guard
 	// UNOFFICIAL 2026-10-30 [Main.Main.Performance] NvrDxvkMixCheck (core/MixCheck.h): the setup line at the first frame; with the check on
 	// (read at launch) its device hooks go in after LinearScene's and CapturedNormals' (theirs run inside them).
-	MixCheck::BeginFrame(TheRenderManager->device, TheShaderManager->Effects.ShadowsExteriors && TheShaderManager->Effects.ShadowsExteriors->Settings.ShadowMaps.MSAA);
+	MixCheck::BeginFrame(TheRenderManager->device, false);	// (false: no multisampled shadow maps any more)
 	FoldFog::BeginFrame();	// UNOFFICIAL 2026-10-27 FoldFog
 	PbrPop::ActorPasses::BeginFrame();	// UNOFFICIAL 2026-10-18 ActorsInOnePass (before the scene walk)
 #if NVR_TEST_TOOLS
@@ -948,7 +927,6 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 	PbrPop::SpecLodTest::BeginFrame();	// UNOFFICIAL, test: PbrPopSpecLODEnd
 	PbrPop::PopLog::NewFrame();	// UNOFFICIAL, diagnostic: PbrPopLog
 	PassFamilyView::BeginFrame();	// UNOFFICIAL 2026-10-21, diagnostic: PassFamilyView
-	CasterView::BeginFrame();	// UNOFFICIAL 2026-10-28, diagnostic: CasterView
 	if (!LinearSceneCensus::ContextOf) LinearSceneCensus::ContextOf = []() -> int {
 		return ShaderSplit::CurrentContext == ShaderSplit::World ? 1 : ShaderSplit::CurrentContext == ShaderSplit::FirstPerson ? 2 : 0; };
 	LinearSceneCensus::BeginFrame(TheRenderManager->device);	// UNOFFICIAL 2026-10-28, diagnostic: LinearSceneCensus
@@ -987,47 +965,33 @@ static bool ForcePixelConstants = false;
 // flag above before and after an extra camera's scene (ScopeScene below), whose camera constants differ from the frame's.
 static bool ForceVertexConstants = false;
 
-// ReducedQuality CheapReflections: the water reflection map is drawn without the forward sun-shadow
-// lookup (TESR_ShadowForwardData.x = 1, the forward path's own off switch) and without terrain parallax
-// (TESR_TerrainParallaxData.x = 0), like the game's own reflections. Both are restored, and uploaded
-// again on the next bind, when the pass ends.
-// UNOFFICIAL: forward sun shadows are always OFF inside the water reflection pass. NVR's object and terrain shaders
-// rebuild each pixel's world position from the MAIN camera's inverse matrices (Shadow.hlsl GetShadowWorldPos); the
-// reflection is drawn with the mirrored camera, so that position is wrong there and the shadow lookup paints dark
-// patches with ragged edges on the reflected carrier, shore and buildings that change with the view (2026-10-07,
-// user's clip). Vanilla reflections carry no shadows either. Parallax stays unless CheapReflections is on.
+// ReducedQuality CheapReflections: the water reflection map is drawn without terrain parallax (TESR_TerrainParallaxData.x = 0), like
+// the game's own reflections. Restored, and uploaded again on the next bind, when the pass ends.
 class CheapReflectionScope {
 public:
 	CheapReflectionScope() {
-		ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
 		TerrainShaders* terrain = TheShaderManager->Shaders.Terrain;
-		if (!shadows || !terrain) return;
-		Forward = &shadows->Constants.ForwardData.x;
-		SavedForward = *Forward;
-		*Forward = 1.0f;
+		if (!terrain) return;
 		if (TheSettingManager->SettingsMain.Main.CheapReflections) {
 			Parallax = &terrain->ParallaxConstants.Data.x;
 			SavedParallax = *Parallax;
 			*Parallax = 0.0f;
 			static bool announced = false;
 			if (!announced) {
-				Logger::Log("UNOFFICIAL cheap reflections: water reflection map drawn without terrain parallax (forward sun shadows are always off there).");
+				Logger::Log("UNOFFICIAL cheap reflections: water reflection map drawn without terrain parallax.");
 				announced = true;
 			}
+			ForcePixelConstants = true;
 		}
-		ForcePixelConstants = true;
 	}
 	~CheapReflectionScope() {
-		if (!Forward) return;
-		*Forward = SavedForward;
-		if (Parallax) *Parallax = SavedParallax;
+		if (!Parallax) return;
+		*Parallax = SavedParallax;
 		ForcePixelConstants = true;
 	}
 
 private:
-	float* Forward = nullptr;
 	float* Parallax = nullptr;
-	float SavedForward = 0.0f;
 	float SavedParallax = 0.0f;
 };
 
@@ -1849,7 +1813,7 @@ namespace BarrelHeat {
 
 	// Each object about to be drawn (RenderPassStandard/Skinned hooks): its own glow, or none, with the shaders still bound
 	// from the last bind. (If the object's draw binds new shaders, SetShadersHook sets it again for them.)
-	static void ForObject(const PointShadowForward::RenderPassView* pass) {
+	static void ForObject(const GamePass::RenderPassView* pass) {
 		if (!Active && FrameHeat <= 0.0f) return;
 		Clear();
 		if (pass && pass->geometry && BoundPixel) Upload(pass->geometry, BoundVertex, BoundPixel);
@@ -1935,7 +1899,7 @@ namespace MaterialRulesDraw {
 	}
 
 	// One object about to be drawn (RenderPassStandard/Skinned hooks).
-	static void ForObject(const PointShadowForward::RenderPassView* pass) {
+	static void ForObject(const GamePass::RenderPassView* pass) {
 		PBRShaders* pbr = TheShaderManager->Shaders.PBR;
 		if (!pbr || !pbr->MaterialRulesSettings.Enabled) {
 			if (Active && pbr) {	// switched off: the "no rule" values back for the object shader still bound
@@ -2413,7 +2377,7 @@ namespace RmaosDraw {
 	}
 
 	// One object about to be drawn (RenderPassStandard/Skinned hooks).
-	static void ForObject(const PointShadowForward::RenderPassView* pass) {
+	static void ForObject(const GamePass::RenderPassView* pass) {
 		ThisDraw = false;
 		if (!Checked) {
 			Checked = true;
@@ -2528,7 +2492,6 @@ namespace RmaosDraw {
 
 using SetShadersMethod = void(__thiscall*)(BSShader*, UInt32);
 SetShadersMethod SetShaders = reinterpret_cast<SetShadersMethod>(Hooks::SetShaders);
-namespace ScopeSunShadows { static void ForDraw(const PointShadowForward::RenderPassView* pass); }
 
 // UNOFFICIAL 2026-10-13: blood on the first-person weapon and gloves (Shaders/Includes/HandBlood.hlsl; the idea and its wiring
 // are mrfury97's HUD raindrops in the Physically-Based-Reloaded testbed). Fresh blood splats appearing near the camera (an NPC
@@ -2749,11 +2712,6 @@ namespace GrassFirst {
 	static unsigned StatLearned = 0, StatUnlearned = 0;	// whole session (the first few are logged)
 	static unsigned Frames = 0, StatEarly = 0, StatLate = 0, StatWhole = 0, StatUnsplit = 0;
 	static unsigned RecordedFrame = ~0u;	// TheFrameRateManager->FrameNumber when Records was filled
-	// UNOFFICIAL 2026-10-28 grass shadows with terrain blending on (ShadowOnlyEarly): the early call records the grass passes without
-	// drawing them; GrassShadows draws them into the near sun cascade, and the late part draws them whole at the game's place.
-	static bool ShadowOnly = false;
-	static bool ShadowOnlyRecords = false;	// UNOFFICIAL 2026-11-04: Records came from ShadowOnlyEarly (terrain blending): GPU grass takes them in the late replay
-	static unsigned ShadowOnlyFrames = 0;
 	// UNOFFICIAL 2026-10-28 (tester: "i think grass shadows go away after fast traveling"; his log: after a trip every grass pass
 	// went "whole after the land", none early, for the rest of the session, and grass shadows with them, since only the passes drawn
 	// early go into the sun's shadow maps). A pass was learned as the game's VS from GrassShaders::LastBindNVR after its draw, which is
@@ -2796,21 +2754,6 @@ namespace GrassFirst {
 		}
 		~OwnPixelScope() { if (on) CapturedNormals::GrassPass = false; }
 	};
-
-	// UNOFFICIAL 2026-10-30 RT grass ([Main.Main.RayTracing] Grass; RtCore::NoteGrass): a world grass pass just drawn: TallGrassShader's
-	// instance table still holds its tufts, ScaleMask (c2), the card texture (stage 0) and the alpha reference are its own. Nothing is
-	// read unless the RT core runs with Grass on. The game's grass shadow passes (GRASS_SHADOW) are left out.
-	static void NoteRtGrass(void* pass, UInt32 passId) {
-		if (passId > kSplitLastId || ShaderSplit::CurrentContext != ShaderSplit::World || !RtCore::GrassWanted()) return;
-		NiGeometry* geometry = pass ? *(NiGeometry**)pass : nullptr;
-		TallGrassShader* shader = TallGrassShader::GetShader();
-		if (!geometry || !geometry->geomData || !shader || !shader->pInstanceData || !shader->ucInstanceCount) return;
-		float scale[4] = {};
-		if (FAILED(TheRenderManager->device->GetVertexShaderConstantF(2, scale, 1))) return;
-		NiDX9RenderState* state = TheRenderManager->renderState;
-		RtCore::NoteGrass(geometry, state->GetTexture(0), (const float*)shader->pInstanceData, (std::min)((UINT)shader->ucInstanceCount, (UINT)NewGrass::kTufts),
-			NewGrass::GetModel(geometry).VertsPerModel, scale, state->GetRenderState(D3DRS_ALPHAREF));
-	}
 
 	// Each renderer's pass-ID list, or false if anything is not as expected (then nothing is touched).
 	static bool Lists(void* accumulator, PassIdNode** lists, unsigned& count) {
@@ -3009,19 +2952,6 @@ namespace GrassFirst {
 		return true;
 	}
 
-	// UNOFFICIAL 2026-10-28 (user: a tester "not getting grass shadows", with terrain blending on): where GrassFirst stands aside for
-	// terrain blending, the grass is still put into the near sun cascade before the land (ShadowOnlyEarly). Nothing reaches the
-	// screen or its depth there, so the blend's depth copy at the first land draw is as it was.
-	static bool ShadowOnlyAllowed(void* accumulator) {
-		GrassShaders* grass = TheShaderManager->Shaders.Grass;
-		if (!Installed || !grass || !grass->Enabled || !grass->DrawFirst || !GrassShadows::Enabled) return false;
-		if (ShaderSplit::CurrentContext != ShaderSplit::World || !TheShaderManager->GameState.isExterior) return false;
-		const UInt8* a = (const UInt8*)accumulator;
-		if (*(const UInt32*)(a + 0x19C) != 0 || a[0x164] || a[0x165]) return false;
-		TerrainShaders* terrain = TheShaderManager->Shaders.Terrain;
-		return terrain && terrain->BlendingSettings.Enabled;
-	}
-
 	// UNOFFICIAL 2026-10-26 LampsDepthFirst (core/OnePassDepth.h): the main list's one many-lamp (OPT) passes first, depth only, then
 	// shaded once per visible pixel; then the rest of the list as the game does it.
 	static bool RewriteOptFirst(PassIdNode* head) {
@@ -3126,7 +3056,7 @@ namespace GrassFirst {
 			for (const OnePassDepth::Record& r : OnePassDepth::Records) {
 				state->SetRenderState(D3DRS_CULLMODE, r.cull, RenderStateArgs);
 				state->SetRenderState(D3DRS_ALPHATESTENABLE, r.alphaTest, RenderStateArgs);
-				ReflMaterial::NeutralScope neutral(r.pass, r.pass ? ((const PointShadowForward::RenderPassView*)r.pass)->geometry : nullptr, ShaderSplit::CurrentContext == ShaderSplit::World, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, TheRenderManager->device);	// (perf-mirrorfix)
+				ReflMaterial::NeutralScope neutral(r.pass, r.pass ? ((const GamePass::RenderPassView*)r.pass)->geometry : nullptr, ShaderSplit::CurrentContext == ShaderSplit::World, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, TheRenderManager->device);	// (perf-mirrorfix)
 				RenderPassImmediately(r.pass, r.passId, r.a3, r.a4, r.a5);
 			}
 			((void(__cdecl*)(char, int))0x00B98540)(0, 0);
@@ -3157,92 +3087,6 @@ namespace GrassFirst {
 		OnePassDepth::Records.push_back(r);
 	}
 
-	// GrassShadows::Records (the passes noted for this frame) into the near sun cascade, every tuft (c19.w = 0); 2026-10-28 also into
-	// the middle and far cascades for the tufts within CastShadowsReach (GrassShadows::Begin decides which cascades need them).
-	static void DrawGrassShadows() {
-		static GpuTimer grassShadowTimer("Grass shadows");
-		ShadowsExteriorEffect* const shadows = TheShaderManager->Effects.ShadowsExteriors;
-		const bool drawOldAtlas = shadows && shadows->DeferredCaptureReady && shadows->ShadowAtlasOldSurface;
-		for (int passIdx = 0; passIdx < (drawOldAtlas ? 2 : 1); passIdx++) {
-			const bool oldAtlas = (passIdx == 1);
-			for (int cascade = ShadowsExteriorEffect::MapNear; cascade <= ShadowsExteriorEffect::MapFar; cascade++) {
-				if (!GrassShadows::Begin(TheRenderManager->device, cascade, oldAtlas)) {
-					if (cascade == ShadowsExteriorEffect::MapNear) break;	// off, indoors, no sun maps, not PCF: none of them
-					continue;
-				}
-				GpuProfileScope gpu(grassShadowTimer, TheRenderManager->device);
-				GrassShaders::DrawPart = 0;
-				((void(__cdecl*)())kEndPass)();	// the first pass binds again (SetShadersHook: c19 with w = 0)
-				for (const GrassShadows::Record& r : GrassShadows::Records) {
-					if (!GrassShadows::InNear(r.pass)) { GrassShadows::StatOutside++; continue; }
-					RenderPassImmediately(r.pass, r.passId, r.a3, r.a4, r.a5);
-					GrassShadows::StatPasses++;
-				}
-				((void(__cdecl*)(char, int))0x00B98540)(0, 0);	// BSRenderState::SetAlphaToCoverageEnable(0, 0), as after a bucket
-				((void(__cdecl*)())kEndPass)();
-				GrassShadows::End(TheRenderManager->device);
-			}
-		}
-		// UNOFFICIAL 2026-11-04 the same passes into the flashlight's shadow map (drawn this frame, before the world), for the light pass
-		// at the main list's end and the grass drawn after this
-		if (IDirect3DTexture9* map = FlashlightDeferred::ShadowMap()) {
-			D3DXVECTOR4 light[3];
-			if (FlashlightDeferred::LightParams(light) && GrassShadows::BeginSpot(TheRenderManager->device, map, TheShaderManager->SpotLightWorldToLightMatrix[0], light[0])) {
-				GpuProfileScope gpu(grassShadowTimer, TheRenderManager->device);
-				GrassShaders::DrawPart = 0;
-				((void(__cdecl*)())kEndPass)();
-				// (the cards the GPU grass strands stand in for stay out: the strands cast the flashlight's shadow themselves, GpuGrass.cpp)
-				const float strandReach = GpuGrass::FlashlightCasterReach();
-				for (const GrassShadows::Record& r : GrassShadows::Records) {
-					if (!GrassShadows::InNear(r.pass)) { GrassShadows::StatOutside++; continue; }
-					if (strandReach > 0.0f && NearestDistance(r.pass) <= strandReach) { GrassShadows::StatSkipped++; continue; }
-					RenderPassImmediately(r.pass, r.passId, r.a3, r.a4, r.a5);
-					GrassShadows::StatPasses++;
-				}
-				((void(__cdecl*)(char, int))0x00B98540)(0, 0);
-				((void(__cdecl*)())kEndPass)();
-				GrassShadows::End(TheRenderManager->device);
-			}
-			GpuGrass::DrawFlashlightCasters(TheRenderManager->device);	// and the GPU grass strands, before the light pass reads the map
-		}
-		GrassShadows::Records.clear();
-	}
-
-	// UNOFFICIAL 2026-10-28 terrain blending on: the grass range is taken out of the lists before the land as GrassFirst does it, but
-	// every pass is only recorded (RenderPassImmediatelyHook, ShadowOnly), drawn into the near sun cascade, and then drawn whole by
-	// the late part at the game's place after the land (GrassListHook: drawnEarly false = part 0, every tuft, with the cull and alpha
-	// test state of its bucket), as the passes GrassFirst does not split always were. The game's grass call then finds nothing left.
-	static void ShadowOnlyEarly(void* accumulator, UInt32 arg3, SInt32 group) {
-		PassIdNode* lists[2] = {};
-		unsigned count = 0;
-		bool ok = Lists(accumulator, lists, count);
-		if (!ok || !AnyGrass(lists, count)) return;
-		for (unsigned i = 0; ok && i < count; i++) ok = Rewrite(lists[i], true);
-		if (ok) {
-			Records.clear();
-			GrassShadows::Records.clear();
-			RestoreMask = (unsigned)TheShaderManager->Shaders.Grass->DrawFirstRestore;
-			Save();
-			GrassShaders::DrawPart = 0;
-			Recording = ShadowOnly = true;
-			ThisCall(kRenderBatches, accumulator, (UInt32)kGrassFirstId, (UInt32)kGrassLastId, arg3, group);
-			Recording = ShadowOnly = false;
-			for (const Record& r : Records) GrassShadows::Note(r.pass, r.passId, r.a3, r.a4, r.a5);	// the caster draw skips any not on NVR's VS
-			const size_t recorded = Records.size();
-			DrawGrassShadows();
-			GrassShaders::DrawPart = 0;
-			((void(__cdecl*)())kEndPass)();
-			Restore();
-			ActiveAccumulator = accumulator;
-			RecordedFrame = TheFrameRateManager->FrameNumber;
-			ShadowOnlyRecords = true;
-			if (++ShadowOnlyFrames <= 3 || ShadowOnlyFrames % 3600 == 0)
-				Logger::Log("UNOFFICIAL grass shadows (terrain blending on): frame %u: %u grass passes taken before the land into the sun shadow map only, drawn on screen after the land as the game does",
-					ShadowOnlyFrames, (unsigned)recorded);
-		}
-		for (unsigned i = 0; i < count; i++) Rewrite(lists[i], false);	// ascending again, whatever happened
-	}
-
 	// The game's RenderBatches(1, 0x25B) call: the near grass first, then the main list as the game does it.
 	static void __fastcall MainListHook(void* accumulator, void* edx, UInt32 first, UInt32 last, UInt32 arg3, SInt32 group) {
 		// UNOFFICIAL 2026-11-14 PassSort ([Main.Main.Performance] PassSort, test only; core/PassSort.h): declared first, so it sorts before
@@ -3271,7 +3115,7 @@ namespace GrassFirst {
 				if (!on) return;
 				IDirect3DDevice9* dev = TheRenderManager->device;
 				ShaderSplit::MarkStage("DISTANT LAND"); DistantLandTerrain::Render(dev);
-				ShaderSplit::MarkStage("DFR DEPTH"); DeferredDepth::AtSpanEnd(dev); ScreenSpaceShadows::Produce(dev); DeferredRenderer::AtSpanEnd(dev);
+				ShaderSplit::MarkStage("DFR DEPTH"); DeferredDepth::AtSpanEnd(dev); DeferredRenderer::AtSpanEnd(dev);
 				ShaderSplit::MarkStage("DFR SKIN PRE"); DeferredSkin::BeforePasses(dev);
 				ShaderSplit::MarkStage("WORLD SURF"); WorldSurface::Apply(dev);
 				ShaderSplit::MarkStage("DFR SUN"); DeferredSun::Apply(dev);
@@ -3305,7 +3149,6 @@ namespace GrassFirst {
 			if (ok) {
 				ForgetIfStale(TheShaderManager->Shaders.Grass);	// UNOFFICIAL 2026-10-28
 				Records.clear();
-				GrassShadows::Records.clear();
 				// The draws after this early part see the device state they saw before it (Save / Restore above).
 				RestoreMask = (unsigned)TheShaderManager->Shaders.Grass->DrawFirstRestore;
 				CullDraws = TheShaderManager->Shaders.Grass->DrawFirstCull;
@@ -3339,9 +3182,6 @@ namespace GrassFirst {
 				if (GpuGrass::StrandsFailed()) DrawCaughtCards();	// UNOFFICIAL 2026-11-16 grass-cull: the skipped cards after all
 				GpuCaught.clear();
 				Recording = false;
-				// UNOFFICIAL 2026-10-27 grass sun shadows (core/GrassShadows.h): the early grass passes drawn with NVR's grass VS, drawn again
-				// into the near sun cascade (every tuft, c19.w = 0), before the land and everything after it read the shadow atlas.
-				DrawGrassShadows();
 				GrassShaders::DrawPart = 0;
 				((void(__cdecl*)())kEndPass)();
 				grassRs->SetRenderState(D3DRS_ZENABLE, savedEarlyZEnable, RenderStateArgs);
@@ -3353,11 +3193,9 @@ namespace GrassFirst {
 				Restore();
 				ActiveAccumulator = accumulator;
 				RecordedFrame = TheFrameRateManager->FrameNumber;	// fixes-b #29: the late part replays these pass pointers in this frame only
-				ShadowOnlyRecords = false;
 			}
 			for (unsigned i = 0; i < count; i++) Rewrite(lists[i], false);	// ascending again, whatever happened
 		}
-		else if (first == 1 && last == 0x25B && group < 0 && ShadowOnlyAllowed(accumulator)) ShadowOnlyEarly(accumulator, arg3, group);	// UNOFFICIAL 2026-10-28
 		GBufferCensus::SpanScope census(GBufferCensus::SpanMain);	// UNOFFICIAL 2026-11-14 (ends before DeferredSpan's passes: declared after it)
 		CaptureSpan capture;
 		ThisCall(kRenderBatches, accumulator, first, last, arg3, group);
@@ -3381,46 +3219,17 @@ namespace GrassFirst {
 			ActiveAccumulator = nullptr;
 			NiDX9RenderState* state = TheRenderManager->renderState;
 			((void(__cdecl*)())kEndPass)();
-			// UNOFFICIAL 2026-11-04 GPU grass with terrain blending on (user: "make gpu grass work with terrain blending"): no grass is
-			// drawn before the land then (Allowed), so the card draws are caught here, in this replay after the land, as the early part
-			// catches them otherwise. A caught pass is drawn whole (c19.w = 0) and its cards skipped; one with fading tufts too (not all
-			// near, Classify) is drawn again with only those (c19.w = 2), as the early part leaves them to this replay. The strands are drawn
-			// right after the grass (EndEarly), the device state put back around them as around the early part.
-			const bool gpuGrass = ShadowOnlyRecords && !Records.empty() &&
-				GpuGrass::BeginEarly(TheRenderManager->device, TheShaderManager->Shaders.Grass->Enabled);
-			ShadowOnlyRecords = false;
-			GpuCaught.clear();	// UNOFFICIAL 2026-11-16 grass-cull
 			int part = -1;
 			for (const Record& r : Records) {
 				const int want = r.drawnEarly ? 2 : 0;
 				if (want != part) { ((void(__cdecl*)())kEndPass)(); part = want; GrassShaders::DrawPart = want; }	// re-bind: c19.w
 				state->SetRenderState(D3DRS_CULLMODE, r.cull, RenderStateArgs);
 				state->SetRenderState(D3DRS_ALPHATESTENABLE, r.alphaTest, RenderStateArgs);
-				int kind = kMixed;
-				const bool arm = gpuGrass && !r.drawnEarly && r.passId <= kSplitLastId && !GameVertexShader[r.passId - kGrassFirstId] &&
-					(kind = Classify(r.pass)) != kAllFading;
-				if (arm) GpuGrass::Arm(r.pass, kind == kAllNear ? 0 : 1, NearestDistance(r.pass));
 				// fixes-b #28: alpha-to-coverage (transparency multisampling) needs no restore here: BSBatchRenderer::RenderPassImmediately
 				// 0x00B994F0 itself calls BSRenderState::SetAlphaToCoverageEnable(pass wants it, 0) for every pass when the game's
 				// TMS flag (0x011F9421) is set (Ghidra dump of the exe, psycho-master graphics_fnv_atmosphere_alpha_coverage_state_followup).
-				ReflMaterial::NeutralScope neutral(r.pass, r.pass ? ((const PointShadowForward::RenderPassView*)r.pass)->geometry : nullptr, ShaderSplit::CurrentContext == ShaderSplit::World, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, TheRenderManager->device);	// (perf-mirrorfix: the grass replay's own alpha)
+				ReflMaterial::NeutralScope neutral(r.pass, r.pass ? ((const GamePass::RenderPassView*)r.pass)->geometry : nullptr, ShaderSplit::CurrentContext == ShaderSplit::World, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, TheRenderManager->device);	// (perf-mirrorfix: the grass replay's own alpha)
 				{ OwnPixelScope ownPixel(r.passId); RenderPassImmediately(r.pass, r.passId, r.a3, r.a4, r.a5); }	// (2026-11-12 PTGrassOwnPixel)
-				NoteRtGrass(r.pass, r.passId);	// UNOFFICIAL 2026-10-30 RT grass (a pass drawn early is noted once: RtCore skips the repeat)
-				if (gpuGrass) {
-					const bool took = arm && GpuGrass::Took();
-					if (took && !GpuGrass::KeepsCards()) GpuCaught.push_back({ r.pass, r.passId, r.a3, r.a4, r.a5, r.cull, r.alphaTest, kind == kAllNear ? 0 : 1 });	// UNOFFICIAL 2026-11-16 grass-cull
-					GpuGrass::Disarm();
-					float alpha[4] = {};	// AlphaParam (c5) of NVR's grass VS: z = the fade start, for Classify (learned early otherwise)
-					if (GrassShaders::LastBindNVR && SUCCEEDED(TheRenderManager->device->GetVertexShaderConstantF(5, alpha, 1)) && alpha[2] > 0.0f)
-						FadeStart = alpha[2];
-					if (took && kind != kAllNear && !GpuGrass::KeepsCards() && GrassShaders::LastBindNVR) {
-						((void(__cdecl*)())kEndPass)();
-						GrassShaders::DrawPart = 2;
-						RenderPassImmediately(r.pass, r.passId, r.a3, r.a4, r.a5);
-						((void(__cdecl*)())kEndPass)();
-						GrassShaders::DrawPart = part;
-					}
-				}
 				if (r.drawnEarly) StatLate++; else StatWhole++;
 				// UNOFFICIAL 2026-10-28 (tester: grass shadows gone after a fast travel; log: from then on every grass draw "whole after
 				// it", none early): right after the load a grass pass was drawn with the game's vertex shader, which was learned for the
@@ -3436,7 +3245,7 @@ namespace GrassFirst {
 							GameVertexShader[i] = false;
 							NvrAgainFrames[i] = 0;
 							if (++StatUnlearned <= 10)
-								Logger::Log("UNOFFICIAL GrassFirst: grass pass %03X binds Vegas Shaders' vertex shader again (%u frames running): split and drawn before the land again (with its sun shadows)",
+								Logger::Log("UNOFFICIAL GrassFirst: grass pass %03X binds Vegas Shaders' vertex shader again (%u frames running): split and drawn before the land again",
 									r.passId, (unsigned)UnlearnFrames);
 						}
 					}
@@ -3445,14 +3254,6 @@ namespace GrassFirst {
 			((void(__cdecl*)(char, int))0x00B98540)(0, 0);	// BSRenderState::SetAlphaToCoverageEnable(0, 0), as RenderNextRenderPass after a bucket
 			((void(__cdecl*)())kEndPass)();
 			GrassShaders::DrawPart = 0;
-			if (gpuGrass) {	// UNOFFICIAL 2026-11-04 the strands of the passes caught above (terrain blending on)
-				RestoreMask = (unsigned)TheShaderManager->Shaders.Grass->DrawFirstRestore;
-				Save();
-				GpuGrass::EndEarly(TheRenderManager->device);
-				if (GpuGrass::StrandsFailed()) DrawCaughtCards();	// UNOFFICIAL 2026-11-16 grass-cull: the skipped cards after all
-				GpuCaught.clear();
-				Restore();
-			}
 			// What the game's grass call leaves in c19 without GrassFirst: the last grass bind's value, w = 0.
 			if (!Records.empty()) {
 				const float leave[4] = { GrassShaders::LastPairing[0], GrassShaders::LastPairing[1], GrassShaders::LastPairing[2], 0.0f };
@@ -3480,15 +3281,13 @@ namespace GrassFirst {
 		if (CapturedNormals::InSpan || GBufferCensus::Active || MergeCopies::InList) CapturedNormals::EnsureHooked(TheRenderManager->device);	// (2026-11-14 MergeCopies: its merged draw is made in these hooks)
 		if (OnePassDepth::Recording && OnePassDepth::IsOpt(passId)) { DepthFirstPass(pass, passId, a3, a4, a5); return; }	// UNOFFICIAL LampsDepthFirst
 		// UNOFFICIAL 2026-11-07 perf-mirrorfix: every world / first-person pass writes its own alpha (core/ReflMaterial.h; grass comes only through here)
-		ReflMaterial::NeutralScope neutral(pass, pass ? ((const PointShadowForward::RenderPassView*)pass)->geometry : nullptr, ShaderSplit::CurrentContext == ShaderSplit::World, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, TheRenderManager->device);
+		ReflMaterial::NeutralScope neutral(pass, pass ? ((const GamePass::RenderPassView*)pass)->geometry : nullptr, ShaderSplit::CurrentContext == ShaderSplit::World, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, TheRenderManager->device);
 		if (!Recording || !IsGrass(passId)) {
 			{ OwnPixelScope ownPixel(passId); RenderPassImmediately(pass, passId, a3, a4, a5); }	// (2026-11-12 PTGrassOwnPixel: the game's own grass call, GrassFirst off)
-			if (IsGrass(passId)) NoteRtGrass(pass, passId);	// UNOFFICIAL 2026-10-30 RT grass (GrassFirst off: the game's own grass call)
 			return;
 		}
 		NiDX9RenderState* state = TheRenderManager->renderState;
 		Record r = { pass, passId, a3, a4, a5, state->GetRenderState(D3DRS_CULLMODE), state->GetRenderState(D3DRS_ALPHATESTENABLE), false };
-		if (ShadowOnly) { Records.push_back(r); return; }	// UNOFFICIAL 2026-10-28 terrain blending on: not drawn now (ShadowOnlyEarly)
 		bool& gameVS = GameVertexShader[passId - kGrassFirstId];
 		if (passId <= kSplitLastId && !gameVS) {
 			const int kind = Classify(pass);
@@ -3508,7 +3307,6 @@ namespace GrassFirst {
 			NewGrass::Arm(pass, kind == kAllNear ? 0 : 1, NearestDistance(pass));
 			GpuGrass::Arm(pass, kind == kAllNear ? 0 : 1, NearestDistance(pass));	// UNOFFICIAL 2026-10-27 GPU grass (does nothing unless it took this call)
 			RenderPassImmediately(pass, passId, a3, a4, a5);
-			NoteRtGrass(pass, passId);	// UNOFFICIAL 2026-10-30 RT grass
 			if (GpuGrass::Took() && !GpuGrass::KeepsCards()) GpuCaught.push_back({ pass, passId, a3, a4, a5, r.cull, r.alphaTest, kind == kAllNear ? 0 : 1 });	// UNOFFICIAL 2026-11-16 grass-cull
 			NewGrass::Disarm();
 			GpuGrass::Disarm();
@@ -3524,7 +3322,6 @@ namespace GrassFirst {
 				r.drawnEarly = false;
 			}
 			else if (GrassShaders::LastBindNVR) {
-				GrassShadows::Note(pass, passId, a3, a4, a5);	// UNOFFICIAL 2026-10-27 grass sun shadows: drawn again into the near cascade (MainListHook)
 				float alpha[4] = {};	// AlphaParam (c5) of NVR's grass VS: z = fade start, for the next draws' Classify
 				if (SUCCEEDED(TheRenderManager->device->GetVertexShaderConstantF(5, alpha, 1)) && alpha[2] > 0.0f) {
 					FadeStart = alpha[2];
@@ -3610,9 +3407,9 @@ namespace GameEyes {
 	// UNOFFICIAL 2026-11-09 EyeProbe (open report "eyes of default races black"): every eye-flagged draw, whatever the switches, logged once
 	// per distinct pass + shader pair (at most 40 lines a session) AFTER it drew, so the line shows what the draw really used: the pass,
 	// the bound pair and whether NVR's or the game's handles were on the device, the blend state, LinearScene's state, the texture set.
-	static const PointShadowForward::RenderPassView* ProbePass = nullptr;
+	static const GamePass::RenderPassView* ProbePass = nullptr;
 	static void ProbeLog() {
-		const PointShadowForward::RenderPassView* pass = ProbePass;
+		const GamePass::RenderPassView* pass = ProbePass;
 		ProbePass = nullptr;
 		static std::unordered_set<std::string> seen;
 		if (!pass || !pass->geometry || seen.size() >= 40) return;
@@ -3741,7 +3538,7 @@ namespace GameEyes {
 		return true;
 	}
 
-	static void Before(const PointShadowForward::RenderPassView* pass) {
+	static void Before(const GamePass::RenderPassView* pass) {
 		Active = false;
 		Eye = false;
 		EyeWanted = false;
@@ -3882,7 +3679,6 @@ void __fastcall SetShadersHook(BSShader* This, UInt32 edx, UInt32 PassIndex) {
 	if (PixelShader) {
 		if (ShaderOwnership::MaySetUp(PixelShader, "pixel")) PixelShader->SetupShader(ForcePixelConstants ? nullptr : PixelShader2);
 		ForcePixelConstants = false;
-		NpcCharacterMaps::ForDraw(TheRenderManager->device, (const NiAVObject*)(ClothWind::PassGeometry ? ClothWind::PassGeometry : Geometry), ShaderSplit::CurrentContext == ShaderSplit::World, true);	// UNOFFICIAL 2026-11-08 CharacterShadowMapNpcs
 	} else
 		Logger::Log("Error getting pixel shader for pass %s", Pointers::Functions::GetPassDescription(PassIndex));
 	// UNOFFICIAL 2026-10-22 MarkShaders (test only, [Shaders.PBR.Main] MarkShadersTo > 0): the vertex + pixel shader pairs the game draws with,
@@ -3897,7 +3693,6 @@ void __fastcall SetShadersHook(BSShader* This, UInt32 edx, UInt32 PassIndex) {
 		}
 	}
 	ReflMaterial::OnShadersBound(TheRenderManager->device);	// UNOFFICIAL 2026-10-21 MaterialAware reflections: alpha writes for a flagged pass
-	RtHairTint::NoteBind(PixelShader ? PixelShader->Name : nullptr);	// UNOFFICIAL 2026-11-07 perf-mirrorfix: a hair shader bound (its tint for the RT scene)
 	if (TheShaderManager->Shaders.Grass) TheShaderManager->Shaders.Grass->SetForDraw(VertexShader, PixelShader);	// UNOFFICIAL 2026-10-17 grass lighting fix
 	TerrainProbe::LastPixel = PixelShader ? PixelShader->Name : nullptr;	// UNOFFICIAL 2026-10-17 terrain study, diagnostic
 	TerrainProbe::LastVertex = VertexShader ? VertexShader->Name : nullptr;
@@ -4075,30 +3870,25 @@ void __fastcall SetShadersHook(BSShader* This, UInt32 edx, UInt32 PassIndex) {
 	if (TheShaderManager->Shaders.Puddles) TheShaderManager->Shaders.Puddles->SetDrawConstants(ShaderSplit::CurrentContext == ShaderSplit::FirstPerson || (Geometry && Geometry->skinInstance));	// UNOFFICIAL 2026-11-12: no standing water on the first-person model or skinned meshes (actors)
 	LampScissor::OnBind(PixelShader, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL LampScissor
 	HiddenObjectCulling::OnBind(PixelShader);	// UNOFFICIAL HiddenObjectCulling: only lamp-only passes may be skipped
-	// UNOFFICIAL interior forward point-light shadows: the draw's lamps and their cube maps (PointShadowForward.h).
-	PointShadowForward::LastVertexShaderName = VertexShader ? VertexShader->Name : nullptr;	// AimProbe (LogLamps)
-	PointShadowForward::LastVertexShaderNvr = VertexShader && VertexShader->ShaderHandleBackup && boundVS != VertexShader->ShaderHandleBackup;
-	PointShadowForward::LastPixelShaderNvr = PixelShader && PixelShader->ShaderHandleBackup && boundPS != PixelShader->ShaderHandleBackup;
-	FoldHighlights::OnBind(PixelShader ? PixelShader->Name : nullptr, PointShadowForward::LastPixelShaderNvr, PassIndex);	// UNOFFICIAL FoldHighlights
-	if (GBufferCensus::Mode) GBufferCensus::OnBind(boundPS, PixelShader ? PixelShader->Name : nullptr, PointShadowForward::LastPixelShaderNvr);	// UNOFFICIAL 2026-11-14 GBufferCensus (test only)
+	// The pass's shaders, for the per-draw code below and the diagnostics (GamePass.h).
+	GamePass::LastPixelShaderName = PixelShader ? PixelShader->Name : nullptr;
+	GamePass::LastVertexShaderName = VertexShader ? VertexShader->Name : nullptr;	// AimProbe (LogLamps)
+	GamePass::LastVertexShaderNvr = VertexShader && VertexShader->ShaderHandleBackup && boundVS != VertexShader->ShaderHandleBackup;
+	GamePass::LastPixelShaderNvr = PixelShader && PixelShader->ShaderHandleBackup && boundPS != PixelShader->ShaderHandleBackup;
+	FoldHighlights::OnBind(PixelShader ? PixelShader->Name : nullptr, GamePass::LastPixelShaderNvr, PassIndex);	// UNOFFICIAL FoldHighlights
+	if (GBufferCensus::Mode) GBufferCensus::OnBind(boundPS, PixelShader ? PixelShader->Name : nullptr, GamePass::LastPixelShaderNvr);	// UNOFFICIAL 2026-11-14 GBufferCensus (test only)
 #if NVR_TEST_TOOLS
-	PassFamilyView::OnBind(TheRenderManager->device, PixelShader ? PixelShader->Name : nullptr, PointShadowForward::LastPixelShaderNvr,
+	PassFamilyView::OnBind(TheRenderManager->device, PixelShader ? PixelShader->Name : nullptr, GamePass::LastPixelShaderNvr,
 		ShaderSplit::CurrentContext == ShaderSplit::World, PassIndex);	// UNOFFICIAL, diagnostic: PassFamilyView
-	CasterView::OnBind(TheRenderManager->device);	// UNOFFICIAL 2026-10-28, diagnostic
-	LinearSceneCensus::OnBind(boundPS, PixelShader ? PixelShader->Name : nullptr, PointShadowForward::LastPixelShaderNvr, PassIndex);	// UNOFFICIAL 2026-10-28, diagnostic
+	LinearSceneCensus::OnBind(boundPS, PixelShader ? PixelShader->Name : nullptr, GamePass::LastPixelShaderNvr, PassIndex);	// UNOFFICIAL 2026-10-28, diagnostic
 #endif
-	PointShadowForward::SetForDraw(PixelShader, ShaderSplit::WorldOrScope(),	// (UNOFFICIAL 2026-11-12 [Main.Main.Scope] OwnCamera: lamp shadows in a scope's picture too)
-		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson,
-		PixelShader && PointShadowForward::LastPixelShaderNvr && ManyLamps::IsOurs(PixelShader->Name) && ManyLamps::Active() ?
-			ManyLamps::Steady(*(const PointShadowForward::RenderPassView**)0x011F91E0) : nullptr);	// UNOFFICIAL 2026-10-31 SteadyLampShadows
-	LandLamps::OnBind(PixelShader ? PixelShader->Name : nullptr, PointShadowForward::LastPixelShaderNvr);	// UNOFFICIAL 2026-10-30 LandAllLamps
-	ManyLamps::OnBind(PixelShader ? PixelShader->Name : nullptr, PointShadowForward::LastPixelShaderNvr, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-27 ManyLampsOnePass: the run's first object
+	LandLamps::OnBind(PixelShader ? PixelShader->Name : nullptr, GamePass::LastPixelShaderNvr);	// UNOFFICIAL 2026-10-30 LandAllLamps
+	ManyLamps::OnBind(PixelShader ? PixelShader->Name : nullptr, GamePass::LastPixelShaderNvr, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-27 ManyLampsOnePass: the run's first object
 	DeferredSun::OnBind(boundPS);	// UNOFFICIAL 2026-11-14 DeferredSun: counts the lighting-free binds of the span
 	DeferredLamps::OnBind(boundPS);	// UNOFFICIAL 2026-10-31 DeferredLamps: counts the deferred binds, reads the frame globals once
 	DeferredRenderer::OnBind(boundPS, PixelShader ? PixelShader->Name : nullptr);	// UNOFFICIAL 2026-11-14 full deferred renderer: is a deferred record bound
 	if (GameEyes::Eye) DeferredRenderer::BoundDeferred = DeferredRenderer::BoundPlain = false;	// UNOFFICIAL 2026-11-15: an eye's bind inside its draw: the eye record is forward (GameEyes::ApplyEye)
 	DeferredTransparents::OnBind(boundPS);	// UNOFFICIAL 2026-11-15 a forward+ record: the table, the atlas, c180 / c181 (after the others' binds)
-	ScopeSunShadows::ForDraw(*(const PointShadowForward::RenderPassView**)0x011F91E0);	// UNOFFICIAL ScopeFix outdoors
 	OnePassDepth::Reapply(TheRenderManager->device);	// UNOFFICIAL LampsDepthFirst: a bind inside a depth-only draw keeps the depth-only shader
 #if NVR_TEST_TOOLS
 	SettingShots::Land::OnBind(TheRenderManager->device, PixelShader ? PixelShader->Name : nullptr, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-30, test only: 'landflicker' mask
@@ -4107,92 +3897,10 @@ void __fastcall SetShadersHook(BSShader* This, UInt32 edx, UInt32 PassIndex) {
 
 }
 
-// UNOFFICIAL interior forward shadows: called once per object, only from BSBatchRenderer::RenderPassImmediately, after it
-// bound the shaders (when the pass type or shader changed). Each object gets its own lamps (PointShadowForward.h).
-// Hooked only while [Shaders.ShadowsInteriors.Forward] Enabled was on at startup (Hooks.cpp).
+// The game's per-object draw calls (BSBatchRenderer::RenderPassImmediately calls one after it bound the shaders): hooked below for
+// the per-object setup (materials, lamps, wind, the deferred renderer's skips).
 void(__cdecl* RenderPassStandard)(void*, UInt32, UInt32, UInt32) = (void(__cdecl*)(void*, UInt32, UInt32, UInt32))Hooks::RenderPassStandard;
 void(__cdecl* RenderPassSkinned)(void*, UInt32, UInt32, UInt32) = (void(__cdecl*)(void*, UInt32, UInt32, UInt32))Hooks::RenderPassSkinned;
-
-// UNOFFICIAL ScopeFix outdoors ([Shaders.ShadowsInteriors.Forward] ScopeFix): the object and terrain shaders' sun shadows
-// (GetSunShadow) rebuild positions with the main camera's matrices, so B42 Optics' lens and its scope picture (the world
-// drawn by another camera into a small square texture, JIP's ProjectExtraCamera, outside the game's passes) got the main
-// view's shadow pattern laid over them. For those draws the forward path's own off switch, TESR_ShadowForwardData.x (c133,
-// pinned in Shadow.hlsl, which only NVR's shaders read: the game's use nothing above c97), is written straight to the
-// device; the next other draw gets the real value back. The picture is recognised by its size (not the screen's, not the
-// water reflection), and only while a B42 lens was drawn in the last two frames: without B42 Optics nothing changes.
-namespace ScopeSunShadows {
-	static bool Overridden = false;
-	static unsigned LensFrame = 0;		// PointShadowForward::Frame when a B42 lens was last drawn
-	static bool Announced = false;
-	static unsigned LensLogs = 0;
-
-	// ScopeScene::Draw, when an extra camera's scene ends: its last draw may have left the off switch on the device.
-	static void Reset() {
-		ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
-		if (!Overridden || !shadows) return;
-		TheRenderManager->device->SetPixelShaderConstantF(133, (const float*)&shadows->Constants.ForwardData, 1);
-		Overridden = false;
-	}
-
-	static void ForDraw(const PointShadowForward::RenderPassView* pass) {
-		ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
-		if (!shadows) return;
-		bool suppress = false;
-		if (PointShadowForward::ScopeFix && TheShaderManager->GameState.isExterior) {
-			const unsigned char context = ShaderSplit::CurrentContext;
-			if (context == ShaderSplit::FirstPerson) {
-				suppress = PointShadowForward::IsLens(pass);
-				if (suppress) LensFrame = PointShadowForward::Frame;
-				// UNOFFICIAL 2026-11-12 (the open question of a reactive mask for the lens, core/ScopeCamera.h report): how the lens shapes are
-				// drawn, said for the first four draws. A shape that writes depth is inside the first-person depth mask, which FSR / DLSS
-				// already take as rendered ([Shaders.TAA.FSR] WeaponReactive, [Shaders.TAA.DLSS] WeaponMask).
-				if (suppress && LensLogs < 4 && pass && pass->geometry) {
-					LensLogs++;
-					DWORD zwrite = 0, blend = 0, ztest = 0;
-					TheRenderManager->device->GetRenderState(D3DRS_ZWRITEENABLE, &zwrite);
-					TheRenderManager->device->GetRenderState(D3DRS_ALPHABLENDENABLE, &blend);
-					TheRenderManager->device->GetRenderState(D3DRS_ZENABLE, &ztest);
-					Logger::Log("UNOFFICIAL Scope lens: the B42 lens shape '%s' (pass %03X) is drawn in the first-person pass with depth test %s, depth write %s, alpha blending %s.",
-						pass->geometry->m_pcName ? pass->geometry->m_pcName : "?", (unsigned)pass->passEnum, ztest ? "on" : "off", zwrite ? "on" : "off", blend ? "on" : "off");
-				}
-			}
-			else if (context == ShaderSplit::ExtraCamera) {
-				// UNOFFICIAL 2026-11-12 [Main.Main.Scope] Detect / OwnCamera (core/ScopeCamera.h): the picture is known exactly (ScopeScene
-				// below), from its first frame on and without waiting for a lens draw. With its own camera's constants the shaders rebuild
-				// the right positions and the cascades are moved to its camera: the sun shadows stay ON. Without (OwnCamera false, or the
-				// game's shaders): off there, as before.
-				suppress = !ScopeCamera::Shadows;
-				if (suppress && !Announced) {
-					Announced = true;
-					Logger::Log("UNOFFICIAL ScopeFix: the scope picture (an extra camera's scene) is drawn without sun shadows ([Main.Main.Scope] OwnCamera is off or not in effect).");
-				}
-			}
-			// (while the hooks see the scope's scene, the size guess below is not used: the scene's own context answers above. Detect off, or
-			// no such scene seen in the last frames: the guess, as before)
-			else if (!ScopeCamera::Exact() && context != ShaderSplit::Reflections && LensFrame && PointShadowForward::Frame - LensFrame <= 2) {
-				const D3DVIEWPORT9& port = TheRenderManager->m_kD3DPort;
-				if (!TAAEffect::IsWorldViewport(port)) {	// UNOFFICIAL 2026-10-27: RenderScale's world viewport is the world's too
-					suppress = true;
-					if (!Announced) {
-						Announced = true;
-						Logger::Log("UNOFFICIAL ScopeFix: the B42 Optics scope picture (%ux%u) is drawn without sun shadows.",
-							(unsigned)port.Width, (unsigned)port.Height);
-					}
-				}
-			}
-		}
-		if (suppress) {
-			D3DXVECTOR4 value = shadows->Constants.ForwardData;
-			value.x = 1.0f;
-			TheRenderManager->device->SetPixelShaderConstantF(133, (const float*)&value, 1);
-			Overridden = true;
-		}
-		else if (Overridden) {
-			TheRenderManager->device->SetPixelShaderConstantF(133, (const float*)&shadows->Constants.ForwardData, 1);
-			Overridden = false;
-		}
-	}
-}
 
 // UNOFFICIAL 2026-11-12 [Main.Main.Scope] (core/ScopeCamera.h has the whole story): the picture-in-picture scope's scene, recognised at
 // the two game functions a plugin draws it with (JIP LN's ProjectExtraCamera for B42 Optics), both __cdecl, checked in the machine code
@@ -4249,14 +3957,12 @@ namespace ScopeScene {
 		AccumulateSceneNext(camera, scene, culler, flag);
 	}
 
-	// Shaders 1: the picture's cheap switches, each the documented "off" of a setting, put back when the scene ends. Terrain parallax
-	// (TESR_TerrainParallaxData.x 0, as CheapReflections does for the water's reflection) and the contact-hardening search of the sun
-	// shadows (TESR_ContactHardeningData.x 0 = plain filtering). The per-object extras (wind, material rules, _rmaos maps, the
+	// Shaders 1: the picture's cheap switches, each the documented "off" of a setting, put back when the scene ends: terrain parallax
+	// (TESR_TerrainParallaxData.x 0, as CheapReflections does for the water's reflection). The per-object extras (wind, material rules, _rmaos maps, the
 	// specular fade) are left running: each sets a constant the next draw would otherwise inherit from the main view's last draw.
 	struct CheapScope {
 		float* Parallax = nullptr;
-		float* Hardening = nullptr;
-		float SavedParallax = 0.0f, SavedHardening = 0.0f;
+		float SavedParallax = 0.0f;
 		explicit CheapScope(bool on) {
 			if (!on) return;
 			if (TerrainShaders* terrain = TheShaderManager->Shaders.Terrain) {
@@ -4264,15 +3970,9 @@ namespace ScopeScene {
 				SavedParallax = *Parallax;
 				*Parallax = 0.0f;
 			}
-			if (TheShadowManager) {
-				Hardening = &TheShadowManager->ContactHardeningData.x;
-				SavedHardening = *Hardening;
-				*Hardening = 0.0f;
-			}
 		}
 		~CheapScope() {
 			if (Parallax) *Parallax = SavedParallax;
-			if (Hardening) *Hardening = SavedHardening;
 		}
 	};
 
@@ -4386,7 +4086,6 @@ namespace ScopeScene {
 			ShaderSplit::BeginContext(ShaderSplit::ExtraCamera);
 			RenderSceneNext(camera, accumulator, flag);
 			ShaderSplit::EndContext();
-			ScopeSunShadows::Reset();
 			ScopeCamera::InScene = ScopeCamera::NonScope = ScopeCamera::GameShaders = ScopeCamera::GameWater = false;
 			ScopeCamera::Camera = nullptr;
 			return;
@@ -4418,7 +4117,6 @@ namespace ScopeScene {
 			ShaderSplit::BeginContext(ShaderSplit::ExtraCamera);
 			RenderSceneNext(camera, accumulator, flag);
 			ShaderSplit::EndContext();
-			ScopeSunShadows::Reset();
 			// The picture's fog, while its target, depth buffer and camera are still current.
 			if (own && ScopeCamera::PostEffects >= 1) ScopeFog::Draw(device, projection, width, height, ScopeCamera::FogStrength);
 		}
@@ -4474,18 +4172,8 @@ void ClearScopeCameraHooks() {
 	ScopeCamera::HooksIn = false;
 }
 
-// UNOFFICIAL, diagnostic (2026-10-13, with [Shaders.ShadowsInteriors.Forward] LogLamps): how many lamps the game gives each
-// object's draw, per pass type, and the largest per-pass cap it set (RenderPass +0x0A), logged every 3 seconds. Asked for by
-// "increase the per object point light limit": a wall piece next to a lamp stayed unlit by it while its neighbour was lit.
+// UNOFFICIAL, diagnostic: how the game's lamps reach each object's draw (LAMP CAPS below, F10 with [Main.Main.Misc] LampCapsStats).
 namespace LampCountStats {
-	static unsigned Draws[256][16] = {};
-	static unsigned MaxCap[256] = {};
-	static DWORD Last = 0;
-	// Every lamp that reached a draw in the interval: its position and reach (its NiLight: +0xF8; world position +0x8C, radius
-	// +0xE0, as ShadowLightShader::SetupGeometryOpt_LightsSpecular reads them) and in how many draws.
-	struct Seen { const void* light; float x, y, z, radius; unsigned draws; };
-	static Seen Lamps[128] = {};
-	static int LampCount = 0;
 	// UNOFFICIAL 2026-10-30 LAMP CAPS (F10 profile, world scene; ROOT-ASSUMPTIONS-PLAN C: which shader family loses lamps): per pass type
 	// (named by the first pixel shader seen drawing it), its objects a frame, and against each object's own active lamps (its lighting
 	// property's list +0x60, filtered as GetNumberOfActiveNonShadowLights, as ManyLamps reads it) the lamps none of its passes this frame
@@ -4546,7 +4234,7 @@ namespace LampCountStats {
 	// read slower than the game runs.
 	static bool CapsWanted = false;
 	static UInt32 CapsWantedFrame = ~0u;
-	static void CountCaps(const PointShadowForward::RenderPassView* pass) {
+	static void CountCaps(const GamePass::RenderPassView* pass) {
 		if (!GpuTimer::Enabled || !pass || !pass->geometry || ShaderSplit::CurrentContext != ShaderSplit::World) return;
 		const UInt32 frame = TheFrameRateManager ? TheFrameRateManager->FrameNumber : 0;
 		if (frame != CapsWantedFrame) { CapsWantedFrame = frame; CapsWanted = TheSettingManager->GetSettingI("Main.Main.Misc", "LampCapsStats") != 0; }
@@ -4555,53 +4243,17 @@ namespace LampCountStats {
 		const UInt8 type = pass->passEnum & 0xFF;
 		Cap& cap = Caps[type];
 		cap.draws++;
-		if (!cap.shader[0] && PointShadowForward::LastPixelShaderName) strncpy_s(cap.shader, PointShadowForward::LastPixelShaderName, _TRUNCATE);
+		if (!cap.shader[0] && GamePass::LastPixelShaderName) strncpy_s(cap.shader, GamePass::LastPixelShaderName, _TRUNCATE);
 		auto found = Objects.find(pass->geometry);
 		if (found == Objects.end()) { found = Objects.emplace(pass->geometry, Obj{ type, {}, {} }).first; OwnLamps(pass->geometry, &found->second.own); }
 		for (int k = 0; pass->lights && k < pass->numLights; k++) if (pass->lights[k]) found->second.seen.push_back(pass->lights[k]);
 		{	// UNOFFICIAL 2026-10-31 (stage 0b): an extra lamp / highlight pass, or a base pass drawn with one of NVR's pixel shaders
 			const PassSums::Kind kind = PassSums::KindOf(pass->passEnum);
 			if (kind == PassSums::Lamps || kind == PassSums::Highlights) { found->second.skippable++; found->second.skippableLamps += pass->numLights > 1 ? pass->numLights - 1 : 0; }
-			else if (PointShadowForward::LastPixelShaderNvr) found->second.templateBase = true;
+			else if (GamePass::LastPixelShaderNvr) found->second.templateBase = true;
 		}
 	}
-	static void Count(const PointShadowForward::RenderPassView* pass) {
-		CountCaps(pass);
-		if (!PointShadowForward::LogObjectLamps || !pass) return;
-		const unsigned type = pass->passEnum & 0xFF;
-		Draws[type][(std::min)((unsigned)pass->numLights, 15u)]++;
-		MaxCap[type] = (std::max)(MaxCap[type], (unsigned)pass->maxLights);
-		for (int k = 0; pass->lights && k < pass->numLights; k++) {
-			const ShadowSceneLight* light = pass->lights[k];
-			if (!light) continue;
-			int i = 0;
-			while (i < LampCount && Lamps[i].light != light) i++;
-			if (i == LampCount) {
-				if (LampCount == 128) continue;
-				const char* source = *(const char* const*)((const char*)light + 0xF8);
-				if (!source) continue;
-				const float* p = (const float*)(source + 0x8C);
-				Lamps[LampCount++] = { light, p[0], p[1], p[2], *(const float*)(source + 0xE0), 0 };
-			}
-			Lamps[i].draws++;
-		}
-		const DWORD now = GetTickCount();
-		if (now - Last < 3000) return;
-		Last = now;
-		for (int i = 0; i < LampCount; i++)
-			Logger::Log("LAMP SEEN %p at %.0f %.0f %.0f, reach %.0f, in %u draws", Lamps[i].light, Lamps[i].x, Lamps[i].y, Lamps[i].z, Lamps[i].radius, Lamps[i].draws);
-		LampCount = 0;
-		for (unsigned t = 0; t < 256; t++) {
-			unsigned total = 0;
-			for (unsigned n = 0; n < 16; n++) total += Draws[t][n];
-			if (!total) continue;
-			char text[256] = ""; size_t used = 0;
-			for (unsigned n = 0; n < 16 && used < sizeof(text) - 16; n++)
-				if (Draws[t][n]) used += snprintf(text + used, sizeof(text) - used, " %u:%u", n, Draws[t][n]);
-			Logger::Log("LAMP COUNTS pass 0x%02X: %u draws, lamps per draw (count:draws)%s, largest cap %u", t, total, text, MaxCap[t]);
-		}
-		memset(Draws, 0, sizeof(Draws)); memset(MaxCap, 0, sizeof(MaxCap));
-	}
+	static void Count(const GamePass::RenderPassView* pass) { CountCaps(pass); }
 }
 
 // UNOFFICIAL 2026-10-29 MaterialBuffer (core/CapturedNormals.h, Includes/CapturedNormals.hlsl; c211.w since 2026-10-31): the drawn object's
@@ -4609,7 +4261,7 @@ namespace LampCountStats {
 // own per-texture verdicts (cached; nothing new decided), else 1. The land's shader writes 4 itself.
 // UNOFFICIAL 2026-11-04: whether the draw is a plant (the plant wind's Keywords, by its diffuse texture). With the plant wind off nothing
 // decides the plants (PlantWind::ForGeometry returns first): decided here, by the same lists, into the same cache (MaterialBuffer's plant
-// class, SunFar's and ForwardCloudShadows' PlantShadows).
+// class).
 static bool PlantPass(NiGeometry* geometry) {
 	if (!geometry || geometry->skinInstance) return false;
 	BSShaderProperty* property = (BSShaderProperty*)geometry->GetProperty(NiProperty::PropertyType::kType_Shade);
@@ -4669,7 +4321,7 @@ static void MaterialForPass(void* Pass) {
 }
 static bool MaterialWFor(const void* Pass, float& w, bool inSpan) {
 	if (!inSpan || !CapturedNormals::MaterialCompiled || !CapturedNormals::MaterialTexture) return false;
-	NiGeometry* geometry = ((const PointShadowForward::RenderPassView*)Pass)->geometry;
+	NiGeometry* geometry = ((const GamePass::RenderPassView*)Pass)->geometry;
 	if (!geometry) return false;
 	float materialClass = geometry->skinInstance ? 2.0f : 1.0f;
 	BSShaderProperty* property = (BSShaderProperty*)geometry->GetProperty(NiProperty::PropertyType::kType_Shade);
@@ -4700,37 +4352,29 @@ static bool MaterialWFor(const void* Pass, float& w, bool inSpan) {
 	return true;
 }
 
-static void ForwardShadowsForPass(void* Pass) {
+static void ObjectPassSetup(void* Pass) {
 	// UNOFFICIAL 2026-11-04 the flashlight's game lamp for this draw (core/FlashlightLamp.h), first: everything below reads the lamps' dimmers
 	FlashlightLamp::ForPass(Pass, ShaderSplit::CurrentContext == ShaderSplit::World && CapturedNormals::InSpan);
 	EnvLightFade::ForPass(Pass, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-11-04/20 (1st-person kLightingOffset + multi-lamp crossblend)
-	if (ShaderSplit::CurrentContext == ShaderSplit::FirstPerson) ShadowManager::ViewModelLogDraw(((const PointShadowForward::RenderPassView*)Pass)->geometry);	// UNOFFICIAL 2026-11-04 CharacterShadowMapLog
 	if (ShaderSplit::CurrentContext == ShaderSplit::World) MaterialForPass(Pass);	// UNOFFICIAL 2026-10-29 MaterialBuffer
 	// UNOFFICIAL 2026-11-12/20: always send the 1st-person viewmodel's own material class whenever VmSpan is open so G-buffer v2 records
 	// never inherit the last world draw's class (e.g. land or plant) and Reflections / ShadingNormals read accurate weapon materials.
 	else if (ShaderSplit::CurrentContext == ShaderSplit::FirstPerson && CapturedNormals::VmSpan) MaterialForPass(Pass);
-	// UNOFFICIAL 2026-11-04 ForwardCloudShadows: this draw's strength (0 for plants with PlantShadows off; 2026-11-16 fast-restart: always sent,
-	// 0 while off, since every outdoor record has the lookup; the plant test only while on)
-	ForwardCloudShadows::ForPass(TheRenderManager->device, ForwardCloudShadows::Active && !ForwardCloudShadows::PlantShadows && PlantPass(((const PointShadowForward::RenderPassView*)Pass)->geometry),
-		ShaderRecordPixel::Current && ShaderRecordPixel::Current->CloudSunFoliage);	// (2026-11-16: a grass / leaf record's strength follows PlantShadows)
-	LampCountStats::Count((const PointShadowForward::RenderPassView*)Pass);
-	LandLamps::ForPass((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL 2026-10-30 LandAllLamps: the piece's own lamps, for after VPT's write
-	// UNOFFICIAL 2026-10-31 SteadyLampShadows: while a many-lamp shader is bound, its lamps (and the six with cube-map shadows) in a steady order
-	const PointShadowForward::RenderPassView* lamps = ManyLamps::Bound ? ManyLamps::Steady((const PointShadowForward::RenderPassView*)Pass) : (const PointShadowForward::RenderPassView*)Pass;
+	LampCountStats::Count((const GamePass::RenderPassView*)Pass);
+	LandLamps::ForPass((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL 2026-10-30 LandAllLamps: the piece's own lamps, for after VPT's write
+	// UNOFFICIAL 2026-10-31 SteadyLampShadows: while a many-lamp shader is bound, its lamps in a steady order
+	const GamePass::RenderPassView* lamps = ManyLamps::Bound ? ManyLamps::Steady((const GamePass::RenderPassView*)Pass) : (const GamePass::RenderPassView*)Pass;
 	ManyLamps::ForPass(lamps, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-27 ManyLampsOnePass: the object's lamps in c37-c63
-	LampsInOnePass::GlowForPass((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL ManyLampsGlow: the glow map on s4
-	LampsInOnePass::EmitForPass((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL 2026-11-15 DeferredRenderer (native one pass): the emittance as the forward reference has it
-	PointShadowForward::OnRenderPass(lamps, ShaderSplit::WorldOrScope(),	// (UNOFFICIAL 2026-11-12 [Main.Main.Scope] OwnCamera, as SetForDraw)
-		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson);
-	ManyLamps::ParityCheck((const PointShadowForward::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-31 TableLampsParity (a test)
-	ScopeSunShadows::ForDraw((const PointShadowForward::RenderPassView*)Pass);
+	LampsInOnePass::GlowForPass((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL ManyLampsGlow: the glow map on s4
+	LampsInOnePass::EmitForPass((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL 2026-11-15 DeferredRenderer (native one pass): the emittance as the forward reference has it
+	ManyLamps::ParityCheck((const GamePass::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-31 TableLampsParity (a test)
 }
 
 // UNOFFICIAL 2026-10-26 LampsDepthFirst, step 1 (core/OnePassDepth.h): the pass drawn with depth only. Only what moves vertices is
 // set up as for the real draw (cloth and plant wind: same constants as step 2's draw); the game's own setup runs as always.
 static void DepthOnlyStandard(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 Arg4) {
 	IDirect3DDevice9* device = TheRenderManager->device;
-	NiGeometry* geometry = ((const PointShadowForward::RenderPassView*)Pass)->geometry;
+	NiGeometry* geometry = ((const GamePass::RenderPassView*)Pass)->geometry;
 	ClothWind::ForGeometry(device, geometry, false, false);
 	PlantWind::ForGeometry(device, geometry, false, false);
 	ClothWind::PassGeometry = geometry;
@@ -4748,7 +4392,7 @@ static void DepthOnlyStandard(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 Arg4)
 static VirtFuncDetour NoLightingConstantsDetour;
 static void __fastcall NoLightingConstantsHook(void* shader, void*, void* properties) {
 	ThisStdCall(NoLightingConstantsDetour.GetOverwrittenAddr(), shader, properties);
-	const PointShadowForward::RenderPassView* pass = *(const PointShadowForward::RenderPassView* const*)0x011F91E0;	// BSShaderManager::pCurrentRenderPass
+	const GamePass::RenderPassView* pass = *(const GamePass::RenderPassView* const*)0x011F91E0;	// BSShaderManager::pCurrentRenderPass
 	if (pass) ParticleShaders::ForDraw(pass->geometry, pass->passEnum, ShaderSplit::CurrentContext == ShaderSplit::World);
 }
 
@@ -4802,7 +4446,7 @@ namespace WaterMaskDraw {
 
 	static void EndWorld() { WorldDepth = nullptr; }
 
-	static bool IsWaterPass(const PointShadowForward::RenderPassView* pass) {
+	static bool IsWaterPass(const GamePass::RenderPassView* pass) {
 		if (!WorldDepth || ShaderSplit::CurrentContext != ShaderSplit::World || !pass || !pass->geometry) return false;
 		if (pass->passEnum == 0x288 || pass->passEnum == 0x289) return false;	// the water's stencil passes: no water colour of their own
 		NiShadeProperty* shade = (NiShadeProperty*)pass->geometry->GetProperty(NiProperty::kType_Shade);
@@ -4817,7 +4461,7 @@ namespace WaterMaskDraw {
 	// Round one water pass's RenderPassStandard: its draws go out through DrawHook.
 	struct PassScope {
 		bool hooked = false;
-		explicit PassScope(const PointShadowForward::RenderPassView* pass) {
+		explicit PassScope(const GamePass::RenderPassView* pass) {
 			if (!IsWaterPass(pass)) return;
 			void** table = *(void***)TheRenderManager->device;
 			if (table[82] == (void*)&DrawHook) return;	// (never nested: left to the outer scope)
@@ -4865,14 +4509,13 @@ static bool IsFirstPersonWeaponGeometry(const NiAVObject* geo) {
 void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 Arg4) {
 	OnePassDepth::HookSeen = true;
 	if (OnePassDepth::InDepth) { DepthOnlyStandard(Pass, Arg2, Arg3, Arg4); return; }	// UNOFFICIAL LampsDepthFirst, step 1
-	TerrainProbe::Note((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL 2026-10-17 terrain study, diagnostic
+	TerrainProbe::Note((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL 2026-10-17 terrain study, diagnostic
 #if NVR_TEST_TOOLS
 	LampsInOnePass::Census::Note(Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL, diagnostic (F10 only)
 	if (ShaderSplit::CurrentContext == ShaderSplit::World || ShaderSplit::CurrentContext == ShaderSplit::FirstPerson)	// UNOFFICIAL, diagnostic: PbrPopLog
-		PbrPop::PopLog::Note((const PointShadowForward::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson ? 1 : 0);
+		PbrPop::PopLog::Note((const GamePass::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson ? 1 : 0);
 	if (LampPassTest::Skip(Pass, ShaderSplit::CurrentContext == ShaderSplit::World)) return;	// UNOFFICIAL, diagnostic
 	if (PassFamilyView::Skip(Pass, ShaderSplit::CurrentContext == ShaderSplit::World)) return;	// UNOFFICIAL, diagnostic: PassFamilyView
-	if (CasterView::Skip(Pass, ShaderSplit::CurrentContext == ShaderSplit::World)) return;	// UNOFFICIAL 2026-10-28, diagnostic: CasterView
 #endif
 	if (DeferredRenderer::Skip(Pass, (ShaderSplit::CurrentContext == ShaderSplit::World || DeferredRenderer::ViewModelRoot))) return;	// UNOFFICIAL 2026-11-14 full deferred renderer: the lamp pass adds this light
 	if (DeferredTransparents::Skip(Pass, ShaderSplit::CurrentContext == ShaderSplit::World)) return;	// UNOFFICIAL 2026-11-15 forward+ lit the object's lamps already
@@ -4884,63 +4527,60 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 		return;
 	}
 	PassSums::BeforePass(Pass, ShaderSplit::CurrentContext == ShaderSplit::World, TheRenderManager->device);	// UNOFFICIAL ExactPassSums
-	ClothWind::ForGeometry(TheRenderManager->device, ((const PointShadowForward::RenderPassView*)Pass)->geometry, false, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson);	// UNOFFICIAL cloth wind
-	PlantWind::ForGeometry(TheRenderManager->device, ((const PointShadowForward::RenderPassView*)Pass)->geometry, false, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson);	// UNOFFICIAL 2026-10-20 plant wind (cleaned by ClothWind::AfterDraw)
+	ClothWind::ForGeometry(TheRenderManager->device, ((const GamePass::RenderPassView*)Pass)->geometry, false, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson);	// UNOFFICIAL cloth wind
+	PlantWind::ForGeometry(TheRenderManager->device, ((const GamePass::RenderPassView*)Pass)->geometry, false, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson);	// UNOFFICIAL 2026-10-20 plant wind (cleaned by ClothWind::AfterDraw)
 	if (HiddenObjectCulling::Before(Pass, ShaderSplit::CurrentContext == ShaderSplit::World)) { ClothWind::AfterDraw(TheRenderManager->device); return; }	// UNOFFICIAL HiddenObjectCulling
 	if (ShaderSplit::CurrentContext == ShaderSplit::World) { BeatSeries::Add(BeatSeries::WorldPasses); if (HiddenObjectCulling::BoundLamp) BeatSeries::Add(BeatSeries::LampPasses); }	// UNOFFICIAL 2026-11-11 BeatSeries (the pass is drawn)
 	ReflectionProbe::OnObject(Pass, false);
-	MaterialRulesDraw::ForObject((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL material rules
+	MaterialRulesDraw::ForObject((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL material rules
 	if (ShaderSplit::CurrentContext == ShaderSplit::FirstPerson) {
 		if (PBRShaders* pbr = TheShaderManager->Shaders.PBR)
-			pbr->SetFirstPersonWeapon(TheRenderManager->device, IsFirstPersonWeaponGeometry(((const PointShadowForward::RenderPassView*)Pass)->geometry));
+			pbr->SetFirstPersonWeapon(TheRenderManager->device, IsFirstPersonWeaponGeometry(((const GamePass::RenderPassView*)Pass)->geometry));
 	}
-	RmaosDraw::ForObject((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL _rmaos maps
+	RmaosDraw::ForObject((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL _rmaos maps
 	{	// UNOFFICIAL SpecularFade, and FoldHighlights' switches for this draw (same constant)
 		float fold = 0.0f, foldVertexColor = 0.0f;
 		FoldHighlights::ForDraw(TheRenderManager->device, Pass, ShaderSplit::CurrentContext == ShaderSplit::World, fold, foldVertexColor);
-		PbrPop::SpecFade::ForDraw(TheRenderManager->device, ((const PointShadowForward::RenderPassView*)Pass)->geometry, fold, foldVertexColor);
+		PbrPop::SpecFade::ForDraw(TheRenderManager->device, ((const GamePass::RenderPassView*)Pass)->geometry, fold, foldVertexColor);
 	}
-	CharacterObjectReach::ForDraw(TheRenderManager->device, ((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-23
-	NpcCharacterMaps::ForDraw(TheRenderManager->device, (const NiAVObject*)((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World, false);	// UNOFFICIAL 2026-11-08
 	DustDraw::ForDraw(TheRenderManager->device, ShaderSplit::CurrentContext == ShaderSplit::World);	// 2026-11-04: a static mesh in the world scene takes dust
-	BarrelHeat::ForObject((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL GunFX barrel glow, per object
-	ForwardShadowsForPass(Pass);
-	if (LampScissor::Before((const PointShadowForward::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::World, BarrelHeat::Active) == LampScissor::Skip) {
+	BarrelHeat::ForObject((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL GunFX barrel glow, per object
+	ObjectPassSetup(Pass);
+	if (LampScissor::Before((const GamePass::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::World, BarrelHeat::Active) == LampScissor::Skip) {
 		HiddenObjectCulling::Abandon();	// (a lamp-only pass is never an object's first pass in practice; if it was, its query is not used)
 		ClothWind::AfterDraw(TheRenderManager->device);
 		FlashlightLamp::AfterPass();	// UNOFFICIAL 2026-11-04
 		EnvLightFade::AfterPass();
 		return;
 	}
-	ClothWind::PassGeometry = ((const PointShadowForward::RenderPassView*)Pass)->geometry;	// UNOFFICIAL 2026-10-19 cloth: SetShadersHook notes this object
+	ClothWind::PassGeometry = ((const GamePass::RenderPassView*)Pass)->geometry;	// UNOFFICIAL 2026-10-19 cloth: SetShadersHook notes this object
 #if NVR_TEST_TOOLS
 	PassFamilyView::BeforeDraw(TheRenderManager->device, Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL, diagnostic
-	CasterView::BeforeDraw(TheRenderManager->device, Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-28, diagnostic
 #endif
-	ReflMaterial::NeutralBegin(Pass, ((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World,
+	ReflMaterial::NeutralBegin(Pass, ((const GamePass::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World,
 		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, RmaosDraw::ThisDraw, TheRenderManager->device);	// UNOFFICIAL 2026-11-07 perf-mirrorfix: every pass's own alpha
-	ReflMaterial::ForPass(Pass, ((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World, RmaosDraw::ThisDraw, TheRenderManager->device);	// UNOFFICIAL MaterialAware reflections
+	ReflMaterial::ForPass(Pass, ((const GamePass::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World, RmaosDraw::ThisDraw, TheRenderManager->device);	// UNOFFICIAL MaterialAware reflections
 	const bool countOpt = OnePassDepth::Count && GpuTimer::Enabled && ShaderSplit::CurrentContext == ShaderSplit::World &&
-		OnePassDepth::IsOpt(((const PointShadowForward::RenderPassView*)Pass)->passEnum);	// UNOFFICIAL LampsDepthFirstCount (test aid)
+		OnePassDepth::IsOpt(((const GamePass::RenderPassView*)Pass)->passEnum);	// UNOFFICIAL LampsDepthFirstCount (test aid)
 	if (countOpt) OnePassDepth::Counts::Before(TheRenderManager->device);
 	if (ShaderSplit::CurrentContext == ShaderSplit::World) TAAEffect::NoteWorldDraw();	// UNOFFICIAL 2026-10-27 RenderScale: a check of the viewport
 	else if (ShaderSplit::CurrentContext == ShaderSplit::FirstPerson) TAAEffect::NoteWorldDraw(true);	// v2: the weapon into the world's rect
 	else if (IsInVanillaDoFDepthPass()) TAAEffect::NoteDoFDepthDraw();	// UNOFFICIAL 2026-11-22: track vanilla DoF depth drawn after World/FirstPerson contexts
 	// UNOFFICIAL 2026-10-28 far land: a land piece wholly past the tessellation's FadeEnd is drawn untessellated (before its bind)
-	DxvkCompute::DisplaceLandPass(((const PointShadowForward::RenderPassView*)Pass)->geometry, ((const PointShadowForward::RenderPassView*)Pass)->passEnum,
+	DxvkCompute::DisplaceLandPass(((const GamePass::RenderPassView*)Pass)->geometry, ((const GamePass::RenderPassView*)Pass)->passEnum,
 		ShaderSplit::CurrentContext == ShaderSplit::World ? DxvkCompute::kDisplaceWorld :
 		ShaderSplit::CurrentContext == ShaderSplit::Reflections ? DxvkCompute::kDisplaceReflection : DxvkCompute::kDisplaceOther);
-	GameEyes::Before((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL GameShaderEyes, per draw
-	DisplaceHeight::Geometry = ((const PointShadowForward::RenderPassView*)Pass)->geometry;	// UNOFFICIAL 2026-11-01 SameHeight
-	AlphaHash::ForPass(((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World, TheRenderManager->device);	// UNOFFICIAL 2026-11-03 SmoothCutouts
+	GameEyes::Before((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL GameShaderEyes, per draw
+	DisplaceHeight::Geometry = ((const GamePass::RenderPassView*)Pass)->geometry;	// UNOFFICIAL 2026-11-01 SameHeight
+	AlphaHash::ForPass(((const GamePass::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World, TheRenderManager->device);	// UNOFFICIAL 2026-11-03 SmoothCutouts
 	{
-		WaterMaskDraw::PassScope waterMask((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL 2026-11-12 PTWaterMask: a water pass's draws once more into the path tracer's water mask (nothing otherwise)
+		WaterMaskDraw::PassScope waterMask((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL 2026-11-12 PTWaterMask: a water pass's draws once more into the path tracer's water mask (nothing otherwise)
 		// UNOFFICIAL 2026-11-14 MergeCopies (test only, core/MergeCopies.h): a planned pass-0xFC entry of the world's main list: the first of
 		// its group drawn with its copies as one instanced draw, a merged copy's engine setup skipped (every NVR step above and below still
 		// runs for it), or the self-check
 		DeferredRenderer::BeforeDraw(Pass, (ShaderSplit::CurrentContext == ShaderSplit::World || DeferredRenderer::ViewModelRoot), TheRenderManager->device);	// UNOFFICIAL 2026-11-14 fd-fixes: a blended draw takes the forward record
 		if (DeferredRenderer::SwappedFrom) RmaosDraw::AfterBind();
-		if (DeepProbe::CensusActive()) DeepProbe::NoteDraw(((const PointShadowForward::RenderPassView*)Pass)->geometry, false, (int)ShaderSplit::CurrentContext);
+		if (DeepProbe::CensusActive()) DeepProbe::NoteDraw(((const GamePass::RenderPassView*)Pass)->geometry, false, (int)ShaderSplit::CurrentContext);
 		if (MergeCopies::InList) MergeCopies::Entry(Pass, Arg2, Arg3, Arg4, RenderPassStandard);
 		else RenderPassStandard(Pass, Arg2, Arg3, Arg4);
 	}
@@ -4952,9 +4592,9 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 	EnvLightFade::AfterPass();
 	DisplaceHeight::Geometry = nullptr;
 	GameEyes::After();
-	if (ShaderSplit::CurrentContext == ShaderSplit::World) ObjectMotion::NoteRigid(((const PointShadowForward::RenderPassView*)Pass)->geometry);	// UNOFFICIAL 2026-10-29 ObjectMotion
+	if (ShaderSplit::CurrentContext == ShaderSplit::World) ObjectMotion::NoteRigid(((const GamePass::RenderPassView*)Pass)->geometry);	// UNOFFICIAL 2026-10-29 ObjectMotion
 	if (countOpt) OnePassDepth::Counts::After();
-	ManyLamps::AfterDraw((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL ManyLampsOnePass: the first person's lighting offset
+	ManyLamps::AfterDraw((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL ManyLampsOnePass: the first person's lighting offset
 	LampsInOnePass::GlowAfterDraw(Pass);	// UNOFFICIAL ManyLampsGlow (statistics)
 	LampsInOnePass::EmitAfterPass();	// UNOFFICIAL 2026-11-15 (the game's own emittance choice back)
 	ReflMaterial::AfterPass(TheRenderManager->device);
@@ -4962,7 +4602,6 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 #if NVR_TEST_TOOLS
 	FoldHighlights::AfterDraw(TheRenderManager->device);	// UNOFFICIAL, diagnostic
 	PassFamilyView::After(TheRenderManager->device, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL, diagnostic
-	CasterView::After(TheRenderManager->device);	// UNOFFICIAL 2026-10-28, diagnostic
 #endif
 	ClothWind::PassGeometry = nullptr;
 	ClothWind::AfterDraw(TheRenderManager->device);	// UNOFFICIAL 2026-10-19: no cloth values left behind for other draws
@@ -4971,7 +4610,6 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 #endif
 	LampScissor::After();
 	HiddenObjectCulling::After();
-	PointShadowForward::NoteDraw((const PointShadowForward::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// LogLamps diagnostic
 }
 
 void __cdecl RenderPassSkinnedHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 Arg4) {
@@ -4979,10 +4617,9 @@ void __cdecl RenderPassSkinnedHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 
 #if NVR_TEST_TOOLS
 	LampsInOnePass::Census::Note(Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL, diagnostic (F10 only)
 	if (ShaderSplit::CurrentContext == ShaderSplit::World || ShaderSplit::CurrentContext == ShaderSplit::FirstPerson)	// UNOFFICIAL, diagnostic: PbrPopLog
-		PbrPop::PopLog::Note((const PointShadowForward::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson ? 1 : 0);
+		PbrPop::PopLog::Note((const GamePass::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson ? 1 : 0);
 	if (LampPassTest::Skip(Pass, ShaderSplit::CurrentContext == ShaderSplit::World)) return;	// UNOFFICIAL, diagnostic
 	if (PassFamilyView::Skip(Pass, ShaderSplit::CurrentContext == ShaderSplit::World)) return;	// UNOFFICIAL, diagnostic: PassFamilyView
-	if (CasterView::Skip(Pass, ShaderSplit::CurrentContext == ShaderSplit::World)) return;	// UNOFFICIAL 2026-10-28, diagnostic: CasterView
 #endif
 	if (DeferredRenderer::Skip(Pass, (ShaderSplit::CurrentContext == ShaderSplit::World || DeferredRenderer::ViewModelRoot))) return;	// UNOFFICIAL 2026-11-14 full deferred renderer: the lamp pass adds this light
 	if (DeferredTransparents::Skip(Pass, ShaderSplit::CurrentContext == ShaderSplit::World)) return;	// UNOFFICIAL 2026-11-15 forward+ lit the object's lamps already
@@ -4994,60 +4631,55 @@ void __cdecl RenderPassSkinnedHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 
 		return;
 	}
 	PassSums::BeforePass(Pass, ShaderSplit::CurrentContext == ShaderSplit::World, TheRenderManager->device);	// UNOFFICIAL ExactPassSums
-	ClothWind::ForGeometry(TheRenderManager->device, ((const PointShadowForward::RenderPassView*)Pass)->geometry, false, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson);	// UNOFFICIAL cloth wind
-	PipboyFit::ForGeometry(((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson);	// UNOFFICIAL 2026-11-03 PipboyFit
+	ClothWind::ForGeometry(TheRenderManager->device, ((const GamePass::RenderPassView*)Pass)->geometry, false, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson);	// UNOFFICIAL cloth wind
+	PipboyFit::ForGeometry(((const GamePass::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson);	// UNOFFICIAL 2026-11-03 PipboyFit
 	if (HiddenObjectCulling::Before(Pass, ShaderSplit::CurrentContext == ShaderSplit::World)) { PipboyFit::AfterDraw(); ClothWind::AfterDraw(TheRenderManager->device); return; }	// UNOFFICIAL HiddenObjectCulling
 	if (ShaderSplit::CurrentContext == ShaderSplit::World) { BeatSeries::Add(BeatSeries::WorldPasses); if (HiddenObjectCulling::BoundLamp) BeatSeries::Add(BeatSeries::LampPasses); }	// UNOFFICIAL 2026-11-11 BeatSeries (the pass is drawn)
 	ReflectionProbe::OnObject(Pass, true);
-	MaterialRulesDraw::ForObject((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL material rules
+	MaterialRulesDraw::ForObject((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL material rules
 	if (ShaderSplit::CurrentContext == ShaderSplit::FirstPerson) {
 		if (PBRShaders* pbr = TheShaderManager->Shaders.PBR)
-			pbr->SetFirstPersonWeapon(TheRenderManager->device, IsFirstPersonWeaponGeometry(((const PointShadowForward::RenderPassView*)Pass)->geometry));
+			pbr->SetFirstPersonWeapon(TheRenderManager->device, IsFirstPersonWeaponGeometry(((const GamePass::RenderPassView*)Pass)->geometry));
 	}
-	RmaosDraw::ForObject((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL _rmaos maps
+	RmaosDraw::ForObject((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL _rmaos maps
 	{	// UNOFFICIAL SpecularFade, and FoldHighlights' switches for this draw (same constant)
 		float fold = 0.0f, foldVertexColor = 0.0f;
 		FoldHighlights::ForDraw(TheRenderManager->device, Pass, ShaderSplit::CurrentContext == ShaderSplit::World, fold, foldVertexColor);
-		PbrPop::SpecFade::ForDraw(TheRenderManager->device, ((const PointShadowForward::RenderPassView*)Pass)->geometry, fold, foldVertexColor);
+		PbrPop::SpecFade::ForDraw(TheRenderManager->device, ((const GamePass::RenderPassView*)Pass)->geometry, fold, foldVertexColor);
 	}
-	CharacterObjectReach::ForDraw(TheRenderManager->device, ((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-23
-	NpcCharacterMaps::ForDraw(TheRenderManager->device, (const NiAVObject*)((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World, false);	// UNOFFICIAL 2026-11-08
 	DustDraw::ForDraw(TheRenderManager->device, false);	// 2026-11-04: skinned (people, creatures, armour, arms): no dust
-	BarrelHeat::ForObject((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL GunFX barrel glow, per object
-	ForwardShadowsForPass(Pass);
-	ClothWind::PassGeometry = ((const PointShadowForward::RenderPassView*)Pass)->geometry;	// UNOFFICIAL 2026-10-19 cloth: SetShadersHook notes this object
+	BarrelHeat::ForObject((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL GunFX barrel glow, per object
+	ObjectPassSetup(Pass);
+	ClothWind::PassGeometry = ((const GamePass::RenderPassView*)Pass)->geometry;	// UNOFFICIAL 2026-10-19 cloth: SetShadersHook notes this object
 #if NVR_TEST_TOOLS
 	PassFamilyView::BeforeDraw(TheRenderManager->device, Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL, diagnostic
-	CasterView::BeforeDraw(TheRenderManager->device, Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-10-28, diagnostic
 #endif
-	ReflMaterial::NeutralBegin(Pass, ((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World,
+	ReflMaterial::NeutralBegin(Pass, ((const GamePass::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World,
 		ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, RmaosDraw::ThisDraw, TheRenderManager->device);	// UNOFFICIAL 2026-11-07 perf-mirrorfix: every pass's own alpha
-	ReflMaterial::ForPass(Pass, ((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World, RmaosDraw::ThisDraw, TheRenderManager->device);	// UNOFFICIAL MaterialAware reflections
+	ReflMaterial::ForPass(Pass, ((const GamePass::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World, RmaosDraw::ThisDraw, TheRenderManager->device);	// UNOFFICIAL MaterialAware reflections
 	const bool countOpt = OnePassDepth::Count && GpuTimer::Enabled && ShaderSplit::CurrentContext == ShaderSplit::World &&
-		OnePassDepth::IsOpt(((const PointShadowForward::RenderPassView*)Pass)->passEnum);	// UNOFFICIAL LampsDepthFirstCount (test aid)
+		OnePassDepth::IsOpt(((const GamePass::RenderPassView*)Pass)->passEnum);	// UNOFFICIAL LampsDepthFirstCount (test aid)
 	if (countOpt) OnePassDepth::Counts::Before(TheRenderManager->device);
 	if (ShaderSplit::CurrentContext == ShaderSplit::World) TAAEffect::NoteWorldDraw();	// UNOFFICIAL 2026-10-27 RenderScale: a check of the viewport
 	else if (ShaderSplit::CurrentContext == ShaderSplit::FirstPerson) TAAEffect::NoteWorldDraw(true);	// v2: the weapon into the world's rect
 	else if (IsInVanillaDoFDepthPass()) TAAEffect::NoteDoFDepthDraw();	// UNOFFICIAL 2026-11-22: track vanilla DoF depth drawn after World/FirstPerson contexts
-	GameEyes::Before((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL GameShaderEyes, per draw
-	AlphaHash::ForPass(((const PointShadowForward::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World, TheRenderManager->device);	// UNOFFICIAL 2026-11-03 SmoothCutouts
+	GameEyes::Before((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL GameShaderEyes, per draw
+	AlphaHash::ForPass(((const GamePass::RenderPassView*)Pass)->geometry, ShaderSplit::CurrentContext == ShaderSplit::World, TheRenderManager->device);	// UNOFFICIAL 2026-11-03 SmoothCutouts
 	DeferredRenderer::BeforeDraw(Pass, (ShaderSplit::CurrentContext == ShaderSplit::World || DeferredRenderer::ViewModelRoot), TheRenderManager->device);	// UNOFFICIAL 2026-11-14 fd-fixes: a blended draw takes the forward record
 	if (DeferredRenderer::SwappedFrom) RmaosDraw::AfterBind();
-	if (DeepProbe::CensusActive()) DeepProbe::NoteDraw(((const PointShadowForward::RenderPassView*)Pass)->geometry, true, (int)ShaderSplit::CurrentContext);
+	if (DeepProbe::CensusActive()) DeepProbe::NoteDraw(((const GamePass::RenderPassView*)Pass)->geometry, true, (int)ShaderSplit::CurrentContext);
 	RenderPassSkinned(Pass, Arg2, Arg3, Arg4);
 	RestoreSkinHighlightMuteIfLeaked();	// UNOFFICIAL: guard against early return on null continuation partition buffer skipping PostGeometry
 	DeferredRenderer::AfterDraw(Pass, (ShaderSplit::CurrentContext == ShaderSplit::World || DeferredRenderer::ViewModelRoot));	// UNOFFICIAL 2026-11-14 full deferred renderer: mark / count
 	DeferredTransparents::AfterDraw(Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL 2026-11-15 forward+: mark / count
 	RmaosDraw::AfterObject();	// UNOFFICIAL 2026-11-09 FromGameData: nothing inherited by the next draw
-	if (ShaderSplit::CurrentContext == ShaderSplit::World)	// UNOFFICIAL 2026-11-07 perf-mirrorfix: the hair's tint for the RT scene (core/RtHairTint.h)
-		RtHairTint::NoteDraw(((const PointShadowForward::RenderPassView*)Pass)->geometry, TheRenderManager->device);
 	AlphaHash::AfterPass(TheRenderManager->device);
 	FlashlightLamp::AfterPass();	// UNOFFICIAL 2026-11-04 the flashlight's game lamp back to its own dimmer
 	EnvLightFade::AfterPass();
-	if (ShaderSplit::CurrentContext == ShaderSplit::World) ObjectMotion::NoteSkinned(((const PointShadowForward::RenderPassView*)Pass)->geometry);	// UNOFFICIAL 2026-10-29 ObjectMotion: the bones the game just made
+	if (ShaderSplit::CurrentContext == ShaderSplit::World) ObjectMotion::NoteSkinned(((const GamePass::RenderPassView*)Pass)->geometry);	// UNOFFICIAL 2026-10-29 ObjectMotion: the bones the game just made
 	GameEyes::After();
 	if (countOpt) OnePassDepth::Counts::After();
-	ManyLamps::AfterDraw((const PointShadowForward::RenderPassView*)Pass);	// UNOFFICIAL ManyLampsOnePass: the first person's lighting offset
+	ManyLamps::AfterDraw((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL ManyLampsOnePass: the first person's lighting offset
 	LampsInOnePass::GlowAfterDraw(Pass);	// UNOFFICIAL ManyLampsGlow (statistics)
 	LampsInOnePass::EmitAfterPass();	// UNOFFICIAL 2026-11-15 (the game's own emittance choice back)
 	ReflMaterial::AfterPass(TheRenderManager->device);
@@ -5055,13 +4687,11 @@ void __cdecl RenderPassSkinnedHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 
 #if NVR_TEST_TOOLS
 	FoldHighlights::AfterDraw(TheRenderManager->device);	// UNOFFICIAL, diagnostic
 	PassFamilyView::After(TheRenderManager->device, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL, diagnostic
-	CasterView::After(TheRenderManager->device);	// UNOFFICIAL 2026-10-28, diagnostic
 #endif
 	ClothWind::PassGeometry = nullptr;
 	PipboyFit::AfterDraw();
 	ClothWind::AfterDraw(TheRenderManager->device);	// UNOFFICIAL 2026-10-19: no cloth values left behind for other draws
 	HiddenObjectCulling::After();
-	PointShadowForward::NoteDraw((const PointShadowForward::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::World);	// LogLamps diagnostic
 }
 
 using SetSamplerStateMethod = HRESULT(__thiscall*)(NiDX9RenderState*, UInt32, D3DSAMPLERSTATETYPE, UInt32, UInt8);
@@ -5250,11 +4880,11 @@ namespace MaterialDraw {
 	static PartitionFn PartitionNext[2] = { nullptr, nullptr };
 	static StillFn StillNext[2] = { nullptr, nullptr };
 
-	struct Current { bool world, firstPerson; const PointShadowForward::RenderPassView* pass; const char* pixelShader; };
+	struct Current { bool world, firstPerson; const GamePass::RenderPassView* pass; const char* pixelShader; };
 	static inline Current Now() {
 		Current c = { ShaderSplit::CurrentContext == ShaderSplit::World, ShaderSplit::CurrentContext == ShaderSplit::FirstPerson, nullptr, nullptr };
 		if (!c.world && !c.firstPerson) return c;
-		c.pass = *(const PointShadowForward::RenderPassView* const*)0x011F91E0;	// BSShaderManager::pCurrentRenderPass
+		c.pass = *(const GamePass::RenderPassView* const*)0x011F91E0;	// BSShaderManager::pCurrentRenderPass
 		const NiD3DPass* d3dPass = *(NiD3DPass* const*)0x0126F74C;					// NiD3DShader::m_pCurrentPass
 		const NiD3DPixelShaderEx* ps = d3dPass ? static_cast<const NiD3DPixelShaderEx*>(d3dPass->PixelShader) : nullptr;
 		c.pixelShader = ps ? ps->Name : nullptr;
@@ -5275,7 +4905,6 @@ namespace MaterialDraw {
 		GearWeather::DrawEnd(device, gearTag);
 		WeaponMask::DrawEnd(device, weaponTag);
 		ReflMaterial::DrawEnd(device, s);
-		if (c.world && c.pass) RtHairTint::NoteHairDraw(c.pass->geometry, c.pixelShader, device);
 	}
 
 	template <int Slot> static void __fastcall StillHook(void* renderer, void* edx, NiGeometry* geometry) {
@@ -5292,19 +4921,15 @@ namespace MaterialDraw {
 		GearWeather::DrawEnd(device, gearTag);
 		WeaponMask::DrawEnd(device, weaponTag);
 		ReflMaterial::DrawEnd(device, s);
-		// (2026-11-08 perf-reflfix4) the rigid hair, beards and brows draw HERE (the vanilla hair NIFs hold no skin instance): its c2, noted as
-		// a fallback and a cross-check of the property's tint (RtHairTint.h; RtCore reads the property itself)
-		if (c.world) RtHairTint::NoteHairDraw(geometry, c.pixelShader, device, false);
 	}
 }
 
 // After the cloth / Pip-Boy fit hooks (Hooks.cpp): ours on top, calling on theirs
 void InstallMaterialDrawHooks() {
 	ViewModelMotion::InstallCameraHook();	// UNOFFICIAL 2026-11-21: 1st-person jitter & exact camera snapshot inside RenderFirstPerson
-	const bool rtActors = TheSettingManager->GetSettingI("Main.Main.RayTracing", "Actors") != 0;
-	// UNOFFICIAL 2026-11-09 WeaponMask: the RT weapon reflections tag the weapon's draws through these hooks too
-	const bool rtWeapon = TheSettingManager->GetSettingI("Shaders.Reflections.RT", "Enabled") != 0 && TheSettingManager->GetSettingF("Shaders.Reflections.RT", "Weapon") > 0.0f;
-	if (!ReflMaterial::CompiledIn() && !rtActors && !rtWeapon && !GearWeather::WantedAtStartup() && !ViewModelMotion::WantedAtStartup()) return;	// (2026-11-15 + GearWeather + ViewModelMotion)
+	// UNOFFICIAL 2026-11-09 WeaponMask: the weapon reflections tag the weapon's draws through these hooks too
+	const bool rtWeapon = TheSettingManager->GetSettingF("Shaders.Reflections.RT", "Weapon") > 0.0f;
+	if (!ReflMaterial::CompiledIn() && !rtWeapon && !GearWeather::WantedAtStartup() && !ViewModelMotion::WantedAtStartup()) return;	// (2026-11-15 + GearWeather + ViewModelMotion)
 	static const UInt32 kSites[2] = { 0x00B992E3, 0x00B99339 };
 	const bool callsThere = *(const UInt8*)kSites[0] == 0xE8 && *(const UInt8*)kSites[1] == 0xE8;
 	if (callsThere) {
@@ -5457,7 +5082,6 @@ namespace FirstPersonNative {
 		NvrFirstPersonNativeNow = false;
 		if (!Wanted()) return false;
 		TAAEffect* taa = TheShaderManager->Effects.TAA;
-		if (RtPathTrace::Replacing()) { Note(0, "path tracing replaces the picture; the first-person pass is drawn where it was"); return false; }
 		if (ReflectionsEffect* refl = TheShaderManager->Effects.Reflections; refl && refl->WeaponReflectionsActive()) {
 			Note(0, "Weapon reflections are on; the first-person pass stays in the main depth/G-buffer so weapon reflections run");
 			return false;
@@ -5741,15 +5365,8 @@ void __fastcall RenderWorldSceneGraphHook(Main* This, UInt32 edx, Sun* SkySun, U
 	// UNOFFICIAL terrain blending (off by default): the world's depth is copied as the first land shader of this scene binds.
 	TerrainShaders::BeginWorldScene();
 	ParticleShaders::BeginWorldScene();	// UNOFFICIAL 2026-11-04 soft particles: the same, at the first alpha-blended NoLighting draw
-	if (FrameWorldCalls == 1) ShadowAtlas::WorldStart(TheRenderManager->device);	// UNOFFICIAL 2026-10-30 ShadowAtlas WorldStartConvert (test)
-	// UNOFFICIAL 2026-11-07 SameFrame RT lamp shadows: this frame's trace before the world's first draw (after the jitter: the rays use it)
-	if (FrameWorldCalls == 1) RtLampShadows::TraceBeforeWorld(TheRenderManager->device);
-	// UNOFFICIAL 2026-11-10 (PT early kick, env NVR_RT_EARLY_PT; a no-op without it) the path tracer's frame signalled now, collected before
-	// its show pass: the helper traces while the world draws. AFTER the lamps' ExchangeEarly: that one waits and collects anything open, so
-	// before it the submit would be collected at once; after it the submit reuses the scene it gathered.
-	if (FrameWorldCalls == 1) RtPathTrace::SubmitBeforeWorld(TheRenderManager->device);
 	{
-		// Game geometry drawn with NVR's replacement shaders, including per-object sun shadows.
+		// Game geometry drawn with NVR's replacement shaders.
 		static GpuTimer worldTimer("World scene (game)");
 		GpuProfileScope gpu(worldTimer, TheRenderManager->device);
 		ShaderSplit::BeginContext(ShaderSplit::World);
@@ -5845,31 +5462,6 @@ void __fastcall RenderFirstPersonHook(Main* This, UInt32 edx, NiDX9Renderer* Ren
 	// UNOFFICIAL: the first-person model's metal strength ([Shaders.PBR.Metal] FirstPerson) for this pass only.
 	PBRShaders* pbr = TheShaderManager->Shaders.PBR;
 	if (pbr) pbr->BeginFirstPerson(TheRenderManager->device);
-	// UNOFFICIAL 2026-11-04 ViewModelShadows (ShadowManager::RenderViewModelShadowMap): the arms and weapon alone into the character map,
-	// between draws, before the game's first-person render. They are posed for the frame by now (moved to the origin and updated in
-	// 0x874C10, which also queued their cull task); the game clears the root's APP_CULLED only inside that render, so it is cleared here
-	// for the map's walk and put back. The map's constants go to the device at once (a shader the game keeps bound from the world render
-	// would not upload them; c206-c209 and c213-c214, CharacterMapShadow's, outdoors only) and are put back after the render.
-	ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
-	bool viewModelShadows = false;
-	D3DXMATRIX savedCharacterCameraToLight;
-	D3DXVECTOR4 savedCharacterCenter, savedCharacterData;
-	if (shadows && Player && Player->firstPersonNiNode && Player->IsDrawnFirstPerson()) {
-		savedCharacterCameraToLight = shadows->Constants.CharacterCameraToLight;
-		savedCharacterCenter = shadows->Constants.CharacterCenter;
-		savedCharacterData = shadows->Constants.CharacterData;
-		NiNode* viewModel = Player->firstPersonNiNode;
-		const UInt32 culled = viewModel->m_flags & NiAVObject::NiFlags::APP_CULLED;
-		viewModel->m_flags &= ~NiAVObject::NiFlags::APP_CULLED;
-		viewModelShadows = TheShadowManager->RenderViewModelShadowMap(This->camera);
-		viewModel->m_flags |= culled;
-		if (viewModelShadows) {
-			IDirect3DDevice9* device = TheRenderManager->device;
-			device->SetPixelShaderConstantF(206, (const float*)&shadows->Constants.CharacterCameraToLight, 4);
-			device->SetPixelShaderConstantF(213, (const float*)&shadows->Constants.CharacterCenter, 1);
-			device->SetPixelShaderConstantF(214, (const float*)&shadows->Constants.CharacterData, 1);
-		}
-	}
 	PbrPop::ActorPasses::FirstPersonNow = 1;	// UNOFFICIAL ActorsInOnePass: the first-person model's passes are built in here
 	// UNOFFICIAL 2026-11-09 WeaponMask (core/WeaponMask.h): the weapon's draws tag the stencil from here to the end of the pass (MaterialDraw hooks),
 	// for the RT weapon reflections to leave the hands and arms out. Nothing unless [Shaders.Reflections.RT] Weapon is on and WeaponHands off.
@@ -5877,7 +5469,7 @@ void __fastcall RenderFirstPersonHook(Main* This, UInt32 edx, NiDX9Renderer* Ren
 	// UNOFFICIAL 2026-11-07 (ptaaa-firstperson) PTViewModel: the model's colour, normals and material into the G-buffer, for the path
 	// tracer to light it (core/CapturedNormals.h BeginViewModelSpan; nothing unless the path tracer asked for it this frame)
 	// UNOFFICIAL 2026-11-15 DeferredFirstPerson (core/DeferredFirstPerson.h; off: nothing): the same span for the deferred renderer's view model
-	DeferredFirstPerson::Begin(TheRenderManager->device, This->camera, viewModelShadows, nativeLayer);	// (fd-batch8: forward while FirstPersonNativeScale's layer takes the pass)
+	DeferredFirstPerson::Begin(TheRenderManager->device, This->camera, false, nativeLayer);	// (false: no view model shadow map)	// (fd-batch8: forward while FirstPersonNativeScale's layer takes the pass)
 	// UNOFFICIAL 2026-11-20: keep forward 1st-person multi-pass light/specular sums in linear light (same as the world main list),
 	// eliminating gamma-space additive ONLY_SPECULAR desaturation and 1-pass vs multi-pass brightness snaps when crossing light boundaries.
 	const bool fpLinear = !DeferredFirstPerson::Decided;
@@ -5946,13 +5538,6 @@ void __fastcall RenderFirstPersonHook(Main* This, UInt32 edx, NiDX9Renderer* Ren
 	PbrPop::ActorPasses::FirstPersonNow = 0;
 	WeaponMask::End(TheRenderManager->device, TheFrameRateManager->FrameNumber);	// UNOFFICIAL 2026-11-09: the stencil's tags into TESR_WeaponMask (core/WeaponMask.h)
 	if (!nativeLayer) SkyCoverage::DrawViewModel(TheRenderManager->device);	// UNOFFICIAL 2026-11-04: the weapon out of the sky share (core/SkyCoverage.h)	// (2026-11-13: not in the small frame with FirstPersonNativeScale)
-	if (viewModelShadows) {
-		// The map holds the viewmodel now, not what the world's draws read: nothing later this frame reads it (w 0).
-		shadows->Constants.CharacterCameraToLight = savedCharacterCameraToLight;
-		shadows->Constants.CharacterCenter = savedCharacterCenter;
-		shadows->Constants.CharacterData = savedCharacterData;
-		shadows->Constants.CharacterData.w = 0.0f;
-	}
 	if (TheShaderManager->Effects.SkinScattering) TheShaderManager->Effects.SkinScattering->Unbind();	// UNOFFICIAL the skin blur
 	if (pbr) pbr->EndFirstPerson(TheRenderManager->device);
 	BarrelHeat::EndContext();
@@ -5978,25 +5563,6 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 		if ((const void*)Camera == ScopeCamera::LastCamera) ScopeCamera::ReflectionCallsExtra++;
 	}
 	ReflectionProbe::HookCamera = Camera;
-	// UNOFFICIAL 2026-10-31 RT water ([Shaders.Reflections.RT] WaterSkipPlanar): the water shaders read the RT reflection this frame,
-	// not the planar map, so the planar pass is not drawn (ReflectionsEffect::UpdateWaterConstants decides, once a frame).
-	// (2026-11-05 rtfull-lake3) but not on every frame: the pass also draws maps the water shaders read besides the reflection (the
-	// water's depth: its see-through depth and shore), and skipped from the first frame after a load they were never drawn: streaky,
-	// see-through water with the lake floor showing (og-lake). Drawn on every WaterPlanarRefresh-th frame (and the first), else skipped.
-	if (ReflectionsEffect* reflections = TheShaderManager->Effects.Reflections) {
-		if (reflections->WaterSkipsPlanar()) {
-			static UInt32 lastDrawn = 0, refreshFrame = 0xFFFFFFFFu;
-			static int refresh = 8;
-			const UInt32 frame = TheFrameRateManager->FrameNumber;
-			if (refreshFrame != frame) { refreshFrame = frame; refresh = TheSettingManager->GetSettingI("Shaders.Reflections.RT", "WaterPlanarRefresh"); }
-			if (refresh <= 0 || frame - lastDrawn < (UInt32)refresh) {
-				static bool logged = false;
-				if (!logged) { logged = true; Logger::Log("UNOFFICIAL Reflections: RT water: the planar water reflection pass is skipped while RT holds the water (drawn every %d frames for the water's other maps).", refresh); }
-				return;
-			}
-			lastDrawn = frame;
-		}
-	}
 	if (!TheSettingManager->SettingsMain.Main.ForceReflections) {
 		// Hooked for profiling in this mode: the game's reflection pass, unchanged unless CheapReflections is on.
 		static GpuTimer reflectionsTimer("Water reflections (game)");
@@ -6012,14 +5578,10 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 		return;
 	}
 	
-	D3DXVECTOR4* shadowParams = &TheShaderManager->Effects.ShadowsExteriors->Constants.Data;
-	const float savedShadow = shadowParams->x;
-
 	D3DXVECTOR4* parallaxParams = &TheShaderManager->Shaders.Terrain->ParallaxConstants.Data;
 	const float savedParallax = parallaxParams->x;
 
 	if (DWNode::Get()) DWNode::AddNode("BEGIN REFLECTIONS RENDERING", NULL, NULL);
-	shadowParams->x = -1.0f;	// no sun shadows in the water reflection: its geometry is drawn with the scene's own shaders
 	parallaxParams->x = 0;
 	{
 		// ForceReflections renders the full world again into the water reflection map.
@@ -6034,7 +5596,6 @@ void __fastcall RenderReflectionsHook(WaterManager* This, UInt32 edx, NiCamera* 
 		ShaderSplit::EndContext();
 		if (VolumetricCloudsEffect* clouds = TheShaderManager->Effects.VolumetricClouds) clouds->EndReflectionPass(TheRenderManager->device);	// UNOFFICIAL
 	}
-	shadowParams->x = savedShadow;
 	parallaxParams->x = savedParallax;
 	if (DWNode::Get()) DWNode::AddNode("END REFLECTIONS RENDERING", NULL, NULL);
 }
@@ -6314,13 +5875,8 @@ void __fastcall RenderInterfaceHook(void* apThis, void*, void* apCuller, bool ab
 		return;
 	}
 	SessionLog::StageScope stage("the interface");
-	// UNOFFICIAL 2026-11-16 fast-restart (core/LateInteriors.h): at the main menu the lamp-shadow records are made once the workers finish them;
-	// the warm-ups (native D3D9) wait for that, so they draw those records too, as before
-	if (LateInteriors::Any()) { SessionLog::StageScope late("lamp-shadow records"); LateInteriors::Tick(Player && Player->parentCell && Player->parentCell->IsInterior()); }
-	if (!LateInteriors::Any()) {
-		{ SessionLog::StageScope warm("shader warm-up"); ShaderWarmUp::OnInterfaceFrame(); }	// UNOFFICIAL: at the main menu, draw the shaders used in play once (ShaderWarmUp.h)
-		{ SessionLog::StageScope warm("shader warm-up 2"); ShaderWarmUp2::OnInterfaceFrame(); }	// UNOFFICIAL: at the main menu, draw the recorded drawing setups once (ShaderWarmUp2.h)
-	}
+	{ SessionLog::StageScope warm("shader warm-up"); ShaderWarmUp::OnInterfaceFrame(); }	// UNOFFICIAL: at the main menu, draw the shaders used in play once (ShaderWarmUp.h)
+	{ SessionLog::StageScope warm("shader warm-up 2"); ShaderWarmUp2::OnInterfaceFrame(); }	// UNOFFICIAL: at the main menu, draw the recorded drawing setups once (ShaderWarmUp2.h)
 	{ SessionLog::StageScope movie("the main menu movie"); RenderMainMenuMovie(); }
 	ImGuiManager::NewFrame();
 	const auto original = kRenderInterfaceDetour.GetOverwrittenAddr();

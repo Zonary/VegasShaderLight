@@ -1,5 +1,4 @@
 #include "Reflections.h"
-#include "../../core/RtPathTrace.h"	// UNOFFICIAL 2026-11-11 PTStandDownRT
 #include "../../core/TemporalBackbone.h"	// UNOFFICIAL 2026-11-01 SharedNoise
 #include "../../core/GpuProfiler.h"
 #include "../../core/ReflMaterial.h"
@@ -7,20 +6,12 @@
 #include "../../core/DxvkCompute.h"	// UNOFFICIAL 2026-10-25 (NVR DXVK)
 #include "../../core/RenderRect.h"	// UNOFFICIAL 2026-10-27 RenderScale v2
 #include "../../core/ObjectMotion.h"	// UNOFFICIAL 2026-10-29 ObjectMotion (Temporal's motion input)
-#include "../../core/ViewModelMotion.h"	// UNOFFICIAL 2026-11-21 ViewModelMotion (RtDenoiser weapon reprojection)
-#include "../../core/RtCoreClient.h"	// UNOFFICIAL 2026-10-28 (RT reflections)
 #include "../../core/CapturedNormals.h"	// UNOFFICIAL 2026-10-31 MaterialBufferRoughness (the D3D9 effect's material copy)
-#include "../../core/RtCore.h"
 #include "../../core/GlassMask.h"	// UNOFFICIAL 2026-10-29 glass reflections
-#include "../../core/WeaponMask.h"	// UNOFFICIAL 2026-11-09 the weapon's own pixels of the first-person model (RT weapon reflections, not the hands)
-#include "../../core/RtReflDenoise.h"	// UNOFFICIAL 2026-11-07 the RT reflection denoiser
-#include "../../core/RtDenoise.h"	// UNOFFICIAL 2026-11-07 (perf-history) HistoryClock
-#include "../../core/Upscaler.h"	// UNOFFICIAL 2026-10-30 DLSS RR (RayReconstructionWantsRaw: the RT resolve unblurred, no history)
-#include "../PBR/PBR.h"	// UNOFFICIAL 2026-11-07 (perf-reflfix2) the game's light scale and LampFalloff's shape for the RT lamps
+#include "../../core/WeaponMask.h"	// UNOFFICIAL 2026-11-09 the weapon's own pixels of the first-person model (weapon reflections, not the hands)
+#include "../PBR/PBR.h"	// (the metal settings for MirrorLampHighlight)
 #include "../CoverMap/CoverMap.h"	// 2026-11-19 WetWorld persistent puddles handoff
-#include "RtReflLamps.h"	// UNOFFICIAL 2026-11-07 (perf-reflfix2)
-#include "../../core/FlashlightDeferred.h"	// UNOFFICIAL 2026-11-07 (perf-reflfix2) the flashlight lights RT hits and keeps its highlight in the composite
-#include "../../core/RtFlashlightCode.h"
+#include "../../core/FlashlightDeferred.h"	// UNOFFICIAL 2026-11-07 (perf-reflfix2) KeepFlashlight / MirrorLampHighlight (the composite)
 #include "../../core/Paths.h"	// UNOFFICIAL 2026-11-08 (perf-reflfix4) the shader files' check (LogReflShaderFiles)
 #include "../../core/FdIndirect.h"	// UNOFFICIAL 2026-11-15 DeferredReflections (full deferred renderer, phase 6: docs/next/FD-GI-RESULTS.md)
 #include <fstream>
@@ -29,7 +20,7 @@
 
 namespace {
 	// UNOFFICIAL 2026-11-15 DeferredReflections ([Main.Main.Quality], live, test only; core/FdIndirect.h): while the deferred renderer runs with
-	// it on, every pass of this effect (D3D9 and Vulkan, the RT RayGen and the RT denoiser) reads the G-buffer's normal-mapped shading normal
+	// it on, every pass of this effect (D3D9 and Vulkan) reads the G-buffer's normal-mapped shading normal
 	// where TESR_NormalsBuffer shows the captured surface. Off: normals itself. (2026-11-18: DeferredBumpedNormals gives the same normals.)
 	IDirect3DBaseTexture9* FdReflNormals(IDirect3DDevice9* d, IDirect3DBaseTexture9* normals) {
 		if (!normals || !(FdIndirect::ReflectionsOn() || FdIndirect::BumpedNormalsOn())) return normals;
@@ -94,245 +85,17 @@ void ReflectionsEffect::UpdateSettings() {
 	SettingManager::Configuration::ConfigNode node;
 	Settings.ReflectivityExterior = TheSettingManager->Config.FillNode(&node, "Shaders.PBR.Main", "ReflectivityExterior") ? std::clamp(node.FloatValue, 0.0f, 3.0f) : 1.0f;
 	Settings.ReflectivityInterior = TheSettingManager->Config.FillNode(&node, "Shaders.PBR.Main", "ReflectivityInterior") ? std::clamp(node.FloatValue, 0.0f, 3.0f) : 1.0f;
-	// UNOFFICIAL 2026-10-28 RT reflections (docs/next/FORK-RT-REFLECTIONS.md); a missing key reads 0 / false (off).
-	const char* rt = "Shaders.Reflections.RT";
-	Settings.RtEnabled = TheSettingManager->GetSettingI(rt, "Enabled") != 0;
-	Settings.RtMaxRoughness = std::clamp(TheSettingManager->GetSettingF(rt, "MaxRoughness"), 0.02f, 1.0f);
-	Settings.RtDistance = std::clamp(TheSettingManager->GetSettingF(rt, "Distance"), 200.0f, 30000.0f);
-	Settings.RtDebugView = std::clamp(TheSettingManager->GetSettingI(rt, "DebugView"), 0, 7);	// 7 (2026-11-05) the reflected direction
-	Settings.RtRaysOnly = TheSettingManager->GetSettingI(rt, "RaysOnly") != 0;	// 2026-11-07
-	Settings.RtMetalBounce = std::clamp(TheSettingManager->GetSettingF(rt, "MetalBounce"), 0.0f, 1.0f);	// 2026-11-07 perf-reflfix (missing key: 0, off)
-	if (!(Settings.RtMetalBounce == Settings.RtMetalBounce)) Settings.RtMetalBounce = 0.0f;
-	Settings.RtScreenTolerance = std::clamp(TheSettingManager->GetSettingF(rt, "ScreenTolerance"), 0.002f, 0.2f);
-	Settings.RtEstimate = std::clamp(TheSettingManager->GetSettingF(rt, "EstimateBrightness"), 0.0f, 4.0f);
-	Settings.RtSunShadows = TheSettingManager->GetSettingI(rt, "SunShadows") != 0;
-	Settings.RtAlphaSolid = TheSettingManager->GetSettingI(rt, "AlphaSolid") != 0;	// UNOFFICIAL 2026-11-06 diagnostic (missing key: off)
-	Settings.RtSplitTest = TheSettingManager->GetSettingI(rt, "SplitTest") != 0;	// test only
-	Settings.RtVndf = TheSettingManager->GetSettingI(rt, "VisibleNormals") != 0;	// UNOFFICIAL 2026-10-29 glossy rays
-	Settings.RtHitLamps = TheSettingManager->GetSettingI(rt, "HitLamps") != 0;
-	Settings.RtHitFlashlight = TheSettingManager->GetSettingI(rt, "HitFlashlight") != 0;	// UNOFFICIAL 2026-11-07 (perf-reflfix2)
-	Settings.RtRoughReach = std::clamp(TheSettingManager->GetSettingF(rt, "RoughReach"), 0.0f, 0.99f);
-	Settings.RtRoughShare = std::clamp(TheSettingManager->GetSettingF(rt, "RoughShare"), 0.0f, 1.0f);	// 0 off
-	Settings.RtContactSharpness = std::clamp(TheSettingManager->GetSettingF(rt, "ContactSharpness"), 0.05f, 1.0f);
-	Settings.RtContactSpread = std::clamp(TheSettingManager->GetSettingF(rt, "ContactSpread"), 0.01f, 4.0f);
-	Settings.RtGlowBrightness = std::clamp(TheSettingManager->GetSettingF(rt, "GlowBrightness"), 0.0f, 16.0f);
-	Settings.RtHitTextures = TheSettingManager->GetSettingI(rt, "HitTextures") != 0;	// UNOFFICIAL 2026-10-29
-	Settings.RtHitAmbientGrid = TheSettingManager->GetSettingI(rt, "HitAmbientGrid") != 0;	// UNOFFICIAL 2026-10-30
-	Settings.RtRayReuse = TheSettingManager->GetSettingI(rt, "RayReuse") != 0;	// UNOFFICIAL 2026-10-31
-	Settings.RtReuseRoughness = std::clamp(TheSettingManager->GetSettingF(rt, "ReuseRoughness"), 0.0f, 1.0f);
-	Settings.RtShadeOffscreen = TheSettingManager->GetSettingI(rt, "ShadeOffscreen") != 0;	// UNOFFICIAL 2026-11-05
-	Settings.RtWeapon = std::clamp(TheSettingManager->GetSettingF(rt, "Weapon"), 0.0f, 2.0f);	// UNOFFICIAL 2026-10-30
-	Settings.RtWater = TheSettingManager->GetSettingI(rt, "Water") != 0;	// UNOFFICIAL 2026-10-31
-	Settings.RtSkyPanorama = TheSettingManager->GetSettingI(rt, "SkyPanorama") != 0;	// UNOFFICIAL 2026-10-31
-	Settings.RtWaterSkipPlanar = TheSettingManager->GetSettingI(rt, "WaterSkipPlanar") != 0;
-	Settings.RtWaterRoughness = std::clamp(TheSettingManager->GetSettingF(rt, "WaterRoughness"), 0.0f, 0.5f);
-	Settings.RtWeaponRoughness = std::clamp(TheSettingManager->GetSettingF(rt, "WeaponRoughness"), 0.02f, 1.0f);
-	Settings.RtWeaponMetal = std::clamp(TheSettingManager->GetSettingF(rt, "WeaponMetal"), 0.0f, 1.0f);
+	// UNOFFICIAL 2026-10-30 weapon reflections (the Vulkan trace; their keys are in [Shaders.Reflections.RT], the section they were made in)
+	const char* weapon = "Shaders.Reflections.RT";
+	Settings.Weapon = std::clamp(TheSettingManager->GetSettingF(weapon, "Weapon"), 0.0f, 2.0f);
+	Settings.WeaponRoughness = std::clamp(TheSettingManager->GetSettingF(weapon, "WeaponRoughness"), 0.02f, 1.0f);
+	Settings.WeaponMetal = std::clamp(TheSettingManager->GetSettingF(weapon, "WeaponMetal"), 0.0f, 1.0f);
 	// UNOFFICIAL 2026-11-09 WeaponHands (a key missing from an older settings file reads 0: the weapon's own pixels only)
-	Settings.RtWeaponHands = TheSettingManager->GetSettingI(rt, "WeaponHands") != 0;
-	WeaponMask::Wanted = WeaponReflectionsActive() && !Settings.RtWeaponHands;
-	// UNOFFICIAL 2026-11-07 the RT reflection denoiser (docs/next/RT-REFLECTION-DENOISER.md; 2026-11-19: FFX core 1 pruned, mapped to ours = 2)
-	Settings.RtDenoiser = TheSettingManager->GetSettingI(rt, "Denoiser") != 0;
-	{
-		const int rawCore = TheSettingManager->GetSettingI(rt, "DenoiserCore");
-		Settings.RtDenoiserCore = rawCore == 1 ? 2 : std::clamp(rawCore, 0, 2);
-	}
-	Settings.RtDenoiserHistory = std::clamp(TheSettingManager->GetSettingF(rt, "DenoiserHistory"), 1.0f, 128.0f);
-	Settings.RtDenoiserMirrorHistory = std::clamp(TheSettingManager->GetSettingF(rt, "DenoiserMirrorHistory"), 1.0f, 128.0f);
-	Settings.RtDenoiserBlur = std::clamp(TheSettingManager->GetSettingF(rt, "DenoiserBlur"), 0.0f, 32.0f);
-	Settings.RtDenoiserAntiLag = std::clamp(TheSettingManager->GetSettingF(rt, "DenoiserAntiLag"), 0.5f, 16.0f);
-	Settings.RtDenoiserClip = std::clamp(TheSettingManager->GetSettingF(rt, "DenoiserClip"), 0.1f, 4.0f);
-	Settings.RtDenoiserDebugView = std::clamp(TheSettingManager->GetSettingI(rt, "DenoiserDebugView"), 0, 6);
-	Settings.RtMirrorJitter = std::clamp(TheSettingManager->GetSettingI(rt, "MirrorJitter"), 0, 2);	// UNOFFICIAL 2026-11-08 (perf-reflfix4)
-	Settings.RtMirrorJitterHistory = std::clamp(TheSettingManager->GetSettingF(rt, "MirrorJitterHistory"), 2.0f, 32.0f);
-	// UNOFFICIAL 2026-11-11 (cloud bench 029: a second helper round trip of 0.7-1.1 ms a frame; a missing key reads 0: as before)
-	Settings.RtRideMain = TheSettingManager->GetSettingI(rt, "RideMainExchange") != 0;
-	Settings.RtFollowRenderScale = TheSettingManager->GetSettingI(rt, "FollowRenderScale") != 0;
+	Settings.WeaponHands = TheSettingManager->GetSettingI(weapon, "WeaponHands") != 0;
+	WeaponMask::Wanted = WeaponReflectionsActive() && !Settings.WeaponHands;
 }
 
-// --- UNOFFICIAL 2026-10-28 RT reflections (docs/next/FORK-RT-REFLECTIONS.md; Compute\ReflectionsRT.glsl has the whole frame) -----------
-// The rays run in the RT core's helper (core/RtCore.h): this effect is one of its users. Its shared images (half resolution): the
-// direction and the ray (both RG32F: RayGen's targets 1 and 2, copied in) and the hits (RGBA16F, copied out into Rt.Hit).
-namespace {
-	ReflectionsEffect* RtEffect = nullptr;
-	int RtImageDir = -1, RtImageRay = -1, RtImageHit = -1, RtImageShade = -1, RtShader = -1;
-	int RtImageBounce = -1;	// UNOFFICIAL 2026-11-07 (perf-reflfix) MetalBounce: the metal's tint + the bounce's distance (RGBA16F), the pass's last image
-	int RtShaderAlpha = -1;	// UNOFFICIAL 2026-10-29: Compute\Rt\ReflectionsRTAlpha.spv (with the core's alpha-tested casters)
-	int RtShaderTex = -1, RtShaderAlphaTex = -1;	// UNOFFICIAL 2026-10-29: the same with hit textures (ReflectionsRTTex / ReflectionsRTAlphaTex)
-	int RtShaderTexGlow = -1, RtShaderAlphaTexGlow = -1;	// UNOFFICIAL 2026-10-30: and the glow maps (ReflectionsRTTexGlow / ReflectionsRTAlphaTexGlow)
-	struct RtPassConstants { D3DXVECTOR4 size, forward, right, up, origin, sun, layout, lamps[24], frame; };	// Rt/ReflectionsRT.comp's Pass block (std140, 512 bytes: full; frame 2026-11-07 perf-reflfix2)
-	static_assert(sizeof(RtPassConstants) <= 512, "the RT core's pass constants limit");
-
-	// UNOFFICIAL 2026-10-29: the 12 scene lamps nearest the camera that reach within Distance of it ([2i] position relative to the
-	// camera = scene space, reach; [2i + 1] colour x dimmer as the game gives it), for the hits' shading (helper + Resolve).
-	const int RtMaxLamps = 12;
-	D3DXVECTOR4 RtLampData[RtMaxLamps * 2] = {};
-	int RtLampCount = 0;
-	int RtFlashIndex = -1;		// UNOFFICIAL 2026-11-07 (perf-reflfix2) the flashlight's lamp (0) or -1
-	float RtFlashCode = 0.0f;	// its cone (RtFlashlightCode.h)
-	void RtGatherLamps(float distance) {
-		RtLampCount = 0;
-		RtFlashIndex = -1; RtFlashCode = 0.0f;
-		if (!SceneNode) return;
-		struct Candidate { float key; NiPointLight* light; float lod; };
-		Candidate best[RtMaxLamps];
-		int n = 0;
-		const D3DXVECTOR4 eye = TheRenderManager->CameraPosition;
-		for (auto* e = SceneNode->lights.start; e; e = e->next) {
-			NiPointLight* light = e->data ? e->data->sourceLight : nullptr;
-			const float lod = e->data ? e->data->fLODDimmer : 1.0f;	// (2026-11-07 perf-reflfix2: the game's colour has it)
-			if (!light || light->Spec.r <= 0.0f || (light->Diff.r + light->Diff.g + light->Diff.b) * light->Dimmer <= 5.0f / 255.0f) continue;
-			if (FlashlightLamp::Is(light)) continue;	// UNOFFICIAL 2026-11-04: the flashlight's game lamp (core/FlashlightLamp.h)
-			const NiPoint3& p = light->m_worldTransform.pos;
-			const float dx = p.x - eye.x, dy = p.y - eye.y, dz = p.z - eye.z;
-			const float key = sqrtf(dx * dx + dy * dy + dz * dz) - light->Spec.r;	// how far its light starts from the camera
-			if (key > distance) continue;
-			int at = n < RtMaxLamps ? n++ : RtMaxLamps;
-			if (at == RtMaxLamps) { if (key >= best[RtMaxLamps - 1].key) continue; at = RtMaxLamps - 1; }
-			while (at > 0 && best[at - 1].key > key) { best[at] = best[at - 1]; at--; }
-			best[at] = { key, light, lod };
-		}
-		// UNOFFICIAL 2026-11-07 (perf-reflfix2, RtReflLamps.h) the colour and falloff as the game's shaders light the lamp: the dimmer at most 1
-		// without HDR, the LOD dimmer, LightingScale, decoded here (linear), the game's falloff or LampFalloff's shape (Rt/RtLampLight.glsl).
-		// Before: diffuse x Dimmer unclamped, decoded in the shaders: the RT test room's lamps (dimmer 1.8-1.9) lit an out-of-view ceiling
-		// 4.5x the game's light, the "orbs" in its mirror.
-		RtReflLamps::Frame frame;
-		frame.hdr = *(const bool*)0x011F941E;	// BSShaderManager::bHDR (as ManyLamps.h BuildTable)
-		if (PBRShaders* pbr = TheShaderManager->Shaders.PBR) {
-			frame.lightScale = pbr->Constants.Data.z;
-			frame.gamma = (std::max)(pbr->Constants.Linear.x, 1.0f);
-			frame.linearLightScale = pbr->Constants.LinearScales.x;
-			frame.shaped = pbr->Constants.LampFalloff.x > 0.0f;
-			frame.shapeY = pbr->Constants.LampFalloff.y;
-			frame.shapeStrength = pbr->Constants.LampFalloff.z;
-		}
-		const float eyeF[3] = { eye.x, eye.y, eye.z };
-		// UNOFFICIAL 2026-11-07 (perf-reflfix2; the flashlight team: the beam's spot faded on mirrors and metal, RT hits out of view were lit
-		// without it) the flashlight as its own pass draws it (FlashlightDeferred::LightParams) is lamp 0, its cone in RtFlashCode (Resolve
-		// rt5.z, the helper's frame.w); then the 11 nearest scene lamps
-		RtFlashIndex = -1; RtFlashCode = 0.0f;
-		int first = 0;
-		{
-			D3DXVECTOR4 fl[3];
-			if (RtEffect && RtEffect->Settings.RtHitFlashlight && FlashlightDeferred::LightParams(fl) && (fl[2].x + fl[2].y + fl[2].z) > 0.0f) {
-				const float rel[3] = { fl[0].x, fl[0].y, fl[0].z }, colour[3] = { fl[2].x, fl[2].y, fl[2].z };
-				const float gamma = LinearScene::Gamma > 1.0f ? LinearScene::Gamma : 2.2f;	// (as FlashlightDeferred::Apply)
-				float packed[8];
-				RtReflLamps::PackFlashlight(rel, fl[0].w, colour, TheShaderManager->Effects.Flashlight->Deferred.Falloff, gamma, packed);
-				RtLampData[0] = D3DXVECTOR4(packed[0], packed[1], packed[2], packed[3]);
-				RtLampData[1] = D3DXVECTOR4(packed[4], packed[5], packed[6], packed[7]);
-				RtFlashCode = RtFlashlightCode::Encode(fl[1].x, fl[1].y, fl[1].z, fl[1].w);
-				RtFlashIndex = 0;
-				first = 1;
-			}
-		}
-		n = (std::min)(n, RtMaxLamps - first);
-		for (int i = 0; i < n; i++) {
-			NiPointLight* light = best[i].light;
-			const NiPoint3& p = light->m_worldTransform.pos;
-			RtReflLamps::Raw raw;
-			raw.pos[0] = p.x; raw.pos[1] = p.y; raw.pos[2] = p.z; raw.reach = light->Spec.r;
-			raw.diffuse[0] = light->Diff.r; raw.diffuse[1] = light->Diff.g; raw.diffuse[2] = light->Diff.b;
-			raw.dimmer = light->Dimmer;
-			raw.lodDimmer = best[i].lod;
-			float packed[8];
-			RtReflLamps::Pack(raw, frame, eyeF, packed);
-			RtLampData[2 * (first + i)] = D3DXVECTOR4(packed[0], packed[1], packed[2], packed[3]);
-			RtLampData[2 * (first + i) + 1] = D3DXVECTOR4(packed[4], packed[5], packed[6], packed[7]);
-		}
-		RtLampCount = first + n;
-	}
-	RtPassConstants RtPending = {};
-	bool RtRecorded = false;
-
-	UINT RtWidth() { return MaxQuality::Reduced(TheRenderManager->width, 2); }
-	UINT RtHeight() { return MaxQuality::Reduced(TheRenderManager->height, 2); }
-	// UNOFFICIAL 2026-11-03 RT reflections at RenderScale < 1 (docs/next/RT-RENDERSCALE.md "RT reflections plan"): the grid the helper
-	// traces this frame: the whole half-size images in a native frame, their top-left RenderScale rect in a rect frame (RtTrace sets it).
-	UINT RtTraceWidth = 0, RtTraceHeight = 0;
-	// The RT passes' rule instead of DxvkCompute::PassesOn: the NVR DXVK passes on and there. PassesOn is false inside a rect frame by
-	// design (the other Vulkan passes draw whole targets); RT reflections' own passes (RayGen, Resolve, the sky panorama) keep to the rect,
-	// and Temporal, the blurs and the composite run as their rect-aware D3D9 techniques there. In a native frame the same as PassesOn.
-	bool RtPassesWanted() { return TheSettingManager->SettingsMain.Main.NvrDxvkPasses && DxvkCompute::Available(); }
-	bool RtUserWants() { return RtEffect && RtEffect->Enabled && RtEffect->Settings.RtEnabled && RtPassesWanted() && !RtPathTrace::StandDownRT(); }	// (2026-11-11 PTStandDownRT)
-	void RtUserSetup() {
-		RtImageDir = RtCore::AddImage("NVR RT reflections direction", RtWidth(), RtHeight(), NVR_EXT_SHARED_RG32F);
-		RtImageRay = RtCore::AddImage("NVR RT reflections ray", RtWidth(), RtHeight(), NVR_EXT_SHARED_RG32F);
-		RtImageHit = RtCore::AddImage("NVR RT reflections hit", RtWidth(), RtHeight(), NVR_EXT_SHARED_RGBA16F);
-		RtImageShade = RtCore::AddImage("NVR RT reflections shade", RtWidth(), RtHeight(), NVR_EXT_SHARED_RGBA16F);
-		RtImageBounce = RtCore::AddImage("NVR RT reflections bounce", RtWidth(), RtHeight(), NVR_EXT_SHARED_RGBA16F);	// (2026-11-07 perf-reflfix)
-	}
-	// Recorded at the late exchange (RtCoreClient::Exchange from RtTrace), after RayGen drew Rt.Dir and Rt.Ray.
-	void RtUserRecord(IDirect3DDevice9* Device) {
-		RtRecorded = false;
-		if (!RtEffect || RtImageDir < 0 || RtImageRay < 0 || RtImageHit < 0 || RtImageShade < 0 || RtImageBounce < 0 || RtShader < 0) return;
-		const ReflectionsEffect::RtImagesStruct& rt = RtEffect->Rt;
-		if (!rt.Dir || !rt.Ray || !rt.HitSurface || !rt.ShadeSurface || !rt.BounceSurface) return;
-		// UNOFFICIAL 2026-11-11 [Shaders.Reflections.RT] FollowRenderScale: in a RenderScale rect frame the helper reads and writes only the
-		// rect's texels (ReflectionsRTBody.glsl returns past Pass.size.xy; RayGen wrote "no ray" past it and Resolve skips those), so the two
-		// copies in and the three out take the rect alone instead of the whole half-size images. Off, or a native frame: whole images.
-		const UINT gridW = RtTraceWidth ? RtTraceWidth : RtWidth(), gridH = RtTraceHeight ? RtTraceHeight : RtHeight();	// (2026-11-03: the rect in rect frames)
-		const bool rectCopies = RtEffect->Settings.RtFollowRenderScale && (gridW < RtWidth() || gridH < RtHeight());
-		const RECT rectIn = { 0, 0, (LONG)gridW, (LONG)gridH };
-		if (!RtCore::CopyIn(RtImageDir, rt.Dir, rectCopies ? &rectIn : nullptr) || !RtCore::CopyIn(RtImageRay, rt.Ray, rectCopies ? &rectIn : nullptr)) return;
-		// With the core's alpha-tested casters in the scene, the pass that tests them (their alpha atlas as a fifth image).
-		const int atlas = RtCore::AlphaTested() ? RtCore::AlphaAtlasImage() : -1;
-		const bool alpha = atlas > 0 && RtShaderAlpha >= 0;
-		// With the core's hit textures ([Main.Main.RayTracing] HitTextures) and [Shaders.Reflections.RT] HitTextures: the pass that
-		// shades hits with the texture's colour (the albedo atlas as the next image).
-		const int albedo = RtEffect->Settings.RtHitTextures ? RtCore::AlbedoAtlasImage() : -1;
-		const bool tex = albedo >= 0 && (alpha ? RtShaderAlphaTex : RtShaderTex) >= 0;
-		// With the core's glow maps too ([Main.Main.RayTracing] GlowTextures): glowing draws glow only where their glow map is lit.
-		const int glowAtlas = tex ? RtCore::GlowAtlasImage() : -1;
-		const bool glow = glowAtlas >= 0 && (alpha ? RtShaderAlphaTexGlow : RtShaderTexGlow) >= 0;
-		int images[8] = { RtImageDir, RtImageRay, RtImageHit, RtImageShade, atlas, albedo, glowAtlas, RtImageBounce };
-		int count = 4;
-		if (alpha) images[count++] = atlas;
-		if (tex) images[count++] = albedo;
-		if (glow) images[count++] = glowAtlas;
-		images[count++] = RtImageBounce;	// (2026-11-07 perf-reflfix) always last: ReflectionsRTBody.glsl RT_BOUNCE_BINDING
-		const int shader = alpha ? (glow ? RtShaderAlphaTexGlow : tex ? RtShaderAlphaTex : RtShaderAlpha) : (glow ? RtShaderTexGlow : tex ? RtShaderTex : RtShader);
-		{	// (2026-11-08 perf-reflfix4) which trace variant runs, once a change (the lead's in-game check)
-			static int toldShader = -2;
-			if (toldShader != shader) {
-				toldShader = shader;
-				Logger::Log("UNOFFICIAL RT reflections (perf-reflfix4): trace variant %s (alpha-tested casters %d, hit textures %d, glow maps %d)",
-					alpha ? (glow ? "ReflectionsRTAlphaTexGlow" : tex ? "ReflectionsRTAlphaTex" : "ReflectionsRTAlpha") : (glow ? "ReflectionsRTTexGlow" : tex ? "ReflectionsRTTex" : "ReflectionsRT"),
-					alpha ? 1 : 0, tex ? 1 : 0, glow ? 1 : 0);
-			}
-		}
-		if (!RtCore::AddPass(shader, images, count, 0xC, &RtPending, sizeof(RtPending), (gridW + 7) / 8, (gridH + 7) / 8)) return;
-		if (rectCopies) {	// UNOFFICIAL 2026-11-11 FollowRenderScale (above)
-			RtRecorded = RtCore::CopyOut(RtImageHit, rt.HitSurface, gridW, gridH) && RtCore::CopyOut(RtImageShade, rt.ShadeSurface, gridW, gridH) &&
-				RtCore::CopyOut(RtImageBounce, rt.BounceSurface, gridW, gridH);
-			static bool logged = false;
-			if (RtRecorded && !logged) {
-				logged = true;
-				Logger::Log("UNOFFICIAL Reflections: FollowRenderScale: the RT images are copied to and from the helper in the RenderScale rect only: %ux%u of %ux%u "
-					"(the trace itself already kept to the rect).", gridW, gridH, RtWidth(), RtHeight());
-			}
-		}
-		else
-		RtRecorded = RtCore::CopyOut(RtImageHit, rt.HitSurface) && RtCore::CopyOut(RtImageShade, rt.ShadeSurface) && RtCore::CopyOut(RtImageBounce, rt.BounceSurface);
-	}
-	const RtCore::User RtUser = { "RT reflections", RtUserWants, RtUserSetup, RtUserRecord, 1 };	// Point 1: only through RtCore::Exchange (RtTrace)
-	// UNOFFICIAL 2026-11-11 [Shaders.Reflections.RT] RideMainExchange: the same record as a Point-0 user of the frame's main exchange
-	// (RtCore::Frame), wanted only in a frame whose RayGen is already drawn (ReflectionsEffect::RtRideBeforeFrame). No Setup: the images
-	// are RtUser's. Added to the core the first time a frame is armed, so it records after every other user: with the frame's 8 passes
-	// taken, its AddPass fails and RtTrace makes its own exchange as before (nobody else loses a pass to it).
-	UINT RtRideArmedFrame = 0xFFFFFFFF;	// the FrameNumber whose main exchange should carry the rays
-	UINT RtRideRecordedFrame = 0xFFFFFFFF;	// the FrameNumber whose main exchange did (pass + copies recorded)
-	bool RtRideUserWants() { return RtRideArmedFrame == TheFrameRateManager->FrameNumber && RtUserWants(); }
-	void RtRideUserRecord(IDirect3DDevice9* Device) {
-		if (!RtCore::PassesLeft()) return;	// the frame's passes are taken: no copies recorded for nothing; RtTrace exchanges itself
-		RtUserRecord(Device);
-		if (RtRecorded) RtRideRecordedFrame = TheFrameRateManager->FrameNumber;
-	}
-	const RtCore::User RtRideUser = { "RT reflections (main exchange)", RtRideUserWants, nullptr, RtRideUserRecord, 0 };
-	bool RtRideUserAdded = false;
-}
-
-// UNOFFICIAL 2026-10-30 RT weapon reflections: tan(world FOV / 2) / tan(1st-person FOV / 2): the game draws the first-person weapon from
+// UNOFFICIAL 2026-10-30 weapon reflections: tan(world FOV / 2) / tan(1st-person FOV / 2): the game draws the first-person weapon from
 // the same eye with its own (narrower) FOV, so a weapon pixel's sideways view offset is the world projection's divided by this. 1 if
 // either is unknown.
 float ReflectionsEffect::WeaponFovScale() const {
@@ -357,15 +120,15 @@ static UInt32 ReflFileHash(const char* path, bool& found) {
 	return h;
 }
 static void LogReflShaderFiles() {
+	static bool logged = false;	// once a session
+	if (logged) return;
+	logged = true;
 	struct Want { const char* name; UInt32 hash; };
 	// (2026-11-24) written by tools\nvr-dxvk\refl-hashes.py, which compile-compute.sh runs after every build: by hand it went stale (1.1.3 and
 	// 1.1.4 shipped 10 of these 11 old, so every log called the build's own files OLD and Install check showed 1 to fix). Edit the names only.
 	static const Want wants[] = {
-		{ "ReflectionsComposite", 0x7E8A6B60u }, { "ReflectionsRTResolve", 0xC2FCA565u }, { "ReflectionsRayGen", 0x17052A1Cu }, { "ReflectionsTemporal", 0xA4622658u },
+		{ "ReflectionsComposite", 0x7E8A6B60u }, { "ReflectionsTemporal", 0xA4622658u },
 		{ "ReflectionsCapture", 0x1F7468EFu }, { "ReflectionsFilter", 0x6CEFCC49u },
-		{ "RtReflDenoiseOursReproject", 0x7955BB76u }, { "Rt\\ReflectionsRT", 0x5DB278C7u },
-		{ "Rt\\ReflectionsRTAlpha", 0xDE40151Fu }, { "Rt\\ReflectionsRTTex", 0x5B941841u }, { "Rt\\ReflectionsRTTexGlow", 0xCADF2215u },
-		{ "Rt\\ReflectionsRTAlphaTex", 0xC3195738u }, { "Rt\\ReflectionsRTAlphaTexGlow", 0x77E8EF1Bu },
 	};
 	char line[1024];
 	int n = sprintf_s(line, "UNOFFICIAL Reflections shader files (perf-reflfix4: silver mirror F0, rough metal's 5 x 5 tent, MirrorJitter; 2026-11-09: weapon mask):");
@@ -391,245 +154,8 @@ static void LogReflShaderFiles() {
 	Logger::Log("%s%s", line, stale ? " -> some are not this build's: the old look stays where they are used" : " -> all this build's");
 }
 
-// Once, before the RT core's first frame (ShaderManager, with the other RT users).
-void ReflectionsEffect::RtRegister() {
-	LogReflShaderFiles();	// UNOFFICIAL 2026-11-08 (perf-reflfix4)
-	RtEffect = this;
-	RtShader = RtCore::AddShader("ReflectionsRT");
-	RtShaderAlpha = RtCore::AddShader("ReflectionsRTAlpha");	// UNOFFICIAL 2026-10-29
-	RtShaderTex = RtCore::AddShader("ReflectionsRTTex");	// UNOFFICIAL 2026-10-29 hit textures
-	RtShaderAlphaTex = RtCore::AddShader("ReflectionsRTAlphaTex");
-	RtShaderTexGlow = RtCore::AddShader("ReflectionsRTTexGlow");	// UNOFFICIAL 2026-10-30 glow maps
-	RtShaderAlphaTexGlow = RtCore::AddShader("ReflectionsRTAlphaTexGlow");
-	RtCore::AddUser(RtUser);
-}
-
-// Only on the Vulkan trace (ExtRender) with the RT core's helper up. Everything else (the setting off, D3D9 passes, a GPU without
-// RT, a pipeline refused) leaves the trace as it was. SplitTest runs the two in-game passes without rays and without the helper.
-bool ReflectionsEffect::RtWanted() const {
-	return Settings.RtEnabled && !ExtFailed && !rtTraceFailed && RtPassesWanted() && (RtCoreClient::Ready() || Settings.RtSplitTest);	// (2026-11-03: rect frames too)
-}
-
-float ReflectionsEffect::RtSunAmount() const {
-	const ShaderConstants& sc = TheShaderManager->ShaderConst;
-	return TheShaderManager->GameState.isExterior && sc.SunDir.z > 0.0f ? std::clamp(sc.SunAmount.x, 0.0f, 1.0f) : 0.0f;
-}
-
-// The four half-resolution RT images, made the first time RT runs (no memory spent when it never does). Any failure: RT off for the session.
-bool ReflectionsEffect::RtImages() {
-	if (Rt.Bounce) return true;	// (the last one made)
-	IDirect3DDevice9* device = TheRenderManager->device;
-	struct { IDirect3DTexture9** texture; IDirect3DSurface9** surface; D3DFORMAT format; } images[8] = {
-		{ &Rt.March, &Rt.MarchSurface, D3DFMT_A16B16G16R16F }, { &Rt.Dir, &Rt.DirSurface, D3DFMT_G32R32F },
-		{ &Rt.Ray, &Rt.RaySurface, D3DFMT_G32R32F }, { &Rt.Hit, &Rt.HitSurface, D3DFMT_A16B16G16R16F },
-		{ &Rt.Shade, &Rt.ShadeSurface, D3DFMT_A16B16G16R16F }, { &Rt.Spread, &Rt.SpreadSurface, D3DFMT_G16R16F },	// (2026-11-07: + y the hit distance)
-		{ &Rt.MarchHit, &Rt.MarchHitSurface, D3DFMT_R16F },	// UNOFFICIAL 2026-11-07 the RT reflection denoiser
-		{ &Rt.Bounce, &Rt.BounceSurface, D3DFMT_A16B16G16R16F } };	// UNOFFICIAL 2026-11-07 (perf-reflfix) MetalBounce
-	for (auto& i : images)
-		if (FAILED(device->CreateTexture(RtWidth(), RtHeight(), 1, D3DUSAGE_RENDERTARGET, i.format, D3DPOOL_DEFAULT, i.texture, NULL)) ||
-			FAILED((*i.texture)->GetSurfaceLevel(0, i.surface))) {
-			Logger::Log("UNOFFICIAL Reflections: the RT images could not be created; RT reflections are off.");
-			rtTraceFailed = true;
-			for (auto& j : images) {
-				if (*j.surface) { (*j.surface)->Release(); *j.surface = nullptr; }
-				if (*j.texture) { (*j.texture)->Release(); *j.texture = nullptr; }
-			}
-			return false;
-		}
-	return true;
-}
-
-// RayGen (the march + the rays) into the RT images, the helper traces them at the RT core's late exchange, Resolve shades into the
-// trace's target. False before anything is drawn into target: the caller draws the normal trace. (A helper that has nothing this
-// frame costs the RayGen pass, then the normal trace.)
-// UNOFFICIAL 2026-11-11 (RideMainExchange) RtTrace's first half moved here unchanged, so RtRideBeforeFrame can draw it before the
-// frame's main exchange: the frame's weapon / water / lamps, RayGen into Rt.March / Dir / Ray / MarchHit, the helper pass's constants.
-bool ReflectionsEffect::RtRayGen(IDirect3DDevice9* Device) {
-	if (!RtWanted() || !RtImages()) return false;
-	// SplitTest (no helper): RayGen casts no ray, so Resolve must give the normal trace's picture exactly (the split checked on any GPU).
-	rtRays = RtCoreClient::Ready();
-	weaponFrame = rtRays && Settings.RtWeapon > 0.0f;	// UNOFFICIAL 2026-10-30 (2026-11-19: supported in RenderRect sub-rect frames too)
-	waterFrame = rtRays && Settings.RtWater && !TheShaderManager->GameState.isUnderwater;	// UNOFFICIAL 2026-10-31 (the same)
-	if (rtRays && Settings.RtHitLamps) RtGatherLamps(Settings.RtDistance); else { RtLampCount = 0; RtFlashIndex = -1; RtFlashCode = 0.0f; }	// UNOFFICIAL 2026-10-29 (before RayGen: both passes read them)
-	if (!ExtRender(Device, Rt.MarchSurface, Rt.MarchSurface, 8, false, Rt.MarchSurface)) return false;
-	if (rtRays) {
-		// The pass constants: the camera as RtSunShadows gives it (scene space = world minus CameraPosition, eye RtCore::Eye()), the sun, RayGen's pixel rule.
-		const D3DXMATRIX& view = TheRenderManager->viewMatrix;
-		const D3DXMATRIX& proj = TheRenderManager->projMatrix;
-		const D3DXVECTOR4& sun = TheShaderManager->ShaderConst.SunDir;
-		// (2026-10-31: with the core's FarObjectLOD the rays reach the far ring's edge: the skyline past SceneRadius)
-		// (2026-11-07, RT-DETAIL-GAPS.md 7: PTRealtime turns the core's FarLandLOD on by itself, RtCore.cpp Gather)
-		const float reach = TheSettingManager->GetSettingI("Main.Main.RayTracing", "FarObjectLOD") != 0 ||
-			TheSettingManager->GetSettingI("Main.Main.RayTracing", "FarLandLOD") != 0 ||
-			TheSettingManager->GetSettingI("Main.Main.RayTracing", "PTRealtime") != 0 ?
-			(std::max)(Settings.RtDistance, TheSettingManager->GetSettingF("Main.Main.RayTracing", "FarRadius")) : Settings.RtDistance;
-		// UNOFFICIAL 2026-11-03 RenderScale < 1: in a rect frame the helper traces the top-left rect of the half-size images (RenderRect::
-		// Width / Height of them, the part the D3D9 passes' ApplyViewport draws); RayGen wrote "no ray" past it.
-		RtTraceWidth = RenderRect::Width(RtWidth());
-		RtTraceHeight = RenderRect::Height(RtHeight());
-		RtPending.size = D3DXVECTOR4((float)RtTraceWidth, (float)RtTraceHeight, reach, (Settings.RtSunShadows ? 1.0f : 0.0f) + (Settings.RtAlphaSolid ? 2.0f : 0.0f));	// w: + 2 AlphaSolid
-		RtPending.forward = D3DXVECTOR4(view._13, view._23, view._33, 0.0f);
-		RtPending.right = D3DXVECTOR4(view._11 / proj._11, view._21 / proj._11, view._31 / proj._11, 1.0f / WeaponFovScale());	// w: the weapon's
-		RtPending.up = D3DXVECTOR4(view._12 / proj._22, view._22 / proj._22, view._32 / proj._22, Settings.RtMetalBounce);	// w (2026-11-07 perf-reflfix): MetalBounce
-		const D3DXVECTOR3 eye = RtCore::Eye();	// the eye in scene space (2026-10-29 rt-sun-core 4ba2abfd: CameraLocation reads ~0 in game)
-		RtPending.origin = D3DXVECTOR4(eye.x, eye.y, eye.z, Settings.RtDebugView == 5 ? 1.0f : 0.0f);	// w: the alignment check
-		D3DXVECTOR3 toSun(sun.x, sun.y, sun.z);
-		D3DXVec3Normalize(&toSun, &toSun);
-		RtPending.sun = D3DXVECTOR4(toSun.x, toSun.y, toSun.z, RtSunAmount() > 0.0f ? 1.0f : 0.0f);
-		RtPending.layout = D3DXVECTOR4(Constants.Layout.x, Constants.Layout.y, 1.0f / TheRenderManager->width, 1.0f / TheRenderManager->height);
-		if (RenderRect::Active()) {
-			// UNOFFICIAL 2026-11-03 RenderScale < 1: the helper rebuilds each surface at uv = (pixel + 0.5) x layout.xy - 0.5 x (layout.xy -
-			// layout.zw), RayGen's pixel centre as a texture coordinate; divided by the rect's scale, that is the screen point it shows
-			// (rectToScreen), what its camera rays want. Plus the depth's jitter (TAAEffect::DepthJitterUV, screen uv: a depth texel lies on
-			// the ray through uv + jitter; 1 / scale bigger on screen than at RenderScale 1). The constants are full (then 496 of 512 bytes, up.w
-			// alone free), so it rides in forward as a shear: the helper's point is forward + right (2u - 1) - up (2v - 1), and u + jx, v + jy
-			// add 2 jx right - 2 jy up. Rect frames only (RenderScale 1 untouched, as RT AO's).
-			RtPending.layout.x /= RenderRect::ScaleX;
-			RtPending.layout.z /= RenderRect::ScaleX;
-			RtPending.layout.y /= RenderRect::ScaleY;
-			RtPending.layout.w /= RenderRect::ScaleY;
-			if (TAAEffect* taa = TheShaderManager->Effects.TAA) {
-				const D3DXVECTOR2 j = taa->DepthJitterUV();
-				RtPending.forward.x += 2.0f * j.x * RtPending.right.x - 2.0f * j.y * RtPending.up.x;
-				RtPending.forward.y += 2.0f * j.x * RtPending.right.y - 2.0f * j.y * RtPending.up.y;
-				RtPending.forward.z += 2.0f * j.x * RtPending.right.z - 2.0f * j.y * RtPending.up.z;
-			}
-			static bool logged = false;
-			if (!logged) {
-				logged = true;
-				Logger::Log("UNOFFICIAL Reflections: RT traced in the RenderScale rect: %ux%u of %ux%u (RayGen, the helper, Resolve, the denoiser, the sky panorama and the composite as Vulkan passes).",
-					RtTraceWidth, RtTraceHeight, RtWidth(), RtHeight());
-			}
-		}
-		// forward.w: the lamp count (integer part; RtGatherLamps ran before RayGen, ExtRender 8 uploads the same lamps for Resolve) +
-		// RoughReach (fraction part, below 1: a rough ray's reach share at roughness 1).
-		RtPending.forward.w = (float)RtLampCount + std::clamp(Settings.RtRoughReach, 0.0f, 0.99f);
-		memcpy(RtPending.lamps, RtLampData, sizeof(RtLampData));
-		// UNOFFICIAL 2026-11-07 (perf-reflfix2) frame: x a frame number, y 1 = MetalBounce samples its metal's GGX lobe (a new direction every
-		// frame) because something averages the frames: the RT reflection denoiser, or DLSS RR (the raw resolve); without either the bounce
-		// stays the exact mirror direction (a mirror pixel keeps no Temporal history: the samples' noise would show as it is)
-		RtPending.frame = D3DXVECTOR4((float)(TheFrameRateManager->FrameNumber & 0xFFFFu),
-			-mirrorJitterCode, (float)(RtFlashIndex + 1), RtFlashCode);	// (2026-11-08 perf-reflfix4) y: -MirrorJitter's code (0 off)	// zw: the flashlight (perf-reflfix2); y 0 (2026-11-08 perf-reflfix3: the bounce's lobe sample is fixed per pixel, ReflectionsRTBody.glsl; 2 = test 11's per-frame sample, the host's test only)
-	}
-	return true;
-}
-
-bool ReflectionsEffect::RtTrace(IDirect3DDevice9* Device, IDirect3DSurface9* target) {
-	rtResolved = false;
-	// UNOFFICIAL 2026-11-11 [Shaders.Reflections.RT] RideMainExchange: this frame's RayGen was drawn before RtCore::Frame and the helper
-	// traced its rays in the frame's main exchange (Rt.Hit / Shade / Bounce are copied out already): straight to Resolve, no exchange
-	// here. Only when that RayGen was drawn with what this trace would use now (the same noise frame, denoiser mode and MirrorJitter
-	// point; RenderBuffers set them again just before this call). Anything else: the whole old path below, with its own exchange.
-	const UINT now = TheFrameRateManager->FrameNumber;
-	bool rode = false;
-	if (rtRideFrame == now) {
-		rode = RtRideRecordedFrame == now && rtRays && RtWanted() && rtRideNoise == Constants.Data2.w && rtRideDenoise == rtDenoiseFrame &&
-			rtRideJitter == mirrorJitterCode;
-		if (rode) rtRideFrames++; else rtRideMissed++;
-		if (GpuTimer::Enabled && ((rtRideFrames + rtRideMissed) % 600) == 0)
-			Logger::Log("UNOFFICIAL Reflections: RideMainExchange: %u frames' rays rode the main exchange, %u were armed but made their own exchange "
-				"(the main exchange was full, did not run, or the frame's mode changed).", rtRideFrames, rtRideMissed);
-	}
-	bool traced = rode;
-	if (!rode) {
-		weaponFrame = false;
-		waterFrame = false;
-		if (!RtRayGen(Device)) return false;
-		traced = !rtRays;	// SplitTest: nothing to trace
-		if (rtRays) {
-			static GpuTimer exchangeTimer("  Reflections RT (exchange)");
-			GpuProfileScope gpu(exchangeTimer, Device);
-			traced = RtCoreClient::Exchange(Device, RtUser) && RtRecorded;
-		}
-	}
-	if (!traced) {
-		weaponFrame = false;
-		waterFrame = false;
-		if (++rtFallbackFrames == 1) Logger::Log("UNOFFICIAL Reflections: RT is on but the RT helper traced nothing this frame; the normal trace is drawn (logged once).");
-		return false;
-	}
-	Device->SetRenderTarget(0, target);
-	if (!ExtRender(Device, target, target, 9, false, target)) { weaponFrame = false; waterFrame = false; return false; }
-	rtResolved = true;	// UNOFFICIAL 2026-10-29: the blur passes read Rt.Spread this frame
-	if (++rtTraceFrames == 1) Logger::Log("UNOFFICIAL Reflections: the trace runs with RT ([Shaders.Reflections.RT]%s).", rtRays ? "" : ", SplitTest: no rays");
-	return true;
-}
-
-// UNOFFICIAL 2026-11-11 [Shaders.Reflections.RT] RideMainExchange (default off; cloud bench 029: "Reflections RT (exchange)" 0.7-1.1 ms
-// a frame beside the main exchange's 1.1-2.6 ms, the helper's reflection pass itself 0.01-0.08 ms: the cost is the second round trip).
-// Why there was a second one: the helper's inputs are RayGen's two images (Rt.Dir, Rt.Ray), and RayGen ran inside the Reflections step
-// of the chain, long after RtCore::Frame, because it was the screen trace's first half: its march reads the lit picture. With RaysOnly
-// (default since 2026-11-07) the march is skipped, and what is left of RayGen reads only things that exist before RtCore::Frame: the
-// depth, the normals, the first-person depth and weapon mask, the glass mask, TESR_MaterialBuffer, the ortho map, and MaterialAware's
-// material buffer, which CaptureMaterial fills from the scene's alpha (drawn here first, from the game target's own texture: the
-// chain's ChainBegin, which normally hands that texture to the effects, comes later). So: capture, RayGen, arm the Point-0 rider;
-// RtCore::Frame's exchange traces the rays with the other effects' passes; RtTrace goes straight to Resolve. Same frame's data
-// throughout: no latency, no reprojection. Not armed (RtTrace then runs as before, with its own exchange): RaysOnly off or an RT
-// DebugView (the march runs), SplitTest, the path tracer replacing the scene (it writes the scene between here and the chain), the
-// game target not a single-level texture while MaterialAware needs it, nothing reflecting, the helper not up.
-void ReflectionsEffect::RtRideBeforeFrame(IDirect3DDevice9* Device, IDirect3DSurface9* GameTarget) {
-	if (!Settings.RtRideMain) return;
-	const UINT now = TheFrameRateManager->FrameNumber;
-	const int rtView = (Settings.RtDebugView == 0 && Settings.RtRaysOnly) ? 3 : Settings.RtDebugView;	// (as ExtRender's RtConstants)
-	const char* why = nullptr;
-	if (!Enabled || !Effect || !GameTarget || !RtEffect) why = "Reflections is off or not loaded";
-	else if (!RtUserWants()) why = "RT reflections do not trace (off, the Vegas Shaders DXVK passes off, or the path tracer has them stand down)";
-	else if (Settings.RtSplitTest) why = "SplitTest";
-	else if (!RtWanted() || !RtCoreClient::Ready()) why = "the RT helper is not up yet (or an RT pass failed)";
-	else if (rtView != 3) why = "RaysOnly is off or an RT DebugView is set: RayGen's screen march reads the lit picture, which does not exist yet";
-	else if (RtPathTrace::Replacing()) why = "the path tracer replaces the scene this frame";
-	else if (TheShaderManager->GameState.isUnderwater) why = "under water";
-	if (!why && Textures.MaterialSurface && Settings.MaterialAware > 0) {
-		// CaptureMaterial reads the scene through TESR_RenderedBuffer; before ChainBegin that slot is not the scene yet, so it points at
-		// the game target's own texture for this one pass (what the frame chain publishes there later), then back.
-		IDirect3DTexture9* gameTexture = nullptr;
-		if (FAILED(GameTarget->GetContainer(IID_IDirect3DTexture9, (void**)&gameTexture)) || !gameTexture || gameTexture->GetLevelCount() != 1)
-			why = "the scene's target is not a plain texture (MaterialAware's capture cannot read it this early)";
-		else {
-			IDirect3DTexture9* const savedTexture = TheTextureManager->RenderedTexture;
-			IDirect3DSurface9* const savedSurface = TheTextureManager->RenderedSurface;
-			TheTextureManager->RenderedTexture = gameTexture;
-			TheTextureManager->RenderedSurface = GameTarget;
-			CaptureMaterial(Device);
-			TheTextureManager->RenderedTexture = savedTexture;
-			TheTextureManager->RenderedSurface = savedSurface;
-			materialEarlyFrame = now;	// the chain's MaterialCapture step returns at once this frame
-			Device->SetRenderTarget(0, GameTarget);
-		}
-		if (gameTexture) gameTexture->Release();
-	}
-	if (!why && !ShouldRender()) why = "nothing on screen reflects (the Reflections step does not run)";
-	if (!why) {
-		bool rrRaw, temporal;
-		RtFrameMode(rrRaw, temporal);
-		Constants.Data2.w = RtNoiseFrame(temporal, rrRaw);	// RayGen's noise frame (RenderBuffers sets the same again)
-		weaponFrame = false;
-		waterFrame = false;
-		const bool drawn = RtRayGen(Device);
-		Device->SetRenderTarget(0, GameTarget);
-		if (!drawn || !rtRays) { weaponFrame = false; waterFrame = false; why = "the RayGen pass could not be drawn"; }
-		else {
-			if (!RtRideUserAdded) { RtRideUserAdded = true; RtCore::AddUser(RtRideUser); }	// last in the core's list (see RtRideUser)
-			rtRideFrame = now;
-			rtRideNoise = Constants.Data2.w;
-			rtRideDenoise = rtDenoiseFrame;
-			rtRideJitter = mirrorJitterCode;
-			RtRideArmedFrame = now;
-		}
-	}
-	// one line per change of state (the first 12), so a log shows whether the second round trip is gone and why not
-	static const char* told = (const char*)1;
-	static int toldCount = 0;
-	if (why != told && toldCount < 12) {
-		toldCount++;
-		told = why;
-		if (why) Logger::Log("UNOFFICIAL Reflections: RideMainExchange is on but not used now: %s. The reflection rays make their own exchange, as before.", why);
-		else Logger::Log("UNOFFICIAL Reflections: RideMainExchange: RayGen is drawn before the frame's main RT exchange and the reflection rays ride it "
-			"(no \"Reflections RT (exchange)\" round trip; RT lamps for the hits %d, weapon %d, water %d).", RtLampCount, weaponFrame ? 1 : 0, waterFrame ? 1 : 0);
-	}
-}
-
 void ReflectionsEffect::RegisterConstants() {
+	LogReflShaderFiles();	// UNOFFICIAL 2026-11-08 (perf-reflfix4)
 	TheShaderManager->RegisterConstant("TESR_ReflectionsData", &Constants.Data);
 	TheShaderManager->RegisterConstant("TESR_ReflectionsData2", &Constants.Data2);
 	TheShaderManager->RegisterConstant("TESR_ReflectionsData3", &Constants.Data3);
@@ -644,8 +170,6 @@ void ReflectionsEffect::RegisterConstants() {
 	TheShaderManager->RegisterConstant("TESR_ReflectionsMaterial", &Constants.Material);
 	TheShaderManager->RegisterConstant("TESR_ReflectionsWetFx", &Constants.WetFx);
 	TheShaderManager->RegisterConstant("TESR_ReflectionsWetFx2", &Constants.WetFx2);
-	TheShaderManager->RegisterConstant("TESR_RTWaterData", &Constants.WaterData);	// UNOFFICIAL 2026-10-31 RT water (the water shaders)
-	TheShaderManager->RegisterConstant("TESR_RTWaterReproject", (D3DXVECTOR4*)&Constants.WaterReproject);
 	TheShaderManager->RegisterConstant("TESR_ReflReplaceReproject", (D3DXVECTOR4*)&Constants.ReplaceReproject);	// (2026-11-24 ReplaceForward, EnvTemplate.hlsl)
 	TheShaderManager->RegisterConstant("TESR_ReflReplace", (D3DXVECTOR4*)ReflMaterial::ForwardReplace);	// UNOFFICIAL 2026-11-12 ReplaceForward (EnvTemplate.hlsl; core/ReflMaterial.h keeps it 0 outside the world scene)
 	TheShaderManager->RegisterConstant("TESR_ReflReplaceTexel", (D3DXVECTOR4*)ReflMaterial::ForwardReplaceTexel);	// P3 fix: half-res texel step & min UV clamp
@@ -789,8 +313,6 @@ void ReflectionsEffect::UpdateConstants() {
 	Constants.Data2.z = Settings.Thickness;
 	Constants.Data3.y = Settings.BlurRadius;
 	Constants.Data3.z = (float)Settings.DebugView;
-	// UNOFFICIAL 2026-10-28: RT DebugView 1, 2, 4 are trace colours, shown as the composite shows DebugView 6's (as they are).
-	if (Settings.RtDebugView > 0 && Settings.RtDebugView != 3 && RtWanted()) Constants.Data3.z = 6.0f;
 	Constants.Data3.w = exterior && Settings.SkyFallback ? 1.0f : 0.0f;
 	Constants.Data4.x = Settings.DrawDistance;
 	Constants.Data4.z = Settings.ReflectAdd;
@@ -799,25 +321,21 @@ void ReflectionsEffect::UpdateConstants() {
 	Constants.Layout.w = 0.0f;
 	// UNOFFICIAL 2026-10-20 MaterialAware: x is set again by CaptureMaterial (1 only when the buffer was filled this frame).
 	Constants.Material = D3DXVECTOR4(Settings.MaterialAware == 1 && materialFilled ? 1.0f : 0.0f, Settings.MaterialMaxRoughness, Settings.MaterialReflect * reflectivity, 0.0f);
-	WeaponMask::Wanted = WeaponReflectionsActive() && !Settings.RtWeaponHands;
+	WeaponMask::Wanted = WeaponReflectionsActive() && !Settings.WeaponHands;
 }
 
-bool ReflectionsEffect::NonRtWeaponActive() const {
+bool ReflectionsEffect::VulkanWeaponActive() const {
 	return !ExtFailed && DxvkCompute::PassesOn() && !DxvkCompute::KeptOnD3D9(Name) && !RenderRect::Active();
 }
 
 bool ReflectionsEffect::WeaponReflectionsActive() const {
-	if (!Enabled || Settings.RtWeapon <= 0.0f || TheShaderManager->GameState.isUnderwater) return false;
-	if (RtWanted() && RtCoreClient::Ready()) return true;
-	return NonRtWeaponActive();
+	if (!Enabled || Settings.Weapon <= 0.0f || TheShaderManager->GameState.isUnderwater) return false;
+	return VulkanWeaponActive();
 }
 
 // UNOFFICIAL 2026-10-20 MaterialAware (core/ReflMaterial.h): the world scene left each known material in the scene's alpha; it is
 // copied out into the material buffer (technique 7) at the start of the chain, before any effect writes the scene.
 void ReflectionsEffect::CaptureMaterial(IDirect3DDevice9* Device) {
-	// UNOFFICIAL 2026-11-11 (RideMainExchange) this frame's capture ran already, before the main RT exchange (RtRideBeforeFrame, from the
-	// same scene: nothing draws into it in between); its answer stands. Never true with the key off.
-	if (materialEarlyFrame == TheFrameRateManager->FrameNumber) return;
 	materialFilled = false;
 	Constants.Material.x = 0.0f;
 	if (!Enabled || !Effect || !Textures.MaterialSurface || Settings.MaterialAware <= 0 || TheShaderManager->GameState.isUnderwater) return;
@@ -863,26 +381,12 @@ void ReflectionsEffect::BindMaterial() {
 
 bool ReflectionsEffect::ShouldRender() {
 	if (cubeOnly || materialOnly) return true;	// RenderCubeOnly's / CaptureMaterial's own passes
-	// UNOFFICIAL 2026-11-12 [Main.Main.RayTracing] PTReflectionsOff (docs/next/PT-COMPAT-AUDIT-2026-11-12.md item 11; off, to test on an RTX
-	// card): the path traced picture has its own reflections, and this effect's composite still drew its screen-space / cube / RT ones
-	// over it (wet roads, polished floors and metal reflecting twice). On: no Reflections pass while the traced picture replaces the scene.
-	if (RtPathTrace::Replacing() && TheSettingManager->GetSettingI("Main.Main.RayTracing", "PTReflectionsOff") != 0) return false;
 	const NormalsEffect* normals = TheShaderManager->Effects.Normals;
 	const bool surfaces = Constants.Data.x > 0.0f || Constants.Data.y > 0.0f || PuddlesActive || Constants.WetFx.x > 0.5f ||
 		(Constants.Material.x > 0.0f && Constants.Material.z > 0.0f);
-	// UNOFFICIAL 2026-11-04 (tester: no RT gun reflection): the first-person weapon's RT reflection is traced inside this pass, so on
-	// dry ground with GroundSheen 0 (nothing else on screen reflects) it was skipped with it. RT Weapon above 0 keeps the pass on while
-	// the weapon rays can run (2026-11-19: supported in RenderRect sub-rect frames too).
+	// UNOFFICIAL 2026-11-04: the first-person weapon's reflection is traced inside this pass, so on dry ground with GroundSheen 0 (nothing
+	// else on screen reflects) it was skipped with it. Weapon above 0 keeps the pass on while the weapon reflection can run.
 	const bool weapon = WeaponReflectionsActive();
-	nothingReflects = !surfaces;
-	if (!surfaces && Settings.RtEnabled) {
-		static bool told = false;
-		if (!told) {
-			told = true;
-			Logger::Log("UNOFFICIAL Reflections: RT reflections are on but nothing on screen reflects here (GroundSheen / InteriorFloors 0, "
-				"dry, no material reflections)%s", weapon ? "; the pass runs for weapon reflections" : ": the pass is skipped");
-		}
-	}
 	return !TheShaderManager->GameState.isUnderwater && normals && normals->Enabled && (surfaces || weapon) &&
 		Textures.TraceSurface && Textures.BufferSurface && Textures.TempSurface && Textures.HistorySurface;
 }
@@ -890,54 +394,8 @@ bool ReflectionsEffect::ShouldRender() {
 // The half-resolution passes (techniques: 1 Trace, 3 Temporal, 2 Blur X, 4 Blur Y), as VolumetricLight's:
 // Temporal on: Trace -> Trace buffer, Temporal -> Temp (copied to History), Blur X -> Trace, Blur Y -> Buffer.
 // Off: Trace -> Temp, then the same blurs. The composite (technique 0) then reads Buffer.
-// UNOFFICIAL 2026-11-11 (RideMainExchange) RenderBuffers' first lines moved here unchanged (RtRideBeforeFrame needs the same answers
-// before the frame's main exchange; nothing in them changes within a frame).
-void ReflectionsEffect::RtFrameMode(bool& rrRaw, bool& temporal) {
-	// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction (docs\next\FORK2-DLSS-RR.md): with the RT rays on while RR denoises the frame
-	// (Upscaler::RayReconstructionWantsRaw), the RT resolve reaches the composite as it is: no Temporal pass and no history (the
-	// Temporal 0 path, but the noise frame keeps turning, so RoughShare's 2 x 2 casters still rotate for RR to average), and no blurs
-	// (below). A frame the helper traced nothing draws the normal trace, which still gets the blurs.
-	rrRaw = Upscaler::RayReconstructionWantsRaw() && RtWanted();
-	temporal = Settings.Temporal > 0.0f && !rrRaw;
-	// UNOFFICIAL 2026-11-07 the RT reflection denoiser (core/RtReflDenoise.h): on frames the RT trace runs (native and RenderScale sub-rect
-	// frames alike), not under DLSS RR (it wants the raw signal). Decided before RayGen (it changes RayGen's noise).
-	rtDenoiseFrame = Settings.RtDenoiser && RtWanted() && RtCoreClient::Ready() && !rrRaw && !Settings.RtSplitTest;
-	// UNOFFICIAL 2026-11-08 (perf-reflfix4, "fix blocky mirrors") MirrorJitter: this frame's point of the texel for mirror pixels' rays
-	// (Compute/RtMirrorJitter.glsl): 8 Halton (2, 3) points, while the denoiser keeps a history for them (1; native and sub-rect frames),
-	// or also under DLSS RR (2, RR averages the raw rays itself). Elsewhere (no denoiser, RR with 1) the old fixed centre ray.
-	{
-		const bool on = Settings.RtMirrorJitter > 0 && RtWanted() && RtCoreClient::Ready() && (rtDenoiseFrame || (Settings.RtMirrorJitter > 1 && rrRaw));
-		mirrorJitterCode = 0.0f;
-		if (on) {
-			auto halton = [](UInt32 i, UInt32 b) { float f = 1.0f, r = 0.0f; for (i += 1; i > 0; i /= b) { f /= (float)b; r += f * (float)(i % b); } return r; };
-			const UInt32 k = TheFrameRateManager->FrameNumber & 7u;
-			const int qx = std::clamp((int)(halton(k, 2) * 64.0f), 0, 63), qy = std::clamp((int)(halton(k, 3) * 64.0f), 0, 63);
-			mirrorJitterCode = (float)(1 + qx + 64 * qy);
-		}
-		const int state = !Settings.RtMirrorJitter ? 0 : on ? (rrRaw ? 2 : 1) : rrRaw ? 3 : !Settings.RtDenoiser ? 5 : 6;
-		static int toldState = -1, toldCount = 0;
-		if (RtWanted() && RtCoreClient::Ready() && state != toldState && toldCount < 16) {
-			toldCount++;
-			toldState = state;
-			static const char* const why[7] = { "off (the setting)", "on: mirror rays jittered over 8 points of their texel, the reflection denoiser keeps a short history on mirrors",
-				"on under DLSS RR (RR averages the jittered rays)", "off this frame: DLSS RR (MirrorJitter 2 jitters under RR)", "",
-				"off: the reflection denoiser is off ([Shaders.Reflections.RT] Denoiser)", "off this frame (the denoiser does not run)" };
-			Logger::Log("UNOFFICIAL RT reflections MirrorJitter (perf-reflfix4): %s (history %.0f frames)", why[state], Settings.RtMirrorJitterHistory);
-		}
-	}
-}
-
-// UNOFFICIAL 2026-11-01 SharedNoise: with Temporal the shared index (own offset); without (and under DLSS RR, a temporal resolve) the
-// trace's noise moves only while TAA / FSR / DLSS averages frames, else frame 0. Off: FrameNumber % 64 with Temporal or RR, else 0.
-// (2026-11-11: RenderBuffers' expression as a function, for RtRideBeforeFrame; call it after RtFrameMode, which sets rtDenoiseFrame.)
-float ReflectionsEffect::RtNoiseFrame(bool temporal, bool rrRaw) const {
-	return TemporalBackbone::Shared() ? (float)(temporal ? TemporalBackbone::EffectIndex(TemporalBackbone::OffsetReflections, 64) : TemporalBackbone::NoiseIndex() % 64) :
-		temporal || rrRaw || rtDenoiseFrame ? (float)(TheFrameRateManager->FrameNumber % 64) : 0.0f;	// (2026-11-07: the denoiser needs moving noise)
-}
-
 void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
-	bool rrRaw, temporal;
-	RtFrameMode(rrRaw, temporal);
+	const bool temporal = Settings.Temporal > 0.0f;
 	const D3DXMATRIX& view = TheRenderManager->viewMatrix;
 	const D3DXMATRIX& invView = TheRenderManager->InvViewMatrix;
 
@@ -959,14 +417,10 @@ void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
 		(double)camPos.z - lastCameraPos.z };
 	const bool cameraKept = move[0] * move[0] + move[1] * move[1] + move[2] * move[2] < 500.0 * 500.0;
 	if (usable) usable = cameraKept;
-	// (2026-11-07) the RT reflection denoiser keeps its own history: it needs last frame's camera whatever Temporal says
-	const bool denoiseHistory = rtDenoiseFrame && drewLastFrame && cameraKept && !RenderRect::ScaleChanged() && !TheShaderManager->GameState.isCameraCut &&
-		!(sharedNoise && !TemporalBackbone::HistoryValid());
 	stats.Note(temporal, haveHistory, drewLastFrame, usable);
 	EffectStatus::History(StatusSlot, Name, EffectStatus::HistoryWhy(temporal, haveHistory, drewLastFrame, usable));	// UNOFFICIAL 2026-11-01
 	if (GpuTimer::Enabled && stats.drawn >= 240) ReportHistory("240 frames");
-	D3DXMATRIX reprojectNow, reprojectDenoise;
-	if (usable || denoiseHistory) {
+	if (usable) {
 		// Camera-relative world -> last frame's view, in double round the two camera positions (see VolumetricLight.cpp).
 		D3DXMATRIX toLastView;
 		for (int i = 0; i < 3; i++) {
@@ -976,24 +430,19 @@ void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
 		for (int j = 0; j < 3; j++)
 			toLastView.m[3][j] = (float)(move[0] * lastView.m[0][j] + move[1] * lastView.m[1][j] + move[2] * lastView.m[2][j]);
 		toLastView.m[3][3] = 1.0f;
-		D3DXMatrixMultiply(&reprojectNow, &toLastView, &lastProj);
-		reprojectDenoise = reprojectNow;
-		if (Settings.JitterFix) TemporalBackbone::ShiftReprojection(reprojectDenoise, D3DXVECTOR2(-lastJitter.x, -lastJitter.y));
-		if (usable) {
-			Constants.Reproject = reprojectNow;
-			// UNOFFICIAL 2026-11-09 TemporalJitterFix: the Temporal pass (D3D9 and Compute/ReflectionsTemporal.frag) reads the history where
-			// the TAA jitter's change since last frame puts it
-			if (Settings.JitterFix) TemporalBackbone::ShiftReprojection(Constants.Reproject, TemporalBackbone::DepthJitter() - lastJitter);
-		}
+		D3DXMatrixMultiply(&Constants.Reproject, &toLastView, &lastProj);
+		// UNOFFICIAL 2026-11-09 TemporalJitterFix: the Temporal pass (D3D9 and Compute/ReflectionsTemporal.frag) reads the history where
+		// the TAA jitter's change since last frame puts it
+		if (Settings.JitterFix) TemporalBackbone::ShiftReprojection(Constants.Reproject, TemporalBackbone::DepthJitter() - lastJitter);
 	}
 	Constants.Data3.x = usable ? Settings.Temporal : 0.0f;
-	// UNOFFICIAL 2026-11-01 SharedNoise: with Temporal the shared index (own offset); without (and under DLSS RR, a temporal resolve) the
-	// trace's noise moves only while TAA / FSR / DLSS averages frames, else frame 0. Off: FrameNumber % 64 with Temporal or RR, else 0.
-	Constants.Data2.w = RtNoiseFrame(temporal, rrRaw);	// (2026-11-11: the same expression, now a function)
+	// UNOFFICIAL 2026-11-01 SharedNoise: with Temporal the shared index (own offset); without, the
+	// trace's noise moves only while TAA / FSR / DLSS averages frames, else frame 0. Off: FrameNumber % 64 with Temporal, else 0.
+	Constants.Data2.w = TemporalBackbone::Shared() ? (float)(temporal ? TemporalBackbone::EffectIndex(TemporalBackbone::OffsetReflections, 64) : TemporalBackbone::NoiseIndex() % 64) :
+		temporal ? (float)(TheFrameRateManager->FrameNumber % 64) : 0.0f;
 
 	// The surroundings cube (which updates GridStep before Capture runs), before the trace reads it.
 	CubeStep(Device);
-	RenderSkyPano(Device);	// UNOFFICIAL 2026-10-31 SkyPanorama (before the trace and Resolve read it)
 
 	auto pass = [&](IDirect3DSurface9* target, UINT technique) {
 		Device->SetRenderTarget(0, target);
@@ -1023,48 +472,21 @@ void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
 		static GpuTimer traceTimer("  Reflections trace (half)");
 		GpuProfileScope gpu(traceTimer, Device);
 		IDirect3DSurface9* traceTarget = temporal ? Textures.TraceSurface : Textures.TempSurface;
-		if (!RtTrace(Device, traceTarget)) {
-			weaponFrame = Enabled && Settings.RtWeapon > 0.0f && !TheShaderManager->GameState.isUnderwater && NonRtWeaponActive();
-			pass(traceTarget, 1);	// UNOFFICIAL 2026-10-28: RT reflections, or the trace as before
-		}
+		weaponFrame = Enabled && Settings.Weapon > 0.0f && !TheShaderManager->GameState.isUnderwater && VulkanWeaponActive();
+		pass(traceTarget, 1);
 	}
-	// UNOFFICIAL 2026-11-07 the RT reflection denoiser in place of Temporal + Blur X / Y (its result into Buffer); not run: the old chain
-	const bool denoised = rtDenoiseFrame && rtResolved &&
-		RunRtDenoiser(Device, temporal ? Textures.TraceTexture : Textures.TempTexture, denoiseHistory ? &reprojectDenoise : nullptr);
-	if (!denoised) RtDenoiseIdle();
-	if (!denoised && temporal) {
+	if (temporal) {
 		// UNOFFICIAL 2026-10-29 ObjectMotion: its buffer on stage 11 for Temporal only (the ortho map's stage; the trace above has read it,
 		// and the composite's SetCT binds the ortho map again). TemporalPS reads it while TESR_ObjectMotionData.x is 1.
 		if (ObjectMotion::Data.x > 0.0f && ObjectMotion::Texture) SetPassTexture(11, ObjectMotion::Texture);
 		pass(Textures.TempSurface, 3);
 		Device->StretchRect(Textures.TempSurface, NULL, Textures.HistorySurface, NULL, D3DTEXF_NONE);
 	}
-	if (denoised) {}
-	else if (rrRaw && rtResolved) {
-		// UNOFFICIAL 2026-10-30 DLSS RR (above): the resolve (in Temp, as with Temporal 0) copied into Buffer, what the composite reads.
-		// (Resolve cannot draw into Buffer itself: every pass binds Buffer as an input.)
-		Device->StretchRect(Textures.TempSurface, NULL, Textures.BufferSurface, NULL, D3DTEXF_NONE);
-		static bool logged = false;
-		if (!logged) { logged = true; Logger::Log("UNOFFICIAL DLSS RR: Reflections: its own denoiser is skipped (RR denoises the raw signal)"); }
-	}
-	else {
-		pass(Textures.TraceSurface, 2);
-		pass(Textures.BufferSurface, 4);
-	}
+	pass(Textures.TraceSurface, 2);
+	pass(Textures.BufferSurface, 4);
 	ClearPassTextures();
 
-	// UNOFFICIAL 2026-10-31 RT water: Buffer now holds the water's RT reflection; next frame's water shaders read it (UpdateWaterConstants).
-	if (waterFrame && rtResolved) {
-		rtWaterFrame = now;
-		rtWaterView = view;
-		rtWaterInvView = invView;
-		rtWaterCameraPos = TheRenderManager->CameraPosition;
-		rtWaterProj = TheRenderManager->projMatrix;
-		rtWaterScaleX = RenderRect::Active() ? RenderRect::ScaleX : 1.0f;	// UNOFFICIAL 2026-11-03 (Buffer's drawn part this frame)
-		rtWaterScaleY = RenderRect::Active() ? RenderRect::ScaleY : 1.0f;
-	}
-
-	haveHistory = temporal && !denoised;	// (2026-11-07: the old history was not kept on a denoised frame)
+	haveHistory = temporal;
 	lastRenderedFrame = now;
 	lastView = view;
 	lastInvView = invView;
@@ -1075,16 +497,10 @@ void ReflectionsEffect::RenderBuffers(IDirect3DDevice9* Device) {
 	lastDenoiseScaleY = RenderRect::Active() ? RenderRect::ScaleY : 1.0f;
 }
 
-// UNOFFICIAL 2026-10-31 RT water reflections ([Shaders.Reflections.RT] Water, docs/next/FORK-RT-REFLECTIONS.md "Water"): the water
-// shaders (WATER000 / 017 / 033) draw in the world pass, before this frame's trace; they read LAST frame's Buffer, where the water's
-// pixels hold its RT reflection (the composite leaves them alone), reprojected to this frame's camera. Valid only right after a frame
-// that traced the water, with no camera jump; else 0 and the planar map as before. WaterSkipPlanar then skips the planar pass.
-// Every frame, before the world pass (ShaderManager::UpdateConstants), the effect on or off.
 // ReprojectToFrame: camera-relative world now -> the clip space of an earlier frame whose camera had the view 'view' (its rotation round a
 // camera that has since moved by 'move' = now - then) and the projection 'proj', as RenderBuffers' Reproject. With that frame's RenderScale
 // (sx, sy) below 1 (it drew into the top-left of its targets) pre-scaled so that the shaders' uv = clip.xy / w x (0.5, -0.5) + 0.5 comes out
-// as s x uv (as RT lamp shadows' lookup): column x' = s x + (s - 1) w, y' = s y - (s - 1) w. Native: unchanged. (2026-11-24: shared by the
-// RT water's and ReplaceForward's lookups; the water's maths as it was.)
+// as s x uv: column x' = s x + (s - 1) w, y' = s y - (s - 1) w. Native: unchanged. (2026-11-24: ReplaceForward's lookup.)
 static void ReprojectToFrame(D3DXMATRIX& out, const D3DXMATRIX& view, const D3DXMATRIX& proj, const double (&move)[3], float sx, float sy) {
 	D3DXMATRIX toView;
 	for (int i = 0; i < 3; i++) {
@@ -1103,28 +519,20 @@ static void ReprojectToFrame(D3DXMATRIX& out, const D3DXMATRIX& view, const D3DX
 	}
 }
 
-void ReflectionsEffect::UpdateWaterConstants() {
+// Every frame, before the world pass (ShaderManager::UpdateConstants), the effect on or off.
+void ReflectionsEffect::UpdateForwardConstants() {
 	const UINT now = TheFrameRateManager->FrameNumber;
-	bool valid = Enabled && Settings.RtWater && rtWaterFrame != 0 && rtWaterFrame + 1 == now && RtWanted() &&
-		!TheShaderManager->GameState.isUnderwater && !TheShaderManager->GameState.isCameraCut;
 	const D3DXVECTOR4 camPos = TheRenderManager->CameraPosition;
-	const double move[3] = { (double)camPos.x - rtWaterCameraPos.x, (double)camPos.y - rtWaterCameraPos.y,
-		(double)camPos.z - rtWaterCameraPos.z };
-	if (valid) valid = move[0] * move[0] + move[1] * move[1] + move[2] * move[2] < 500.0 * 500.0;
-	// The water shaders' TEXCOORD0 is camera-relative world (WorldMat; + TESR_CameraPosition = world). UNOFFICIAL 2026-11-03 RenderScale
-	// < 1: a rect frame traced the water into the top-left of Buffer; the water's inside test reads TESR_RTWaterData.w (the scale) as the edge.
-	if (valid) ReprojectToFrame(Constants.WaterReproject, rtWaterView, rtWaterProj, move, rtWaterScaleX, rtWaterScaleY);
-	Constants.WaterData = D3DXVECTOR4(valid ? 1.0f : 0.0f, valid && Settings.RtWaterSkipPlanar ? 1.0f : 0.0f, 1.0f, valid ? rtWaterScaleX : 1.0f);
 
 	// UNOFFICIAL 2026-11-12 [Shaders.Reflections.Main] ReplaceForward (README "Replace, not add"). The composite lays the reflection over the
 	// lit picture by its Fresnel share only (4 % on stone or glass looking straight on), so the game's env-map pass, an additive cube map at
 	// the artist's strength drawn before it, stayed almost whole under it: two reflections on one surface. That pass is drawn in the world
-	// scene, before this frame's trace, so (as the water above) it reads LAST frame's Buffer: its alpha is how much of each pixel's
-	// reflection the trace answered (the screen, the rays, the cube / grid / sky fallbacks; 0 where nothing reflects or nothing was found),
+	// scene, before this frame's trace, so it reads LAST frame's Buffer: its alpha is how much of each pixel's
+	// reflection the trace answered (the screen, the cube / grid / sky fallbacks; 0 where nothing reflects or nothing was found),
 	// and the pass takes that share out of its cube map (EnvTemplate.hlsl). So the traced reflection is THE reflection where there is one
 	// and the game's cube map stays as the probe where there is none. Usable only right after a frame whose composite drew from that Buffer.
 	// Off: not entered, the constant stays 0.
-	// (2026-11-24) Read where the surface WAS in that frame (TESR_ReflReplaceReproject, as the water's), not at the same screen place. The
+	// (2026-11-24) Read where the surface WAS in that frame (TESR_ReflReplaceReproject), not at the same screen place. The
 	// same place was not "a pixel-wide fringe while turning" as first thought: turning, a pixel of road read the pixel where last frame
 	// something else stood (a robot, a barrier, a sign: no reflection there, alpha 0), so the road there got its whole cube map back on top
 	// of this frame's reflection: a bright copy of every object's outline trailed behind it across the road (player handoff 2026-11-23,
@@ -1137,8 +545,7 @@ void ReflectionsEffect::UpdateWaterConstants() {
 		if (!Settings.ReplaceForward) why = "the key is off";
 		else if (!Enabled || !Effect) why = "the Reflections effect is off";
 		else if (!Textures.BufferTexture || !TheRenderManager->width || !TheRenderManager->height) why = "no reflection buffer";
-		else if (Settings.DebugView != 0 || Settings.RtDebugView != 0 || Settings.RtDenoiserDebugView != 0) why = "a Reflections DebugView is on (the buffer holds diagnostic colours)";
-		else if (RtPathTrace::Replacing()) why = "the path tracer replaces the scene";
+		else if (Settings.DebugView != 0) why = "a Reflections DebugView is on (the buffer holds diagnostic colours)";
 		else if (TheShaderManager->GameState.isUnderwater) why = "under water";
 		else if (lastRenderedFrame == 0 || lastRenderedFrame + 1 != now) why = "the reflections were not drawn last frame";
 		else {
@@ -1173,40 +580,6 @@ void ReflectionsEffect::UpdateWaterConstants() {
 			else Logger::Log("UNOFFICIAL Reflections ReplaceForward: not used now: %s (the env-map pass is drawn in full)", why);
 		}
 	}
-}
-
-// UNOFFICIAL 2026-10-31 SkyPanorama ([Shaders.Reflections.RT], docs/next/FORK-RT-REFLECTIONS.md "Sky at a miss"): the sky as seen,
-// gathered from this frame's sky pixels into a 128 x 128 hemi-octahedral map (ReflectionsSkyPano.frag), kept for the directions off
-// screen. Outdoors, Vulkan passes only. Started over after a frame without it (indoors, a load, a menu) or a camera cut. The passes
-// after it this frame read it on t_cloudSky (material2.y 2).
-void ReflectionsEffect::RenderSkyPano(IDirect3DDevice9* Device) {
-	panoReady = false;
-	if (!Settings.RtSkyPanorama || panoFailed || !TheShaderManager->GameState.isExterior || ExtFailed || !RtPassesWanted()) return;
-	if (!pano[0]) {
-		for (int i = 0; i < 2; i++)
-			if (FAILED(Device->CreateTexture(128, 128, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &pano[i], NULL)) ||
-				FAILED(pano[i]->GetSurfaceLevel(0, &panoSurface[i]))) {
-				Logger::Log("UNOFFICIAL Reflections: the sky panorama could not be created; SkyPanorama is off.");
-				panoFailed = true;
-				return;
-			}
-	}
-	const UINT now = TheFrameRateManager->FrameNumber;
-	const bool reset = panoFrame == 0 || panoFrame + 1 != now || TheShaderManager->GameState.isCameraCut;
-	const int write = panoIndex ^ 1;
-	const D3DXVECTOR4 cube = Constants.Cube;
-	Constants.Cube = D3DXVECTOR4(0.0f, 128.0f, 0.0f, reset ? 1.0f : 0.0f);
-	panoDrawing = true;
-	Device->SetRenderTarget(0, panoSurface[write]);
-	const bool drawn = ExtRender(Device, panoSurface[write], panoSurface[write], 10, false, panoSurface[write]);
-	panoDrawing = false;
-	Constants.Cube = cube;
-	if (!drawn) return;
-	panoIndex = write;
-	panoFrame = now;
-	panoReady = true;
-	static bool logged = false;
-	if (!logged) { logged = true; Logger::Log("UNOFFICIAL Reflections: the sky panorama runs (SkyPanorama): RT misses take the sky as seen."); }
 }
 
 // The cube is kept up whenever CubeMap is on (and it exists), floors reflecting or not: metal and the env maps read it too
@@ -1391,17 +764,12 @@ namespace {
 		{ 1, 23, NVR_EXT_BIND_SAMPLED_IMAGE, 22, NVR_EXT_VIEW_2D,   FALSE, 0 },	// UNOFFICIAL 2026-10-29 TESR_GlassMask (index 20: after the samplers)
 		{ 1, 24, NVR_EXT_BIND_SAMPLED_IMAGE, 23, NVR_EXT_VIEW_2D,   FALSE, 0 },	// UNOFFICIAL 2026-10-30 TESR_MaterialBuffer (index 21)
 		{ 1, 25, NVR_EXT_BIND_SAMPLED_IMAGE, 24, NVR_EXT_VIEW_2D,   FALSE, 0 },	// UNOFFICIAL 2026-10-30 TESR_CloudSkyProbe (index 22)
-		{ 1, 27, NVR_EXT_BIND_SAMPLED_IMAGE, 26, NVR_EXT_VIEW_2D,   FALSE, 0 },	// UNOFFICIAL 2026-11-09 TESR_WeaponMask (index 23; binding 26 / slot 25 are the RT passes' Rt.Bounce)
+		{ 1, 27, NVR_EXT_BIND_SAMPLED_IMAGE, 26, NVR_EXT_VIEW_2D,   FALSE, 0 },	// UNOFFICIAL 2026-11-09 TESR_WeaponMask (index 23)
 	};
 	const UINT ReflTextureCount = 16;
-	const UINT RtUniformSlot = 2;
-	const UINT RtBounceSlot = 25;	// UNOFFICIAL 2026-11-07 (perf-reflfix) Rt.Bounce (set 1, binding 26; slots 22-24 are taken)
 	const UINT ReflAlbedoSlot = 27;	// 2026-11-19 TESR_AlbedoBuffer (set 1, binding 28, ReflectionsComposite.frag)
 	const UINT ReflCapNormSlot = 28;// 2026-11-19 CapturedNormals::Texture COLOR3 (set 1, binding 29, ReflectionsComposite.frag)
 	const UINT ReflWorldCubeSlot = 29;	// 2026-11-24 TESR_ReflectionsWorldCube (set 1, binding 30, ReflectionsCapture.frag)
-	const NVR_EXT_BINDING_DESC ReflRtUniformBinding = { 2, 1, NVR_EXT_BIND_UNIFORM_BUFFER, RtUniformSlot, NVR_EXT_VIEW_2D, FALSE, 0 };
-	struct ReflRtUniforms { D3DXVECTOR4 rt, rt2, sunDir, sunColor, rt3, rt4, lamps[24], rt5, sunAmbient; };	// ReflectionsRT.glsl RtConstants (std140)
-	ReflRtUniforms RtUploaded;
 
 	IDirect3DBaseTexture9* SlotTexture(const char* name) {
 		std::string slotName = name;
@@ -1420,7 +788,7 @@ void ReflectionsEffect::Render(IDirect3DDevice9* Device, IDirect3DSurface9* Targ
 	// (EffectRecord::ExtFullScreen sets the sub-rect viewport, and ReflectionsComposite.frag / Capture maps uv via screenToRect).
 	if ((techniqueIndex == 0 || techniqueIndex == 5 || techniqueIndex == 6) && RenderRect::Active()) {
 		if (!Enabled || !Effect || !ShouldRender()) { NoteSkip(); return; }
-		const bool extOk = techniqueIndex == 0 ? RtPassesWanted() : (DxvkCompute::PassesOnRect() && !DxvkCompute::KeptOnD3D9(Name));
+		const bool extOk = techniqueIndex == 0 ? (TheSettingManager->SettingsMain.Main.NvrDxvkPasses && DxvkCompute::Available()) : (DxvkCompute::PassesOnRect() && !DxvkCompute::KeptOnD3D9(Name));
 		if (!ExtFailed && extOk && !Sm6Covers(techniqueIndex) && ExtRender(Device, Target, Rendered, techniqueIndex, ClearTarget, Source)) {
 			ClearPassTextures();
 			return;
@@ -1430,41 +798,13 @@ void ReflectionsEffect::Render(IDirect3DDevice9* Device, IDirect3DSurface9* Targ
 }
 
 bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget, IDirect3DSurface9* RenderedSurface, UINT techniqueIndex, bool ClearRenderTarget, IDirect3DSurface9* SourceBuffer) {
-	// (8, 9: UNOFFICIAL 2026-10-28 RT reflections, RayGen and Resolve, drawn only from RtTrace: no D3D9 technique behind them.)
-	// (10: UNOFFICIAL 2026-10-31 the sky panorama, drawn only from RenderSkyPano.)
-	if (techniqueIndex > 10 || (techniqueIndex == 10 && !panoDrawing) || ClearRenderTarget || (techniqueIndex == 7 && !ReflMaterial::CompiledIn())) return false;
-	const bool rtPass = techniqueIndex == 8 || techniqueIndex == 9;
+	if (techniqueIndex > 7 || ClearRenderTarget || (techniqueIndex == 7 && !ReflMaterial::CompiledIn())) return false;
 	static const char* const spvNames[8] = { "ReflectionsComposite", "ReflectionsTrace", "ReflectionsBlur", "ReflectionsTemporal", "ReflectionsBlur",
 		"ReflectionsCapture", "ReflectionsFilter", "ReflectionsMaterial" };
-	ExtPass& pass = techniqueIndex == 10 ? extPanoPass : rtPass ? extRtPasses[techniqueIndex - 8] :
-		extPasses[techniqueIndex == 4 ? 2 : techniqueIndex];
+	ExtPass& pass = extPasses[techniqueIndex == 4 ? 2 : techniqueIndex];
 	if (!pass.Tried) {
 		pass.Tried = true;
-		if (techniqueIndex == 10) {	// UNOFFICIAL 2026-10-31 SkyPanorama (a refusal must not turn the other Vulkan passes off)
-			if (DxvkCompute::HasSpirv("ReflectionsSkyPano"))
-				pass.Pipeline = DxvkCompute::CreateGraphicsPipeline("ReflectionsSkyPano", ReflBindings, _countof(ReflBindings), sizeof(ReflPush), true, 1, NVR_EXT_BLEND_NONE, false);
-			if (!pass.Pipeline) {
-				panoFailed = true;
-				Logger::Log("UNOFFICIAL Reflections: the sky panorama pass could not be set up; SkyPanorama is off.");
-			}
-		}
-		else if (rtPass) {
-			// UNOFFICIAL 2026-10-28: the same bindings + RtConstants + RayGen's outputs and the helper's hits (both passes declare all).
-			static const char* const rtNames[2] = { "ReflectionsRayGen", "ReflectionsRTResolve" };
-			NVR_EXT_BINDING_DESC bindings[_countof(ReflBindings) + 8];
-			memcpy(bindings, ReflBindings, sizeof(ReflBindings));
-			bindings[_countof(ReflBindings)] = ReflRtUniformBinding;
-			for (UINT i = 0; i < 6; i++) bindings[_countof(ReflBindings) + 1 + i] = { 1, 17 + i, NVR_EXT_BIND_SAMPLED_IMAGE, ReflTextureCount + i, NVR_EXT_VIEW_2D, FALSE, 0 };
-			bindings[_countof(ReflBindings) + 7] = { 1, 26, NVR_EXT_BIND_SAMPLED_IMAGE, RtBounceSlot, NVR_EXT_VIEW_2D, FALSE, 0 };
-			if (DxvkCompute::HasSpirv(rtNames[techniqueIndex - 8]))
-				pass.Pipeline = DxvkCompute::CreateGraphicsPipeline(rtNames[techniqueIndex - 8], bindings, _countof(bindings), sizeof(ReflPush), true,
-					techniqueIndex == 8 ? 4 : 2, NVR_EXT_BLEND_NONE, false);
-			if (!pass.Pipeline) {
-				rtTraceFailed = true;
-				Logger::Log("UNOFFICIAL Reflections: the RT pass %s could not be set up; the normal trace is used.", rtNames[techniqueIndex - 8]);
-			}
-		}
-		else if (techniqueIndex == 0) {
+		if (techniqueIndex == 0) {
 			// 2026-11-19 ReflectionsComposite.frag: + TESR_AlbedoBuffer (binding 28) and CapturedNormals COLOR3 (binding 29).
 			NVR_EXT_BINDING_DESC bindings[_countof(ReflBindings) + 2];
 			memcpy(bindings, ReflBindings, sizeof(ReflBindings));
@@ -1473,8 +813,8 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 			pass.Pipeline = DxvkCompute::CreateGraphicsPipeline(spvNames[0], bindings, _countof(bindings), sizeof(ReflPush), true);
 		}
 		else if (techniqueIndex == 2 || techniqueIndex == 4) {
-			// UNOFFICIAL 2026-10-29: the blur passes also declare RT reflections' hit-distance share (set 1, binding 22, image slot 21;
-			// a placeholder and push cube.w 0 on frames without RT: the blur exactly as before).
+			// UNOFFICIAL 2026-10-29: the blur passes also declare the removed RT reflections' hit-distance share (set 1, binding 22, image
+			// slot 21): a placeholder, and push cube.w 0 (the blur as without RT).
 			NVR_EXT_BINDING_DESC bindings[_countof(ReflBindings) + 1];
 			memcpy(bindings, ReflBindings, sizeof(ReflBindings));
 			bindings[_countof(ReflBindings)] = { 1, 22, NVR_EXT_BIND_SAMPLED_IMAGE, ReflTextureCount + 5, NVR_EXT_VIEW_2D, FALSE, 0 };
@@ -1526,7 +866,7 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		extSkyTexture ? extSkyTexture : depth, materialBound ? Textures.MaterialTexture : depth };
 	// A pass never reads its own target.
 	switch (techniqueIndex) {
-		case 1: case 8: case 9: textures[4] = textures[6] = depth; break;	// Trace (RT: RayGen, Resolve) -> Trace (Temporal on) or Temp
+		case 1: textures[4] = textures[6] = depth; break;	// Trace -> Trace (Temporal on) or Temp
 		case 2: textures[4] = depth; break;					// Blur X -> Trace
 		case 3: textures[6] = depth;						// Temporal -> Temp
 			if (ObjectMotion::Ready()) textures[11] = ObjectMotion::Texture;	// UNOFFICIAL 2026-10-29 ObjectMotion (push.pass 2 below)
@@ -1543,7 +883,6 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 			textures[14] = textures[15] = depth;
 			break;
 		case 7: textures[15] = depth; break;				// MaterialCapture -> the material buffer
-		case 10: textures[4] = pano[panoIndex]; break;		// UNOFFICIAL 2026-10-31 SkyPanorama: t_trace = last frame's panorama (-> the other one)
 	}
 	for (UINT i = 0; i < ReflTextureCount; i++) if (!textures[i]) return false;
 
@@ -1573,10 +912,6 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	uniforms.cameraData = *cameraData;
 	uniforms.cameraPosition = *cameraPosition;
 	uniforms.sky = extSky;
-	// UNOFFICIAL 2026-10-31 RT water: z 1 = water pixels reflect with RT rays this frame (RayGen casts, the composite leaves them to
-	// the water shaders), w their roughness (Reflections.glsl Reflectivity).
-	uniforms.sky.z = waterFrame && RtWanted() ? (Settings.RtWaterSkipPlanar ? 2.0f : 1.0f) : 0.0f;	// (2026-11-05: 2 = the planar pass is skipped)
-	uniforms.sky.w = Settings.RtWaterRoughness;
 	uniforms.flags = D3DXVECTOR4(ReflMaterial::CompiledIn() ? 1.0f : 0.0f, ReflMaterial::AddCompiledIn() ? 1.0f : 0.0f,
 		ReflMaterial::OccCompiledIn() ? 1.0f : 0.0f, materialBound ? 1.0f : 0.0f);
 	// UNOFFICIAL 2026-10-30 MaterialBufferRoughness: the material buffer (core/CapturedNormals.h, [Main.Main.Quality] MaterialBuffer) when
@@ -1607,18 +942,16 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	// bit 4 (2026-11-20) the 1st-person viewmodel was captured into the G-buffer this frame (so weapon pixels hold own material/albedo, not stale background)
 	const bool vmCaptured = CapturedNormals::VmCapturedThisFrame(TheFrameRateManager->FrameNumber);
 	uniforms.material2 = D3DXVECTOR4((matbuf && (Settings.MaterialBufferRoughness || Constants.WetFx.x > 0.5f || CapturedNormals::V2Compiled) ? 1.0f : 0.0f) +
-		(matbuf && puddleMask ? 2.0f : 0.0f) + (vmCaptured ? 4.0f : 0.0f), cloudSky ? 1.0f : 0.0f, cloudBrightness, Settings.RtWeaponMetal);	// w: WeaponMetal (2026-10-30)
-	// UNOFFICIAL 2026-10-31 SkyPanorama: the passes after it this frame read the panorama on t_cloudSky (y 2); its own pass reads the probe.
+		(matbuf && puddleMask ? 2.0f : 0.0f) + (vmCaptured ? 4.0f : 0.0f), cloudSky ? 1.0f : 0.0f, cloudBrightness, Settings.WeaponMetal);	// w: WeaponMetal (2026-10-30)
 	IDirect3DBaseTexture9* skySlot = cloudSky;
-	if (panoReady && techniqueIndex != 10) { skySlot = pano[panoIndex]; uniforms.material2.y = 2.0f; }
-	// UNOFFICIAL 2026-10-30/2026-11-24 weapon reflections: in a frame either the RT trace or non-RT Vulkan trace handles weapons.
+	// UNOFFICIAL 2026-10-30/2026-11-24 weapon reflections: the Vulkan trace handles the weapon.
 	const bool weaponOn = weaponFrame;
 	// UNOFFICIAL 2026-11-09 WeaponMask (core/WeaponMask.h): x 2 = this frame's first-person pass left the weapon's own pixels in TESR_WeaponMask, so the
 	// hands and arms do not reflect (Reflections.glsl WeaponAt); 1 = the whole first-person model (WeaponHands on, or no mask this frame)
 	IDirect3DTexture9* weaponMask = weaponOn && WeaponMask::Wanted && WeaponMask::ReadyThisFrame() ? WeaponMask::Texture : nullptr;
-	uniforms.weapon = D3DXVECTOR4(weaponOn ? (weaponMask ? 2.0f : 1.0f) : 0.0f, WeaponFovScale(), Settings.RtWeapon * (TheShaderManager->GameState.isExterior ? Settings.ReflectivityExterior : Settings.ReflectivityInterior),
-		Settings.RtWeaponRoughness);
-	// UNOFFICIAL 2026-11-03 RT reflections at RenderScale < 1: in a rect frame the passes drawn here (RayGen, Resolve, the panorama)
+	uniforms.weapon = D3DXVECTOR4(weaponOn ? (weaponMask ? 2.0f : 1.0f) : 0.0f, WeaponFovScale(), Settings.Weapon * (TheShaderManager->GameState.isExterior ? Settings.ReflectivityExterior : Settings.ReflectivityInterior),
+		Settings.WeaponRoughness);
+	// UNOFFICIAL 2026-11-03 RenderScale < 1: in a rect frame the passes drawn here
 	// keep to its top-left part, as the .fx's techniques do with TESR_RenderScale.
 	uniforms.renderScale = RenderRect::Active() ? D3DXVECTOR4(RenderRect::ScaleX, RenderRect::ScaleY, 1.0f / RenderRect::ScaleX, 1.0f / RenderRect::ScaleY) :
 		D3DXVECTOR4(1.0f, 1.0f, 1.0f, 1.0f);
@@ -1644,10 +977,10 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		if (D3DXVec3Length(&toSun) > 1.0e-4f) D3DXVec3Normalize(&toSun, &toSun);
 		const float clearcoat = (TheShaderManager && TheShaderManager->Shaders.PBR) ? TheShaderManager->Shaders.PBR->MetalSettings.Clearcoat : 0.0f;
 		const float pearlescence = (TheShaderManager && TheShaderManager->Shaders.PBR) ? TheShaderManager->Shaders.PBR->MetalSettings.Pearlescence : 0.0f;
-		uniforms.mirrorLamp = D3DXVECTOR4(1.0f - Settings.MirrorLampHighlight, 12.0f, RtSunAmount() > 0.0f ? 1.0f : 0.0f, clearcoat);
+		uniforms.mirrorLamp = D3DXVECTOR4(1.0f - Settings.MirrorLampHighlight, 12.0f, TheShaderManager->GameState.isExterior && TheShaderManager->ShaderConst.SunDir.z > 0.0f && TheShaderManager->ShaderConst.SunAmount.x > 0.0f ? 1.0f : 0.0f, clearcoat);
 		uniforms.sunDirection = D3DXVECTOR4(toSun.x, toSun.y, toSun.z, pearlescence);
 	}
-	// 2026-11-08 Puddles: the puddles' field, so the SSR and RT reflections mirror them (zero: off).
+	// 2026-11-08 Puddles: the puddles' field, so the reflections mirror them (zero: off).
 	if (PuddlesShaders* puddles = TheShaderManager->Shaders.Puddles) puddles->ReflectionData(uniforms.puddle, uniforms.puddle2);
 	// 2026-11-19 WetnessEffects consolidation + AlbedoBuffer/GBufferV2 F0 parity
 	IDirect3DBaseTexture9* albedoTex = CapturedNormals::AlbedoTexture && CapturedNormals::AlbedoData.x > 0.5f ?
@@ -1672,7 +1005,7 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		ReflUploaded = uniforms;
 	}
 
-	NVR_EXT_RESOURCE_BINDING resources[_countof(ReflBindings) + 8] = {};	// (2026-11-07 perf-reflfix: + Rt.Bounce / Composite Albedo + CapNorm)
+	NVR_EXT_RESOURCE_BINDING resources[_countof(ReflBindings) + 8] = {};	// (+ the composite's Albedo and CapNorm, the capture's world cube)
 	for (UINT i = 0; i < ReflTextureCount; i++) {
 		resources[i].Slot = i; resources[i].Type = NVR_EXT_BIND_SAMPLED_IMAGE; resources[i].pResource = textures[i];
 	}
@@ -1684,7 +1017,7 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	IDirect3DTexture9* glass = GlassMask::ThisFrame();
 	resources[20].Slot = 22; resources[20].Type = NVR_EXT_BIND_SAMPLED_IMAGE; resources[20].pResource = glass ? (IUnknown*)glass : (IUnknown*)depth;
 	resources[21].Slot = 23; resources[21].Type = NVR_EXT_BIND_SAMPLED_IMAGE; resources[21].pResource = matbuf ? (IUnknown*)matbuf : (IUnknown*)depth;	// UNOFFICIAL 2026-10-30
-	resources[22].Slot = 24; resources[22].Type = NVR_EXT_BIND_SAMPLED_IMAGE; resources[22].pResource = skySlot ? (IUnknown*)skySlot : (IUnknown*)depth;	// UNOFFICIAL 2026-10-30 (2026-10-31: or the panorama)
+	resources[22].Slot = 24; resources[22].Type = NVR_EXT_BIND_SAMPLED_IMAGE; resources[22].pResource = skySlot ? (IUnknown*)skySlot : (IUnknown*)depth;	// UNOFFICIAL 2026-10-30
 	resources[23].Slot = 26; resources[23].Type = NVR_EXT_BIND_SAMPLED_IMAGE; resources[23].pResource = weaponMask ? (IUnknown*)weaponMask : (IUnknown*)depth;	// UNOFFICIAL 2026-11-09 TESR_WeaponMask
 	UINT resourceCount = _countof(ReflBindings);
 	if (techniqueIndex == 0) {
@@ -1700,172 +1033,19 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		resources[resourceCount].pResource = Cubes.World ? (IUnknown*)Cubes.World : (IUnknown*)Cubes.Capture[captureIndex];
 		resourceCount++;
 	}
-	if (rtPass) {
-		// UNOFFICIAL 2026-10-28 RT reflections: the RtConstants block (ReflectionsRT.glsl) and the RT images (RayGen: placeholders).
-		const ShaderConstants& sc = TheShaderManager->ShaderConst;
-		PBRShaders* pbr = TheShaderManager->Shaders.PBR;
-		const float G = pbr ? (std::max)(pbr->Constants.Linear.x, 1.0f) : 2.2f;
-		const float linLight = pbr ? pbr->Constants.LinearScales.x : 1.0f;
-		const float linAmb = pbr ? pbr->Constants.LinearScales.y : 1.0f;
-		const float linSky = TheShaderManager->GameState.isExterior ? (pbr ? pbr->Constants.LinearScales.z : 1.0f) : 0.0f;
-		ReflRtUniforms rtu = {};
-		const int rtView = (Settings.RtDebugView == 0 && Settings.RtRaysOnly) ? 3 : Settings.RtDebugView;
-		rtu.rt = D3DXVECTOR4(rtRays ? 1.0f : 0.0f, Settings.RtMaxRoughness, Settings.RtDistance, (float)rtView);
-		rtu.rt2 = D3DXVECTOR4(Settings.RtScreenTolerance, Settings.RtEstimate, RtSunAmount(), 0.0f);
-		rtu.sunDir = sc.SunDir;
-		rtu.sunColor = D3DXVECTOR4(powf((std::max)(sc.sunColor.x, 0.0f), G) * linLight,
-			powf((std::max)(sc.sunColor.y, 0.0f), G) * linLight,
-			powf((std::max)(sc.sunColor.z, 0.0f), G) * linLight, sc.sunColor.w);
-		rtu.rt2.w = (float)RtLampCount;	// UNOFFICIAL 2026-10-29: the lamps at the hits
-		rtu.rt3 = D3DXVECTOR4(Settings.RtVndf ? 1.0f : 0.0f, Settings.RtRoughShare, Settings.RtContactSpread, Settings.RtGlowBrightness);
-		rtu.rt4 = D3DXVECTOR4(Settings.RtHitAmbientGrid ? 1.0f : 0.0f, Settings.RtRayReuse ? 1.0f : 0.0f, Settings.RtReuseRoughness, Settings.RtShadeOffscreen ? 1.0f : 0.0f);
-		memcpy(rtu.lamps, RtLampData, sizeof(RtLampData));
-		rtu.rt5 = D3DXVECTOR4(rtDenoiseFrame ? 1.0f : 0.0f, (float)(RtFlashIndex + 1), RtFlashCode, mirrorJitterCode);
-		const D3DXVECTOR4* amb = Registered("TESR_SunAmbient");
-		if (amb) {
-			rtu.sunAmbient = D3DXVECTOR4(powf((std::max)(amb->x, 0.0f), G) * linAmb,
-				powf((std::max)(amb->y, 0.0f), G) * linAmb,
-				powf((std::max)(amb->z, 0.0f), G) * linAmb, linSky);
-		}
-		else rtu.sunAmbient = D3DXVECTOR4(0.0f, 0.0f, 0.0f, linSky);
-		ID3D9NvrExtBuffer* rtBuffer = extRtUniforms.Buffer;
-		if (!rtBuffer || memcmp(&rtu, &RtUploaded, sizeof(rtu))) {
-			rtBuffer = ExtUniforms(extRtUniforms, &rtu, sizeof(rtu));
-			if (!rtBuffer) return false;
-			RtUploaded = rtu;
-		}
-		resources[resourceCount].Slot = RtUniformSlot; resources[resourceCount].Type = NVR_EXT_BIND_UNIFORM_BUFFER; resources[resourceCount].pResource = rtBuffer;
-		resourceCount++;
-		IDirect3DBaseTexture9* rtImages[7] = { Rt.March, Rt.Dir, Rt.Ray, Rt.Hit, Rt.Shade, Rt.MarchHit, Rt.Bounce };	// (2026-11-07 perf-reflfix: + Bounce)
-		for (UINT i = 0; i < 7; i++) {
-			if (!rtImages[i]) return false;
-			resources[resourceCount].Slot = i == 6 ? RtBounceSlot : ReflTextureCount + i; resources[resourceCount].Type = NVR_EXT_BIND_SAMPLED_IMAGE;
-			resources[resourceCount].pResource = techniqueIndex == 8 ? depth : rtImages[i];
-			resourceCount++;
-		}
-	}
 	ReflPush push = {};
 	push.cube = Constants.Cube;
 	push.pass = techniqueIndex == 4 ? 1 : (techniqueIndex == 0 && Cubes.EnvSlot) ? 1 : 0;	// Blur Y; the composite: the cube is bound
 	if (techniqueIndex == 2 || techniqueIndex == 4) {
-		// UNOFFICIAL 2026-10-29 RT reflections: the hit-distance share (Resolve drew it this frame) and the narrowest radius share.
-		const bool spread = rtResolved && Rt.Spread && Settings.RtContactSharpness < 1.0f;
+		// (the removed RT reflections' hit-distance share: the placeholder, and cube.w 0)
 		resources[resourceCount].Slot = ReflTextureCount + 5; resources[resourceCount].Type = NVR_EXT_BIND_SAMPLED_IMAGE;
-		resources[resourceCount].pResource = spread ? (IUnknown*)Rt.Spread : (IUnknown*)depth;
+		resources[resourceCount].pResource = depth;
 		resourceCount++;
-		push.cube.w = spread ? Settings.RtContactSharpness : 0.0f;
+		push.cube.w = 0.0f;
 	}
 	if (techniqueIndex == 3 && ObjectMotion::Ready()) push.pass = 2;	// UNOFFICIAL 2026-10-29 ObjectMotion: Temporal reads its buffer on t_ortho
-	if (techniqueIndex == 10) push.pass = cloudSky ? 1 : 0;	// UNOFFICIAL 2026-10-31 SkyPanorama: the cloud probe is bound for the estimate
 
 	if (techniqueIndex == 0)
 		return ExtFullScreen(Device, RenderTarget, RenderedSurface, SourceBuffer, pass.Pipeline, resources, resourceCount, &push, sizeof(push));
-	// (RayGen: its three targets, RtTrace's own; RenderTarget is the first.)
-	IDirect3DSurface9* rayGenTargets[4] = { Rt.MarchSurface, Rt.DirSurface, Rt.RaySurface, Rt.MarchHitSurface };
-	IDirect3DSurface9* resolveTargets[2] = { RenderTarget, Rt.SpreadSurface };
-	const bool drawn = techniqueIndex == 8 ? ExtDrawTo(pass.Pipeline, rayGenTargets, 4, resources, resourceCount, &push, sizeof(push), nullptr, ExtUv::ScreenQuad) :
-		techniqueIndex == 9 ? ExtDrawTo(pass.Pipeline, resolveTargets, 2, resources, resourceCount, &push, sizeof(push), nullptr, ExtUv::ScreenQuad) :
-		ExtDrawTo(pass.Pipeline, &RenderTarget, 1, resources, resourceCount, &push, sizeof(push), nullptr, ExtUv::ScreenQuad);	// FrameVS into a smaller target
-	return drawn;
-}
-
-// UNOFFICIAL 2026-11-01 (core/Diagnostics.cpp, the REPORT block: a tester saw "nothing" from RT reflections): what the RT trace did last frame
-std::string ReflectionsEffect::RtStatusText() const {
-	if (!Enabled) return "Reflections off";
-	if (!Settings.RtEnabled) return "Reflections on, RT off ([Shaders.Reflections.RT] Enabled false): the screen-space trace alone";
-	const char* why = ExtFailed ? "its Vulkan passes failed (D3D9 fallback, no RT)" : rtTraceFailed ? "an RT pass or image could not be made (logged): the normal trace" :
-		!RtPassesWanted() ? "the Vegas Shaders DXVK passes are off (NvrDxvkPasses off, or no Vegas Shaders DXVK fork): the normal trace" :
-		!RtCoreClient::Ready() && !Settings.RtSplitTest ? "the RT core is not running (no helper, or it is still starting): the normal trace" : nullptr;
-	char t[500];
-	sprintf_s(t, "Reflections on, RT on: %s | last frame: %s | frames traced with RT %u, frames the helper traced nothing %u | MaxRoughness %.2f, Distance %.0f, "
-		"ScreenTolerance %.2f, Weapon %.2f, Water %s, SplitTest %s, DebugView %d (1 shares, 2 ray hits, 3 RT alone without the screen march, 4 hit flags)",
-		why ? why : "running", rtResolved ? "the RT trace was drawn" : "the normal trace was drawn", rtTraceFrames, rtFallbackFrames, Settings.RtMaxRoughness, Settings.RtDistance,
-		Settings.RtScreenTolerance, Settings.RtWeapon, Settings.RtWater ? "on" : "off", Settings.RtSplitTest ? "on" : "off", Settings.RtDebugView);
-	return t;
-}
-
-// --- UNOFFICIAL 2026-11-07 the RT reflection denoiser (core/RtReflDenoise.h, docs/next/RT-REFLECTION-DENOISER.md) ---------------------
-// Four NVR DXVK passes on the half-size grid after Resolve: the signal (Resolve's output), RayGen's Ray image (view z, roughness),
-// Resolve's hit distance (Spread .y), the normals and ObjectMotion. Its histories live in the denoiser; the result goes into Buffer.
-namespace {
-	RtReflDenoise::Denoiser RtDenoiser;
-	bool RtDenoiserFailed = false;
-	UINT RtDenoiserFrames = 0;
-}
-void ReflectionsEffect::RtDenoiseIdle() { RtDenoiser.Restart(); }	// a frame without it: the next one starts over
-bool ReflectionsEffect::RunRtDenoiser(IDirect3DDevice9* Device, IDirect3DTexture9* signal, const D3DXMATRIX* reproject) {
-	if (RtDenoiserFailed) return false;
-	ID3D9NvrExt* ext = DxvkCompute::Extension();
-	IDirect3DBaseTexture9* normals = FdReflNormals(Device, SlotTexture("TESR_NormalsBuffer"));	// (2026-11-15 DeferredReflections)
-	ID3D9NvrExtSampler* linear = DxvkCompute::LinearClamp();
-	ID3D9NvrExtSampler* point = DxvkCompute::PointClamp();
-	if (!ext || !normals || !signal || !Rt.Ray || !Rt.Spread || !Textures.BufferSurface || !linear || !point) return false;
-	const UINT w = RtWidth(), h = RtHeight();
-	const UINT activeW = RenderRect::Active() ? (RtTraceWidth ? RtTraceWidth : RenderRect::Width(w)) : w;
-	const UINT activeH = RenderRect::Active() ? (RtTraceHeight ? RtTraceHeight : RenderRect::Height(h)) : h;
-	auto loader = [](const char* name, std::vector<char>& words) { return DxvkCompute::LoadSpirv(name, words); };
-	if (!RtDenoiser.Init(Device, ext, w, h, linear, point, loader)) {
-		RtDenoiserFailed = true;
-		Logger::Log("UNOFFICIAL Reflections: the RT reflection denoiser's images could not be made; Temporal + Blur are used.");
-		return false;
-	}
-	const D3DXMATRIX& view = TheRenderManager->viewMatrix;
-	const D3DXMATRIX& proj = TheRenderManager->projMatrix;
-	RtReflDenoise::Frame f = {};
-	if (reproject) memcpy(f.reproject, reproject, sizeof(f.reproject));	// (D3DX rows read as GLSL columns: clip = M * p, as Reflections.glsl)
-	const float fw[3] = { view._13, view._23, view._33 }, rt[3] = { view._11 / proj._11, view._21 / proj._11, view._31 / proj._11 },
-		up[3] = { view._12 / proj._22, view._22 / proj._22, view._32 / proj._22 };
-	memcpy(f.forward, fw, sizeof(fw)); memcpy(f.right, rt, sizeof(rt)); memcpy(f.up, up, sizeof(up));
-	f.farZ = 0.0f;
-	// RayGen's pixel: the grid pixel's uv - 0.5 x (one grid texel - one full-size pixel)
-	f.fullUvX = -0.5f * (Constants.Layout.x - 1.0f / TheRenderManager->width);
-	f.fullUvY = -0.5f * (Constants.Layout.y - 1.0f / TheRenderManager->height);
-	f.historyUsable = reproject != nullptr;
-	f.activeW = activeW;
-	f.activeH = activeH;
-	f.curScaleX = RenderRect::Active() ? RenderRect::ScaleX : 1.0f;
-	f.curScaleY = RenderRect::Active() ? RenderRect::ScaleY : 1.0f;
-	f.lastScaleX = lastDenoiseScaleX;
-	f.lastScaleY = lastDenoiseScaleY;
-	if (Settings.JitterFix) {
-		if (TAAEffect* taa = TheShaderManager->Effects.TAA) {
-			const D3DXVECTOR2 j = taa->DepthJitterUV();
-			f.jitterX = j.x;
-			f.jitterY = j.y;
-		}
-	}
-	f.mirrorJitterCode = mirrorJitterCode;
-	f.mirrorJitterRoughness = 0.03f;
-	f.weaponFovScale = WeaponFovScale();
-	RtReflDenoise::Settings s;
-	s.Core = Settings.RtDenoiserCore;
-	// (2026-11-07 perf-history) DenoiserHistory / DenoiserMirrorHistory are frames at 60 fps: the same seconds at this frame rate
-	const RtHistoryTime::Clock historyClock = RtDenoise::HistoryClock();
-	s.MaxSamples = RtHistoryTime::Frames(Settings.RtDenoiserHistory, historyClock);
-	s.MirrorHistory = RtHistoryTime::Frames(Settings.RtDenoiserMirrorHistory, historyClock);
-	// (2026-11-08 perf-reflfix4) MirrorJitter: mirror pixels are jittered this frame: they keep a history too (MirrorJitterHistory frames,
-	// virtual reprojection + anti-lag as glossy pixels); without it they pass through as before
-	if (mirrorJitterCode > 0.0f) { s.MirrorRoughness = 0.0f; s.MirrorHistory = RtHistoryTime::Frames(Settings.RtMirrorJitterHistory, historyClock); }
-	s.BlurRadius = Settings.RtDenoiserBlur;
-	s.AntiLag = Settings.RtDenoiserAntiLag;
-	s.ClipWeight = Settings.RtDenoiserClip;
-	s.DebugView = Settings.RtDenoiserDebugView;
-	IDirect3DBaseTexture9* motion = ObjectMotion::Ready() && ObjectMotion::Data.x > 0.0f && ObjectMotion::Texture ? (IDirect3DBaseTexture9*)ObjectMotion::Texture : nullptr;
-	IDirect3DBaseTexture9* vmMotion = ViewModelMotion::Ready() && ViewModelMotion::Texture ? (IDirect3DBaseTexture9*)ViewModelMotion::Texture : nullptr;
-	{
-		static GpuTimer timer("  Reflections RT denoiser");
-		GpuProfileScope gpu(timer, Device);
-		if (!RtDenoiser.Run(signal, Rt.Ray, Rt.Spread, normals, motion, f, s, vmMotion)) {
-			RtDenoiserFailed = true;
-			Logger::Log("UNOFFICIAL Reflections: the RT reflection denoiser's passes could not run (a shader file RtReflDenoise*.spv missing or refused); Temporal + Blur are used.");
-			return false;
-		}
-		const bool rectCopy = Settings.RtFollowRenderScale && (activeW < w || activeH < h);
-		const RECT copyRect = { 0, 0, (LONG)activeW, (LONG)activeH };
-		Device->StretchRect(RtDenoiser.ResultSurface(), rectCopy ? &copyRect : NULL, Textures.BufferSurface, rectCopy ? &copyRect : NULL, D3DTEXF_NONE);
-	}
-	if (++RtDenoiserFrames == 1)
-		Logger::Log("UNOFFICIAL Reflections: the RT reflection denoiser runs (ours, %ux%u active of %ux%u, history %.0f / %.0f near mirrors, blur %.1f, ObjectMotion %s).",
-			activeW, activeH, w, h, s.MaxSamples, s.MirrorHistory, s.BlurRadius, motion ? "yes" : "no");
-	return true;
+	return ExtDrawTo(pass.Pipeline, &RenderTarget, 1, resources, resourceCount, &push, sizeof(push), nullptr, ExtUv::ScreenQuad);	// FrameVS into a smaller target
 }

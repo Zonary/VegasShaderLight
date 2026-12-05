@@ -36,7 +36,6 @@
 // whether it runs (DeferredSun::Wanted); its Apply is called in Render.cpp's DeferredSpan, after this file's AtSpanEnd.
 #include "DeferredSun.h"
 #include "DeferredFoliage.h"	// UNOFFICIAL 2026-11-14 phase 3 foliage: its live state follows mode 2's (BeginFrame)
-#include "LateInteriors.h"	// UNOFFICIAL 2026-11-16 fast-restart (InteriorRecordCensus, log only)
 
 namespace DeferredRenderer {
 	inline const char* kSection = "Main.Main.Quality";
@@ -266,7 +265,7 @@ namespace DeferredRenderer {
 	// base pass drew with a deferred record: the lamp pass adds its light).
 	inline bool Skip(const void* passPtr, bool world) {
 		if (!Live || !world || !passPtr) return false;
-		const PointShadowForward::RenderPassView* pass = (const PointShadowForward::RenderPassView*)passPtr;
+		const GamePass::RenderPassView* pass = (const GamePass::RenderPassView*)passPtr;
 		const PassSums::Kind kind = PassSums::KindOf(pass->passEnum);
 		if (kind == PassSums::None || !Marked(pass->geometry, false)) return false;
 		// The specular choice (coordinator, 11-14: on native release defaults ~65 % of shiny texels came from a non-SPECULAR base record + the
@@ -302,7 +301,7 @@ namespace DeferredRenderer {
 	inline void BeforeDraw(const void* passPtr, bool world, IDirect3DDevice9* d) {
 		BlendedNow = false; SwappedFrom = nullptr;
 		if (!Live || !world || !passPtr || !CapturedNormals::InSpan) return;
-		const PointShadowForward::RenderPassView* pass = (const PointShadowForward::RenderPassView*)passPtr;
+		const GamePass::RenderPassView* pass = (const GamePass::RenderPassView*)passPtr;
 		if (PassSums::KindOf(pass->passEnum) != PassSums::None || (!Blended(pass->geometry) && !OutsideViewModel(pass->geometry))) return;	// (2026-11-15 + DeferredFirstPerson)
 		IDirect3DPixelShader9* bound = BoundDeferred ? TheRenderManager->renderState->GetPixelShader() : nullptr;
 		if (bound && LandHandles.count(bound)) return;	// the land's fade: deferred
@@ -314,7 +313,6 @@ namespace DeferredRenderer {
 		if (partner) {
 			partner->SetCT();
 			d->SetPixelShader(partner->ShaderHandle);
-			if (GpuTimer::Enabled && partner->PointShadowForward) InteriorRecordCensus::Swap();	// (2026-11-16 fast-restart, log only)
 		}
 		else {	// (2026-11-18 DeferredStandalone) no forward record: the game's own shader, which takes the game's constants as they are
 			auto g = DeferredLamps::ForwardOf.find(bound);
@@ -330,7 +328,7 @@ namespace DeferredRenderer {
 		const bool blended = BlendedNow;
 		BlendedNow = false;
 		if (Live && world && passPtr) {
-			const PointShadowForward::RenderPassView* pass = (const PointShadowForward::RenderPassView*)passPtr;
+			const GamePass::RenderPassView* pass = (const GamePass::RenderPassView*)passPtr;
 			if (BoundDeferred) {
 				if (PassSums::KindOf(pass->passEnum) == PassSums::None && pass->geometry && Marked(pass->geometry, true)) { *PlainOf = BoundPlain; StatMarked++; }
 			}

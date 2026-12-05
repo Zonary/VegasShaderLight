@@ -143,7 +143,7 @@ namespace LampsInOnePass {
 	// (it never does on native now). Off: the game's code back.
 	inline bool ApplyEmitOnly(bool want);	// (below ApplyGlow's tables)
 	inline void EmitAfterPass();
-	inline void EmitForPass(const PointShadowForward::RenderPassView* pass) {
+	inline void EmitForPass(const GamePass::RenderPassView* pass) {
 		EmitAfterPass();	// (a pass hook that returned before its after-draw call left a bit cleared)
 		if (!(EmitOnlyApplied || (GlowApplied && OnePassLimit::EmitExact)) || !pass || !pass->geometry) return;
 		const UInt16 e = pass->passEnum;
@@ -174,7 +174,7 @@ namespace LampsInOnePass {
 	inline unsigned GlowFrames = 0;
 
 	// Before the game sets the draw up (Render.cpp ForwardShadowsForPass).
-	inline void GlowForPass(const PointShadowForward::RenderPassView* pass) {
+	inline void GlowForPass(const GamePass::RenderPassView* pass) {
 		GlowLastTexture = nullptr;
 		if (!GlowApplied || !pass || !pass->geometry || !IsGlowOpt(pass->passEnum)) return;
 		const BSShaderProperty* property = (const BSShaderProperty*)pass->geometry->propertyState.m_spShadeProperty;
@@ -300,7 +300,7 @@ namespace LampsInOnePass {
 			return false;
 		}
 		inline bool IsOptPass(UInt16 e) { return e >= 0xC3 && e <= 0xD6; }
-		inline bool FirstLightIsLamp(UInt16 e) { return e == 0xCA || e == 0xD1; }	// PointShadowForward::FirstShaderLight
+		inline bool FirstLightIsLamp(UInt16 e) { return e == 0xCA || e == 0xD1; }	// GamePass::FirstShaderLight
 
 		// Light slots of NVR's many-lamp object shaders (ObjectTemplate.hlsl MAX_LIGHTS; src/effects/PBR.h): SLS2029/2030 (LIGHTS 9)
 		// 6, SLS2031-2033 (LIGHTS 4) 4, SLS2034-2036 (LIGHTS 4, SPECULAR) 6 with MoreLampsPerObject, else 3. 0 = unknown.

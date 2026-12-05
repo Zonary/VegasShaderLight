@@ -139,7 +139,6 @@ namespace EffectPrecompile {
 			if (file.size() <= 8) continue;
 			const std::string name = file.substr(0, file.size() - 8);	// without ".fx.hlsl"
 			if (ShelvedEffects::Name(name.c_str())) continue;	// UNOFFICIAL 2026-11-16 (release builds only; false in development builds)
-			if (name == "SunDepthFit" && TheSettingManager->GetSettingI("Shaders.ShadowsExteriors.Main", "FitToDepth") == 0) { lazySkipped++; continue; }
 			if (EffectRecord::IsLazyEligibleName(name.c_str()) && !TheSettingManager->GetMenuShaderEnabled(name.c_str())) { lazySkipped++; continue; }
 			Job* job = new Job();
 			job->Source = std::string(EffectsPath) + file;

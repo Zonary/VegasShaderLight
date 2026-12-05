@@ -1,5 +1,8 @@
 # PBR
 
+**Native D3D9 fork (2026-11-28): no shadows.** The shadow effects (ShadowsExteriors, ShadowsInteriors, SunFar, PointShadows, CloudShadows, ContactHardening) are gone from this build. ShadowContrast is never compiled in (0); the weapon reflection reads `Settings.Weapon`.
+
+
 Physically based lighting for objects and the ground: Lambert diffuse plus GGX highlights for the sun and lamps, metal, and
 optional per-texture material maps. Settings: `[Shaders.PBR.*]` (`defaults.toml` here). Shader code: `Shaders/Includes/PBR.hlsl`
 (the lighting maths), `Shaders/Includes/Object.hlsl` (material inputs), `Shaders/ObjectTemplate.hlsl` / `ParallaxTemplate.hlsl`

@@ -30,7 +30,7 @@ namespace FoldFog {
 
 	struct PassArrayView {	// BSShaderProperty::RenderPassArray
 		void* vtbl;
-		PointShadowForward::RenderPassView** base;
+		GamePass::RenderPassView** base;
 		UInt16 maxSize, size, eSize, growBy;
 		UInt32 count;	// +0x10 uiSize
 	};
@@ -71,7 +71,7 @@ namespace FoldFog {
 	// Early in the world pass hooks: true = do not draw this pass (a fog pass whose object's lit pass fogged).
 	inline bool Skip(void* passPtr, bool world) {
 		if (!On || !world || !passPtr) return false;
-		PointShadowForward::RenderPassView* pass = (PointShadowForward::RenderPassView*)passPtr;
+		GamePass::RenderPassView* pass = (GamePass::RenderPassView*)passPtr;
 		if (IsFog(pass->passEnum)) {
 			if (!Find(pass->geometry, false)) return false;
 			Skipped++;
@@ -87,8 +87,8 @@ namespace FoldFog {
 		if (!passes || !passes->base) return false;
 		for (UInt32 i = 0; i + 2 < passes->count; i++) {
 			if (passes->base[i] != pass) continue;
-			const PointShadowForward::RenderPassView* env = passes->base[i + 1];
-			const PointShadowForward::RenderPassView* fog = passes->base[i + 2];
+			const GamePass::RenderPassView* env = passes->base[i + 1];
+			const GamePass::RenderPassView* fog = passes->base[i + 2];
 			if (!env || !fog || !IsEnv(env->passEnum) || !IsFog(fog->passEnum)) return false;
 			pass->unk08 = 1;	// RenderPass::bNoFog: this pass fogs (Toggles.y kept)
 			Find(pass->geometry, true);

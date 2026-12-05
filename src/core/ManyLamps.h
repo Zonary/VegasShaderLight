@@ -1,12 +1,13 @@
 #pragma once
 #include "LinearPreDecode.h"
 #include "GpuProfiler.h"
-#include "PointShadowForward.h"
+#include "GamePass.h"	// the game's render pass record (was PointShadowForward.h)
 #include "FlashlightLamp.h"	// UNOFFICIAL 2026-11-04 (the table leaves the flashlight's game lamp out)
 #include "LampTableCore.h"	// UNOFFICIAL 2026-11-14 LampTableFast (the table's data work, shared with tests/lamp_table_bench.cpp)
 #include "LampTableThread.h"	// UNOFFICIAL 2026-11-14 LampTableThread (the binning on FrameWorker's thread, shared with the bench)
 #include "ForwardPlusHeader.h"	// UNOFFICIAL 2026-11-15 DeferredTransparents (the forward+ records' header texels; nothing while it is off)
 #include "PortalVisibility.h"	// UNOFFICIAL 2026-11-24 PortalVisibility (culls hidden-room lamps from froxel table indoors)
+#include "SettingForce.h"
 #include <unordered_map>
 
 // Ported 2026-10-28 from Conor (mrfury97)'s fork onto P84 v3 (github.com/mrfury97/NVR-Unofficial-Optimized pull request 1, branch
@@ -94,7 +95,7 @@ namespace ManyLamps {
 	// quarter), and the frame of that, so objects not drawn for a while forget them (pruned in BeginFrame).
 	struct SteadyKept { const void* lamps[6] = {}; UInt32 frame = 0; };
 	inline std::unordered_map<const void*, SteadyKept> SteadyMemory;
-	inline PointShadowForward::RenderPassView SteadyPass = {};
+	inline GamePass::RenderPassView SteadyPass = {};
 	inline ShadowSceneLight* SteadyLights[MaxLamps + 2] = {};
 	// The setting as the shaders were compiled with it (ShaderRecord::BuildDefines reads this too): startup value, DXVK and
 	// MoreLampsPerObject (the shaders' SPECULAR_LAMPS6) required.
@@ -138,26 +139,17 @@ namespace ManyLamps {
 		return StandaloneWanted != 0;
 	}
 	inline bool StandaloneLive = false;	// the same setting, read once a frame (BeginFrame): 0 live skips the standalone make (the CPU A/B)
-	// UNOFFICIAL 2026-10-31 TableLamps ([Shaders.ShadowsInteriors.Atlas], restart; plan stage 2b-c, rung B): two more table rows hold each
-	// lamp's shadow-atlas tile, joined from PointShadowForward::Slots after ShadowAtlas::Update, and the many-lamp loop (lamps 7-24; not
-	// ClusteredLamps' froxel lamps: X4505) multiplies a lamp that holds a tile by a 4-tap atlas lookup (LightCommon.hlsl TableLampShadow). Needs the atlas,
-	// LightCommonLamps and ManyLampsOnePass (NVR DXVK). Off: the shaders and the table as before.
-	inline int TileWanted = -1;
-	inline bool TileRowsAtStartup() {
-		if (TileWanted < 0) TileWanted = ShadersWant() && TableAtStartup() &&
-			PointShadowForward::AtlasWanted() &&
-			TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Atlas", "TableLamps") != 0;
-		return TileWanted != 0;
-	}
+	// The two shadow-tile rows (the old TableLamps / deferred lamp shadows): native D3D9 fork, 2026-11-27, no lamp shadows: the rows are
+	// still made for the deferred lamp pass, all zeros (no tile = unshadowed).
+	inline bool TileRowsAtStartup() { return false; }
 	// UNOFFICIAL 2026-10-31 DeferredLamps (core/DeferredLamps.h, [Shaders.ShadowsInteriors.Deferred] Enabled, restart): the lamp pass reads the
 	// froxel lists and the tile rows every frame, so they are made as for LampTableStandalone + TableLamps (without TABLE_LAMP_SHADOWS).
 	inline int DeferredWanted = -1;
 	inline bool DeferredAtStartup() {
 		// UNOFFICIAL 2026-11-14 full deferred renderer (core/DeferredRenderer.h): with [Main.Main.Quality] DeferredRenderer on, on any runtime
-		// (native D3D9 too): the table then comes from LampTableStandalone, the atlas from PointShadowForward::AtlasRuns; not ManyLampsOnePass.
+		// (native D3D9 too): the table then comes from LampTableStandalone; not ManyLampsOnePass. (Native D3D9 fork: no shadow atlas any more.)
 		if (DeferredWanted < 0) DeferredWanted = TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Deferred", "Enabled") != 0 &&
-			(SettingForce::Mode() > 0 || (ShadersWant() && TableAtStartup())) && PointShadowForward::AtlasRuns() &&
-			TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "Enabled") != 0;
+			(SettingForce::Mode() > 0 || (ShadersWant() && TableAtStartup()));
 		return DeferredWanted != 0;
 	}
 	inline bool TileRowsWanted() { return TileRowsAtStartup() || DeferredAtStartup(); }
@@ -418,38 +410,9 @@ namespace ManyLamps {
 		StatBuildMs += ms * ((c1.QuadPart - c0.QuadPart) + (c3.QuadPart - c2.QuadPart));	// (the check is not timed, as in place)
 	}
 
-	// UNOFFICIAL 2026-10-31 TableLamps: each table lamp's shadow-atlas tile (rows TileRow(), TileRow() + 1; zeros = no tile, unshadowed), from
-	// the slots ShadowAtlas::Update filled this frame (live slots and pool lamps alike), as PointShadowForward::SetForPass reads them for a
-	// draw's first six lamps: position and reach of the shadow map, camera-relative (GetShadowWorldPos's origin), its fade, its RT id.
+	// The tile rows (TileRow(), TileRow() + 1): zeros = no tile, unshadowed (native D3D9 fork: no lamp shadows; rows written by the caller).
 	inline void PutTiles(float* t, int pitch, const std::vector<const ShadowSceneLight*>& order) {
-		float* a = t + pitch * TileRow();
-		float* b = a + pitch;
 		TileCopy.assign(order.size() * 9, 0.0f);	// (TableLampsParity)
-		if (!PointShadowForward::Active || !PointShadowForward::AtlasTexture) return;
-		if (!DeferredAtStartup() && TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Atlas", "TableLampsLive") == 0) return;	// live A/B: no tiles, unshadowed
-		static std::unordered_map<const ShadowSceneLight*, int> slotOf;
-		slotOf.clear();
-		for (int s = 0; s < PointShadowForward::SlotCount; s++)
-			if (PointShadowForward::Slots[s].light && (PointShadowForward::Slots[s].tile[2] > 0.0f ||	// UNOFFICIAL 2026-11-06: or traced (no tile: slots 32-63)
-				(!RtLampShadows::TracedMany && RtLampShadows::TracedSlot(PointShadowForward::Slots[s].slot) >= 0.0f))) slotOf.emplace(PointShadowForward::Slots[s].light, s);
-		const D3DXVECTOR4& camera = TheRenderManager->CameraPosition;
-		for (size_t n = 0; n < order.size(); n++) {
-			auto found = slotOf.find(order[n]);
-			if (found == slotOf.end()) continue;
-			const PointShadowForward::Slot& s = PointShadowForward::Slots[found->second];
-			float* p = a + n * 8;
-			p[0] = s.tile[0]; p[1] = s.tile[1]; p[2] = s.tile[2]; p[3] = s.fade;
-			p[4] = s.position.x - camera.x; p[5] = s.position.y - camera.y; p[6] = s.position.z - camera.z; p[7] = 1.0f / s.radius;
-			const int manyId = RtLampShadows::ManyIdOf(order[n]);
-			float* c = b + n * 4;
-			c[0] = (float)s.slot;
-			c[1] = manyId >= 0 ? (float)manyId : RtLampShadows::TracedMany ? -1.0f : RtLampShadows::TracedSlot(s.slot);
-			c[2] = 0.0f; c[3] = 1.0f;
-			memcpy(&TileCopy[n * 9], p, 8 * sizeof(float));
-			TileCopy[n * 9 + 8] = (float)s.slot;
-			StatTiled++;
-			if (s.slot >= ShadowCubeMapsMax) StatTiledPool++;
-		}
 	}
 
 	inline void BuildTable() {
@@ -615,7 +578,7 @@ namespace ManyLamps {
 	}
 
 	// The object's lamps for this pass as table indices (the same choice and order as SetForPass below).
-	inline void SetForPassTable(const PointShadowForward::RenderPassView* pass) {
+	inline void SetForPassTable(const GamePass::RenderPassView* pass) {
 		// UNOFFICIAL 2026-10-30 ClusteredLamps: made again at the frame's first world draw (a discarding lock: earlier draws keep theirs)
 		if (TableFrame != FrameId || (WorldBuild() && WorldDraw && ListsFrame != FrameId)) BuildTable();
 		if (TableFailed) return;
@@ -699,7 +662,7 @@ namespace ManyLamps {
 	}
 
 	// The object's lamps for this pass into the block.
-	inline void SetForPass(const PointShadowForward::RenderPassView* pass) {
+	inline void SetForPass(const GamePass::RenderPassView* pass) {
 		if (TableMode()) { SetForPassTable(pass); return; }	// UNOFFICIAL 2026-10-29 LightCommonLamps
 		int count = 0;
 		const bool linear = LinearCompiled && LinearPreDecode::Gamma > 1.0f;	// as LinColor: decoded only above gamma 1
@@ -748,11 +711,8 @@ namespace ManyLamps {
 	// (SteadyLampShadows, see above SteadyShadows.) The ranking uses only what stays put: the lamp's colour x its reach x how far into that
 	// reach the object's bound is (not the dimmer or the LOD fade, which change from frame to frame). Lamps with a cube map this frame come
 	// first, ties by position; nulls and lamps that are not point lights keep their key -1 (last).
-	inline bool HasShadowMap(const ShadowSceneLight* light) {
-		for (int s = 0; s < PointShadowForward::SlotCount; s++) if (PointShadowForward::Slots[s].light == light) return true;
-		return false;
-	}
-	inline const PointShadowForward::RenderPassView* Steady(const PointShadowForward::RenderPassView* pass) {
+	inline bool HasShadowMap(const ShadowSceneLight* light) { return false; }	// (native D3D9 fork: no lamp has a cube map)
+	inline const GamePass::RenderPassView* Steady(const GamePass::RenderPassView* pass) {
 		if (!SteadyShadows || !Active() || !pass || !pass->lights || !pass->geometry || !IsOptPass(pass->passEnum) ||
 			pass->maxLights <= pass->numLights || pass->numLights < 2 || pass->numLights > MaxLamps + 1) return pass;
 		NiGeometry* geometry = pass->geometry;
@@ -833,7 +793,7 @@ namespace ManyLamps {
 
 	// Before every object's draw (Render.cpp), and when the game binds a pass's shaders (SetShadersHook, BSBatchRenderer::BeginPass: the run's
 	// first object, from BSShaderManager::pCurrentRenderPass).
-	inline void ForPass(const PointShadowForward::RenderPassView* pass, bool firstPerson, bool world = false) {
+	inline void ForPass(const GamePass::RenderPassView* pass, bool firstPerson, bool world = false) {
 		// UNOFFICIAL 2026-10-31 LampTableStandalone: the frame's first world draw makes the table, whatever is bound (any runtime)
 		if (world && ListsFrame != FrameId && !TableFailed && StandaloneLive && !firstPerson) { WorldDraw = true; BuildTable(); }
 		if (!Bound || !Active()) return;
@@ -846,7 +806,7 @@ namespace ManyLamps {
 		if (!Bound) return;
 		FirstPerson = firstPerson;
 		WorldDraw = world;
-		const PointShadowForward::RenderPassView* pass = Steady(*(const PointShadowForward::RenderPassView* const*)0x011F91E0);	// (2026-10-31 SteadyLampShadows)
+		const GamePass::RenderPassView* pass = Steady(*(const GamePass::RenderPassView* const*)0x011F91E0);	// (2026-10-31 SteadyLampShadows)
 		if (pass && (pass != LastPass || LastFrame != FrameId || pass == &SteadyPass)) SetForPass(pass);
 	}
 
@@ -867,15 +827,13 @@ namespace ManyLamps {
 	// a many-lamp draw, the lamp's row in the table's tile rows against the shadow constants the draw itself got (c174-c179: camera-relative
 	// position, 1 / radius; c182-c187: tile u, v, span, fade). Equal = lamps 7-24 read exactly the inputs the first six read (any difference
 	// in the picture is the filter); not equal = a join fault, by field. Reads the device's constants back: only while the test is on.
-	inline void ParityCheck(const PointShadowForward::RenderPassView* pass, bool world) {
+	inline void ParityCheck(const GamePass::RenderPassView* pass, bool world) {
 		if (!world || !Bound || !TileRowsAtStartup() || !pass || !pass->lights || TileCopy.empty()) return;
-		if (TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Atlas", "TableLampsParity") == 0 ||
-			TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Atlas", "TableLampsLive") == 0) return;
 		float light[6][4], tint[6][4];
 		IDirect3DDevice9* d = TheRenderManager->device;
 		if (FAILED(d->GetPixelShaderConstantF(174, &light[0][0], 6)) || FAILED(d->GetPixelShaderConstantF(182, &tint[0][0], 6))) return;
 		ParityDraws++;
-		const int first = PointShadowForward::FirstShaderLight(pass);
+		const int first = GamePass::FirstShaderLight(pass);
 		const int count = (std::min)((int)pass->numLights - first, 6);
 		for (int k = 0; k < count; k++) {
 			const ShadowSceneLight* l = pass->lights[first + k];
@@ -904,7 +862,7 @@ namespace ManyLamps {
 
 	// After a draw with one of our shaders (Render.cpp): for first-person draws, the game's own lamp 1 (c19, object space with its
 	// kLightingOffset) back to world space, minus the lamp's world position, is the offset for the next first-person draw.
-	inline void AfterDraw(const PointShadowForward::RenderPassView* pass) {
+	inline void AfterDraw(const GamePass::RenderPassView* pass) {
 		if (!FirstPerson || !Bound || !Active() || !pass) return;
 		if (pass != LastPass && !(LastPass == &SteadyPass && SteadyPass.geometry == pass->geometry)) return;	// (SteadyLampShadows: c19 is still the game's own lamp 1)
 		if (pass->numLights < 2 || !pass->lights || !pass->lights[1] || !pass->lights[1]->sourceLight) return;
@@ -923,7 +881,7 @@ namespace ManyLamps {
 	inline void BeginFrame(bool restoreHooked) {
 		FinishTable();	// UNOFFICIAL 2026-11-14 LampTableThread (Render.cpp finishes it at the end of the render call; this is the backstop)
 		FrameId++;
-		SteadyShadows = TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "SteadyLampShadows") != 0;	// UNOFFICIAL 2026-10-31
+		SteadyShadows = true;	// UNOFFICIAL 2026-10-31 (was [Shaders.ShadowsInteriors.Forward] SteadyLampShadows, on by default; the section went with the shadows)
 		if ((FrameId & 255) == 0 || !SteadyShadows) {	// objects not drawn for a while (or the setting off): their kept lamps forgotten
 			if (!SteadyShadows) SteadyMemory.clear();
 			else for (auto it = SteadyMemory.begin(); it != SteadyMemory.end();) it = FrameId - it->second.frame > 64 ? SteadyMemory.erase(it) : std::next(it);

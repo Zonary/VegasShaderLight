@@ -254,8 +254,7 @@ void SandstormEffect::UpdateConstants() {
 	}
 
 	// The streaks keep out of the lee of walls and rocks by NVR's top-down depth map, asked for while they show.
-	ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
-	bool cover = shadows && shadows->Enabled && Intensity > 0.0f && Settings.StreakStrength > 0.0f;
+	bool cover = TheShaderManager->Ortho && Intensity > 0.0f && Settings.StreakStrength > 0.0f;	// (the ortho map no longer needs the sun shadows on)
 	if (cover) TheShaderManager->orthoRequired = true;
 	Constants.Cover = D3DXVECTOR4(cover ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
 }
@@ -320,7 +319,7 @@ bool SandstormEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* Ren
 	static const char* const SpvNames[7] = { "SandstormReference", "SandstormGridDust", "SandstormGridRow", "SandstormGridCarry",
 		"SandstormStreaks", "SandstormComposite", "SandstormGlow" };
 	IDirect3DTexture9* depth = TheShaderManager->Effects.CombineDepth ? TheShaderManager->Effects.CombineDepth->Textures.CombinedDepthTexture : nullptr;
-	IDirect3DTexture9* atlas = TheShaderManager->Effects.ShadowsExteriors ? TheShaderManager->Effects.ShadowsExteriors->ShadowAtlasTexture : nullptr;
+	IDirect3DTexture9* atlas = nullptr;	// (no sun shadow atlas)
 	std::string orthoName = "TESR_OrthoMapBuffer";
 	IDirect3DBaseTexture9* ortho = TheTextureManager->GetTextureByName(orthoName);
 	IDirect3DBaseTexture9* textures[5] = {};

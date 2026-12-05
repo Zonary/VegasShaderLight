@@ -1,5 +1,8 @@
 # VolumetricFog - effect spec (rewritten 2026-11-02 for the wave-3 shader on branch claude/rw3-fog-vf)
 
+**Native D3D9 fork (2026-11-28): no shadows.** The shadow effects (ShadowsExteriors, ShadowsInteriors, SunFar, PointShadows, CloudShadows, ContactHardening) are gone from this build. The sun composite gets no SunFar factor (s13 unbound) and no sun shadow apply; the moon floor is the old NightMinDarkness default (0.65), fixed in code. Lamps are the plain nearby list (ShaderManager::GetNearbyLights, reach x LampReachMult); the shadowed batch slots are gone.
+
+
 Describes the shader in `src/hlsl/NewVegas/Effects/VolumetricFog.fx.hlsl` and its Vulkan passes `src/hlsl/NewVegas/Compute/VolumetricFog.glsl`,
 `VolumetricFogEstimate.frag`, `VolumetricFogApply.frag` (written from this spec's first version and `src/effects/VolumetricFog.cpp/.h`; no
 upstream shader code was read). Values are the shipped defaults from `resource/VegasShaders.defaults.toml` unless a code clamp

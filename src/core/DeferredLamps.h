@@ -59,7 +59,7 @@ namespace DeferredLamps {
 	inline bool RendererLive = false;
 	inline int Unshadowed = 1;
 	inline int DebugView = 0;
-	inline int Shadows = 1;
+	inline int Shadows = 0;	// (native D3D9 fork, 2026-11-27: no lamp shadows; strength 0 = every lamp lit unshadowed)
 	// UNOFFICIAL 2026-11-16 fd-batchA (docs/next/FD-BATCH-A.md), live keys of [Shaders.ShadowsInteriors.Deferred], read once a frame:
 	// JitterExact (item 7): the pass's view rays through the projection the list was drawn with, TAA's jitter included (as DeferredDepth's DDRay)
 	// LandLampModel (item 3): the land's lamps with the forward land's model, in their own pass (DeferredLamps.hlsl DL_LAND_ONLY, DLLampLand)
@@ -293,10 +293,6 @@ namespace DeferredLamps {
 
 	// Render.cpp's bind hook: a deferred record was bound (counted; the pass runs only in spans that had one).
 	inline void OnBind(IDirect3DPixelShader9* handle) {
-		if (PointShadowForward::Bound) {	// (fd-batchA item 2 diagnostic) right after SetForDraw: this bind is a forward lamp-shadow record
-			ForwardBindsFrame++;
-			if (!ForwardBinder[0] && PointShadowForward::LastPixelShaderName) strncpy_s(ForwardBinder, PointShadowForward::LastPixelShaderName, _TRUNCATE);
-		}
 		if (!Live || !handle || ForwardOf.find(handle) == ForwardOf.end()) return;
 		StatBinds++;
 		DeferredBindsThisSpan++;
@@ -334,9 +330,6 @@ namespace DeferredLamps {
 			o[n++] = { "INTERIOR_SHADOWS", "1" }; o[n++] = { "FORWARD_SHADOWS", "0" }; o[n++] = { "SUN_CROSSFADE", "0" }; o[n++] = { "CONTACT_HARDENING", "0" };
 			o[n++] = { "POINT_SHADOW_FIT", fits[0] };
 			if (LampFalloffOverride) o[n++] = { "LAMP_FALLOFF_ON", LampFalloffOverride };	// the lamp shape the Interior records were compiled with
-			// UNOFFICIAL 2026-11-14 full deferred renderer on native D3D9: the atlas is made for this pass only (PointShadowForward::AtlasRuns), so the
-			// object records' define list has no POINT_SHADOW_ATLAS: the pass reads the atlas tiles, never the cube maps
-			if (!PointShadowForward::AtlasWanted() && PointShadowForward::AtlasRuns()) o[n++] = { "POINT_SHADOW_ATLAS", "1" };
 			if (LightFreeRecords::WantedAtStartup()) o[n++] = { "FD_LIGHT_FREE", "1" };	// UNOFFICIAL 2026-11-14 DeferredSun: the keep from the lighting-free code
 			if (DeferredDistant::CompiledIn()) o[n++] = { "DL_LINEAR_DEPTH", "1" };	// UNOFFICIAL 2026-11-14 DeferredDistant: the position from the exact view z
 			if (skin) o[n++] = { "FD_SKIN", "1" };	// UNOFFICIAL 2026-11-15 DeferredSkin: the lamp pass leaves the deferred skin to the skin pass
@@ -406,44 +399,8 @@ namespace DeferredLamps {
 		return Pass != nullptr;
 	}
 
-	inline bool EnsureShadowShader() {
-		if (ShadowPass || ShadowPassFailed) return ShadowPass != nullptr;
-		{
-			// FIT 0 (the full filter), else 3: not the loop versions 1 / 2, whose X4505 retry can run for minutes (see EnsurePass)
-			// UNOFFICIAL 2026-11-15 (docs/next/FD-NATIVEFIX.md, bench batch 8): with the traced / capsule read compiled in (POINT_SHADOW_RT:
-			// CapsuleShadows on native) FIT 0 is 4,929 slots, over native's cap. Level 1 then: FIT 1 (the High/Ultra taps in a loop, the same
-			// shadows) without the RT DebugView 8 (DL_NO_RT_VIEW: its second traced lookup per lamp), 3,584 slots, no X4505 retry (2.5 s
-			// offline). Only with POINT_SHADOW_RT: without it FIT 0 is ~3,000 slots and FIT 1's retry is the slow case above. Levels 0 and FIT 3
-			// as before (same defines, same cache folders).
-			static const char* const fits[3] = { "0", "1", "3" };
-			static D3DXMACRO overrides[3][14] = {};	// (2026-11-14: + POINT_SHADOW_ATLAS on native, + FD_LIGHT_FREE, + DL_LINEAR_DEPTH; 2026-11-15 + FD_SKIN, + DL_NO_RT_VIEW)
-			ShaderTemplate tmpl = {};
-			tmpl.Name = "DeferredLamps";
-			for (int level = 0; level < 3 && !ShadowPass; level++) {
-				if (level == 1 && !RtLampShadows::CompiledIn) continue;
-				D3DXMACRO* o = overrides[level];
-				int n = 0;
-				o[n++] = { "INTERIOR_SHADOWS", "1" }; o[n++] = { "FORWARD_SHADOWS", "0" }; o[n++] = { "SUN_CROSSFADE", "0" }; o[n++] = { "CONTACT_HARDENING", "0" };
-				o[n++] = { "DL_SHADOW_PASS", "1" }; o[n++] = { "POINT_SHADOW_FIT", fits[level] };
-				if (level == 1) o[n++] = { "DL_NO_RT_VIEW", "1" };
-				if (LampFalloffOverride) o[n++] = { "LAMP_FALLOFF_ON", LampFalloffOverride };
-				if (!PointShadowForward::AtlasWanted() && PointShadowForward::AtlasRuns()) o[n++] = { "POINT_SHADOW_ATLAS", "1" };	// (2026-11-14, as above)
-				if (LightFreeRecords::WantedAtStartup()) o[n++] = { "FD_LIGHT_FREE", "1" };	// UNOFFICIAL 2026-11-14 DeferredSun: the shadow passes take the lighting-free pixels too (DL_DEFERRED_CLIP)
-				if (DeferredDistant::CompiledIn()) o[n++] = { "DL_LINEAR_DEPTH", "1" };	// UNOFFICIAL 2026-11-14 DeferredDistant (as the lamp pass)
-				if (SkinCompiledIn()) o[n++] = { "FD_SKIN", "1" };	// UNOFFICIAL 2026-11-15 DeferredSkin: the deferred skin's pixels get their shadows too
-				o[n] = { NULL, NULL };
-				static const char* const cache[3] = { "Deferred\\Shadows\\", "Deferred\\Shadows\\Fit1NoView\\", "Deferred\\Shadows\\Fit3\\" };
-				ShadowPass = (ShaderRecordPixel*)ShaderRecord::LoadShader("DeferredLampShadows.pso", NULL, tmpl, cache[level], o);
-				if (ShadowPass) Logger::Log("UNOFFICIAL DeferredLamps: the shadow passes loaded with POINT_SHADOW_FIT %s%s (lamps 0-15 of a pixel's list; the rest at the lamp pass's level)", fits[level],
-					level == 1 ? " without the RT DebugView 8 (the full filter's shadows; the FIT 0 version is too long for this GPU)" : "");
-				if (ShadowPass) EffectStatus::Level("DeferredLamps shadow passes", level == 2 ? "POINT_SHADOW_FIT 3 (the full filter did not load)" :
-					level == 1 ? "POINT_SHADOW_FIT 1 (the full filter), no RT DebugView 8" : "POINT_SHADOW_FIT 0", level < 2);	// UNOFFICIAL 2026-11-01
-			}
-			if (!ShadowPass) EffectStatus::Level("DeferredLamps shadow passes", "did not load: the lamp pass's level for every lamp", false);
-			if (!ShadowPass) { ShadowPassFailed = true; Logger::Log("[ERROR] UNOFFICIAL DeferredLamps: the shadow passes did not load: every lamp's shadow at the lamp pass's level"); return false; }
-		}
-		return true;
-	}
+	// The shadow passes (DeferredLampShadows.pso): none (native D3D9 fork, 2026-11-27: the lamp shadows were removed).
+	inline bool EnsureShadowShader() { ShadowPassFailed = true; return false; }
 	inline bool EnsureShadowPass(UINT width, UINT height) {
 		if (!EnsureShadowShader()) return false;
 		if (!VisTex[0] || VisWidth != width || VisHeight != height) {
@@ -656,25 +613,10 @@ namespace DeferredLamps {
 			copyConst(cb.skinSSS, "TESR_SkinSSS");
 		}
 
-		memcpy(cb.psParams, PointShadowForward::Params, 16);
-		if (!Shadows) cb.psParams[0] = 0.0f;
-		cb.psDebug[1] = PointShadowForward::NearFade;
-		cb.psDebug[2] = PointShadowForward::InvisibleSize;
-		cb.psDebug[3] = PointShadowForward::Quality;
-		memcpy(cb.psFocus, PointShadowForward::Magnified, 16);
-		memcpy(cb.psSoft, PointShadowForward::Soft, 16);
+		// (native D3D9 fork: no lamp shadows; the shadow parameters stay zero: strength 0, every lamp lit)
+		memset(cb.psParams, 0, sizeof(cb.psParams));
 
 		IDirect3DBaseTexture9* rtTex = ManyLamps::Table;
-		if (RtLampShadows::CompiledIn) {
-			memcpy(cb.rtReproject, RtLampShadows::Reproject, sizeof(cb.rtReproject));
-			memcpy(cb.rtParams, RtLampShadows::RtConstant, 16);
-			cb.rtParams[0] = RtLampShadows::Mode;
-			for (int k = 0; k < 4; k++) cb.rtSlot[0][k] = -1.0f;
-			cb.rtSlot[1][0] = cb.rtSlot[1][1] = -1.0f;
-			cb.rtSlot[1][2] = RtLampShadows::DebugLamp;
-			cb.rtSlot[1][3] = RtLampShadows::PackingInverse();
-			if (IDirect3DBaseTexture9* s15 = RtLampShadows::Stage15Texture()) rtTex = s15;
-		}
 
 		UINT flags = 0;
 		if (CapturedNormals::V2CompiledIn()) flags |= 1u << 0u;
@@ -682,7 +624,6 @@ namespace DeferredLamps {
 		if (SkinCompiledIn()) flags |= 1u << 2u;
 		if (SkinCompiledIn() && SkinSpecSurface) flags |= 1u << 3u;
 		if (landLive) flags |= 1u << 4u;
-		if (RtLampShadows::CompiledIn) flags |= 1u << 5u;
 		if (depthIsLinear) flags |= 1u << 6u;
 		if ((1.0 - NiDX9Renderer::GetSingleton()->m_fZClear) != 0.0) flags |= 1u << 7u;
 		const bool lampShaped = LampFalloffOverride ? (LampFalloffOverride[0] == '2') :
@@ -690,9 +631,6 @@ namespace DeferredLamps {
 		const bool lampMatch = LampFalloffOverride != nullptr || TheSettingManager->GetSettingI("Shaders.PBR.LampFalloff", "MatchEverywhere") != 0;
 		if (lampShaped) flags |= 1u << 8u;
 		if (lampMatch) flags |= 1u << 9u;
-		if (TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "SmoothEdges") != 0) flags |= 1u << 10u;
-		if (TheSettingManager->GetSettingF("Shaders.ShadowsInteriors.Forward", "MagnifiedSoftness") > 0.0f) flags |= 1u << 11u;
-		if (TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "EvenTaps") != 0) flags |= 1u << 12u;
 		const int smith = TheSettingManager->GetSettingI("Shaders.PBR.Main", "SmithCorrelated");
 		if (smith == 1) flags |= 1u << 13u;
 		else if (smith == 2) flags |= 1u << 14u;
@@ -720,7 +658,7 @@ namespace DeferredLamps {
 		ID3D9NvrExt* ext = DxvkCompute::Extension();
 		if (FAILED(ext->UpdateBuffer(ComputeUbo, 0, sizeof(cb), &cb))) return false;
 
-		IDirect3DBaseTexture9* atlasTex = PointShadowForward::AtlasTexture ? (IDirect3DBaseTexture9*)PointShadowForward::AtlasTexture : (IDirect3DBaseTexture9*)ManyLamps::Table;
+		IDirect3DBaseTexture9* atlasTex = ManyLamps::Table;	// (no shadow atlas: a bound placeholder, never read with strength 0)
 		NVR_EXT_RESOURCE_BINDING bindings[] = {
 			{ 0, NVR_EXT_BIND_SAMPLED_IMAGE,  CapturedNormals::AlbedoTexture,   0, 0, 0, FALSE },
 			{ 1, NVR_EXT_BIND_SAMPLED_IMAGE,  CapturedNormals::MaterialTexture, 0, 0, 0, FALSE },
@@ -890,31 +828,11 @@ namespace DeferredLamps {
 				if (found != TheShaderManager->ConstantsTable.end() && found->second) d->SetPixelShaderConstantF(g.reg, (const float*)found->second, 1);
 			}
 		}
-		float shadowK[10][4] = {};
-		memcpy(shadowK[0], PointShadowForward::Params, sizeof(shadowK[0]));	// c180
-		if (!Shadows) shadowK[0][0] = 0.0f;	// the Shadows test: strength 0, every lamp lit
-		shadowK[1][0] = 0.0f; shadowK[1][1] = PointShadowForward::NearFade; shadowK[1][2] = PointShadowForward::InvisibleSize; shadowK[1][3] = PointShadowForward::Quality;	// c181
-		memcpy(shadowK[8], PointShadowForward::Magnified, sizeof(shadowK[8]));	// c188
-		memcpy(shadowK[9], PointShadowForward::Soft, sizeof(shadowK[9]));	// c189
+		float shadowK[10][4] = {};	// c180-c189: the lamp shadow parameters, all zero (no lamp shadows: strength 0, every lamp lit)
 		d->SetPixelShaderConstantF(180, shadowK[0], 10);
 		const float one[4] = { 1.0f, 0.0f, 0.0f, 0.0f }, zero[4] = {};
 		d->SetPixelShaderConstantF(211, one, 1);	// NVR_SpecFade: full (no per-draw fade in the pass)
-		// UNOFFICIAL 2026-11-03 (rtfwd) RT lamp shadows: the traced result where a lamp has one (DeferredLamps.hlsl DLShadow reads each lamp's
-		// trace id from the table), as RtLampShadows::SetForPass gives the forward draws, without its upload cache (the constants are put back
-		// below); the draw slots -1 (the pass names its lamps itself). Was c215 = 0: the atlas only, so RT lamp shadows changed almost nothing
-		// indoors once the deferred pass lit most of the picture (a tester: "RT shadows don't work").
-		if (RtLampShadows::CompiledIn) {
-			float rc[7][4] = {};
-			memcpy(rc, RtLampShadows::Reproject, sizeof(RtLampShadows::Reproject));
-			memcpy(rc[4], RtLampShadows::RtConstant, sizeof(RtLampShadows::RtConstant));
-			rc[4][0] = RtLampShadows::Mode;
-			for (int k = 0; k < 4; k++) rc[5][k] = -1.0f;
-			rc[6][0] = rc[6][1] = -1.0f; rc[6][2] = RtLampShadows::DebugLamp; rc[6][3] = RtLampShadows::PackingInverse();
-			d->SetPixelShaderConstantF(206, &rc[0][0], 4);
-			d->SetPixelShaderConstantF(215, &rc[4][0], 3);
-			d->SetTexture(15, RtLampShadows::Stage15Texture());
-		}
-		else d->SetPixelShaderConstantF(215, zero, 1);	// NVR_PointShadowRT: the atlas
+		d->SetPixelShaderConstantF(215, zero, 1);	// NVR_PointShadowRT: none
 		const D3DXMATRIX& iv = TheRenderManager->InvViewMatrix;
 		const D3DXVECTOR4& cam = TheRenderManager->CameraPosition;
 		const float tanX = fabsf(TheRenderManager->InvProjMatrix._11), tanY = fabsf(TheRenderManager->InvProjMatrix._22);
@@ -972,7 +890,7 @@ namespace DeferredLamps {
 		d->SetTexture(3, ManyLamps::Table);
 		d->SetTexture(4, CapturedNormals::MaterialTexture);
 		d->SetTexture(5, CapturedNormals::Texture);
-		d->SetTexture(8, PointShadowForward::AtlasTexture ? (IDirect3DBaseTexture9*)PointShadowForward::AtlasTexture : (IDirect3DBaseTexture9*)ManyLamps::Table);
+		d->SetTexture(8, ManyLamps::Table);	// (no shadow atlas: a bound placeholder)
 		// UNOFFICIAL 2026-11-14 DeferredDistant (DL_LINEAR_DEPTH, DeferredLamps.hlsl DLViewZ): this frame's exact linear view z (DeferredDepth 2,
 		// made by DeferredDepth::AtSpanEnd just before), c10.w 1 below; else nothing on s7 and the half-float distance as before
 		const bool linearZ = DeferredDistant::CompiledIn() && DeferredDepth::LinearReady() && !Vm.on;	// (the world's view z: not the view model's)

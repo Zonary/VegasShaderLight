@@ -37,8 +37,8 @@ namespace {
 	// INI entries that always read as a fixed value, whatever the file says.
 	const ForcedIni kForcedOnRead[] = {
 		{ "iLocation X:Display", 0 }, { "iLocation Y:Display", 0 },					// window placed at the corner
-		{ "bDoCanopyShadowPass:Display", 0 }, { "bDoActorShadows:Display", 0 },		// the game's own shadows: NVR draws them
-		{ "iActorShadowCountExt:Display", 0 }, { "iActorShadowCountInt:Display", 0 },
+		// Native D3D9 fork (2026-11-28): the game's own shadows (bDoCanopyShadowPass, bDoActorShadows, iActorShadowCount*) are no longer
+		// forced off. This fork draws no shadows of its own, so the game INI decides.
 		{ "bDoHighDynamicRange:BlurShaderHDR", 1 }, { "bUseBlurShader:BlurShader", 0 },
 		{ "bUseWaterHiRes:Water", 1 }, { "bForceHighDetailReflections:Water", 0 },
 	};

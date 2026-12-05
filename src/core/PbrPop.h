@@ -375,7 +375,7 @@ namespace PbrPop {
 			return true;
 		}
 
-		inline void Note(const PointShadowForward::RenderPassView* pass, UInt8 context) {
+		inline void Note(const GamePass::RenderPassView* pass, UInt8 context) {
 			if (!Enabled || !pass || !pass->geometry || !LitProperty(pass->geometry)) return;
 			if (!Table) { Table = new (std::nothrow) Slot[kSlots]; if (!Table) { Enabled = 0; return; } }
 			unsigned h = (unsigned)(((uintptr_t)pass->geometry >> 4) * 2654435761u) & (kSlots - 1);

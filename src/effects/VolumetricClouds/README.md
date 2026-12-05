@@ -1,5 +1,8 @@
 # VolumetricClouds - notes
 
+**Native D3D9 fork (2026-11-28): no shadows.** The shadow effects (ShadowsExteriors, ShadowsInteriors, SunFar, PointShadows, CloudShadows, ContactHardening) are gone from this build. Forward cloud shadows are gone; the Shadows setting only feeds the SunFar path, which this build does not have.
+
+
 The shader's own header (`src/hlsl/NewVegas/Effects/VolumetricClouds.fx.hlsl`) describes the passes. This file holds what the header does
 not: how the composite tells sky from surface, and the game's MSAA.
 

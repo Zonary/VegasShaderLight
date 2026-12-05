@@ -166,8 +166,6 @@ void TAAEffect::UpdateSettings() {
 		RRSettings.Albedo = std::clamp(TheSettingManager->GetSettingI("Shaders.TAA.DLSS", "RRAlbedo"), 0, 2);	// 2: UNOFFICIAL 2026-10-31 the albedo buffer
 		SettingManager::Configuration::ConfigNode node;
 		RRSettings.Roughness = TheSettingManager->Config.FillNode(&node, "Shaders.TAA.DLSS", "RRRoughness") ? std::clamp(node.FloatValue, 0.0f, 1.0f) : 0.6f;
-		// UNOFFICIAL 2026-11-15 (rt-denoise-inputs, docs/next/RT-DENOISE-INPUTS.md) test only, live: PSR motion at flat path-traced mirrors (a missing key: off)
-		RRSettings.MirrorMotion = TheSettingManager->Config.FillNode(&node, "Main.Main.RayTracing", "RRMirrorMotion") && node.BoolValue;
 	}
 	if (!Enabled || !dlss) Upscaler::Dlss()->ReleaseResources();
 }

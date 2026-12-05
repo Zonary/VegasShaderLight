@@ -1,0 +1,43 @@
+[_Shaders.ShadowsExteriors.FormsOrtho]
+Activators = false                   # Whether to include objects with "Activator" flag when rendering ortho map.
+Actors = false                       # Whether to include objects with "Actors" flag when rendering ortho map.
+AlphaEnabled = false                 # Whether to take into account alpha of objects when rendering ortho map.
+Apparatus = false                    # Whether to include objects with "Apparatus" flag when rendering ortho map.
+Books = false                        # Whether to include objects with "Books" flag when rendering ortho map.
+Containers = false                   # Whether to include objects with "Containers" flag when rendering ortho map.
+Doors = false                        # Whether to include objects with "Doors" flag when rendering ortho map.
+Furniture = false                    # Whether to include objects with "Furniture" flag when rendering ortho map.
+Lod = false                          # Whether to include objects with "Lod" flag when rendering ortho map.
+MinRadius = 1.0						 # Whether to include objects with a radius of less than x pixels on the screen in the ortho map.
+Misc = true                          # Whether to include objects with misc flags when rendering ortho map.
+Statics = true                       # Whether to include objects with "Statics" flag when rendering ortho map.
+Terrain = true                       # Whether to include Terrain when rendering ortho map.
+Trees = true                         # Whether to include Trees when rendering ortho map.
+
+[_Shaders.ShadowsExteriors.ShadowMaps]
+CasterFadeMin = 0.75                 # UNOFFICIAL (2026-10-28) [0-1], live: things the game is fading (in or out with distance) cast their sun shadow only from this much of their fade on. 0.75 = as before. Found with CasterView: distant trees' leaves sit at fade 0 while drawn on screen, so they never cast, and their shadow snaps on as you come nearer. 0 = they always cast (more shadow-map draws in tree-heavy places).
+LodSkipLoaded = true				 # Distant-object LOD inside the loaded cells casts no shadow: the full objects there already do. Removes doubled shadows and ghost shadows of swapped or removed objects, and saves drawing them twice. false: the old behaviour.
+[_Shaders.ShadowsExteriors.Ortho]
+Resolution = 2						 # Resolution of the texture used to store the ortho map. 0: 128, 1: 256, 2: 512, 3: 1024, 4: 2048
+Distance = 3000                      # Distance to render ortho for. The unit is the same as the game uses for i.e. fog values.
+LimitFrequency = true				 # Limit the update frequency of the ortho map (one per four frames).
+ProbeDump = 0                        # UNOFFICIAL, development builds only: a new non-zero value writes one dump of the ortho map with the object that drew each texel (for diagnosis; does nothing in release builds).
+
+[_Shaders.ShadowsExteriors.Deferred]
+Enabled = false                      # UNOFFICIAL (2026-11-14), test only (full deferred renderer, phase 3: docs/next/FD-SUN-RESULTS.md): the DeferredSun pass. Pixels drawn by a lighting-free record (LightFreeRecords) get the sun or moon outdoors, or the cell's directional light indoors, added back in one screen pass with the objects' own light maths and their own sun shadow lookup (the cascades, contact hardening, cloud shadows; RT sun shadows' forward lookup where it is on). Needs LightFreeRecords at startup (the pass compiles then); the full deferred renderer turns it on by itself. Nothing changes while no lighting-free record draws. false = no pass.
+DebugView = 0                        # Test only (live): 1 the added sun alone, 2 its shadow, 3 the cascade (red Near, green Middle, blue Far, white Lod, black past them), 4 the fog factor (1 - fog), 5 the normal used, 6 the light model (red PBRSun, green PBRDiffuse, blue land; brighter = the normal-mapped normal), 7 the position (64-unit checker, distance in green), 8 the recorded sun share (white = the sun reaches; dark = canopy / self / micro shadow) with the recorded highlight F0 / 0.08 in blue. Written over the frame on the deferred pixels only.
+Shadows = true                       # Test only (live): false = the added sun unshadowed (to see what the shadow lookup takes).
+CanopyShadow = true                  # UNOFFICIAL (2026-11-16, live; docs/next/FD-SUN-RESULTS.md section 4): with the deferred renderer, the game's own soft shadow of tree canopies on objects under trees (and the 0.85 on tree trunks) darkens the deferred sun as it did the old forward sun. false = the sun under trees without it (the cascades' shadows only).
+ParallaxShadow = true                # UNOFFICIAL (2026-11-16, live): with the deferred renderer, parallax surfaces (rocks, walls, cobbles) keep the small shadows their height maps cast on themselves in the sun. false = without them.
+LandCrackShadow = true               # UNOFFICIAL (2026-11-16, live): with the deferred renderer, the ground keeps the small sun shadows its parallax height maps cast (the cracks), with [Shaders.Terrain.Parallax] shadows on. false = without them.
+MicroShadow = true                   # UNOFFICIAL (2026-11-16, live): with the deferred renderer, objects with _rmaos maps keep the micro-shadow of [Shaders.PBR.MicroShadow] (when that is on) in the sun. false = without it.
+AuthoredHighlight = true             # UNOFFICIAL (2026-11-16, live): with the deferred renderer, sun highlights on non-metal objects keep their authored strength (VanillaBridge, the _rmaos specular level; 0 to 0.08) instead of a fixed 0.04. false = 0.04 everywhere.
+HighlightFade = true                 # UNOFFICIAL (2026-11-16, live): with the deferred renderer, sun highlights fade out over the game's specular fade distance, as [Shaders.PBR.Main] SpecularFade did forward (worked out from each pixel's distance, not the object's). false = full highlights up to where the game drops them.
+MatchSunDisc = false                 # UNOFFICIAL (2026-11-19, live; default off 2026-11-22): with the deferred renderer outdoors by day, align surface sun lighting to the true sun disc direction (matching the sky and shadow cascades) instead of vanilla FNV's 45-degree-clamped directional light (which drops to ~25 degrees by 2 PM and under-lights flat ground). false = vanilla FNV directional light angle.
+RealSunPath = 0                      # UNOFFICIAL (2026-11-25, live): 0 = vanilla FNV overhead sun path; 1 = physical tilted sun arc (east->south->west at SunNoonElevation); 2 = seasonal tilt from game calendar date. Syncs sun disc, glare, directional light, shadow cascades, and DeferredSun.
+SunNoonElevation = 45.0              # UNOFFICIAL (2026-11-25, live): solar noon elevation angle in degrees (20..75) when RealSunPath > 0; 45 deg gives strong raking sunlight on vertical walls, fences, and cars.
+SunAzimuthOffset = 0.0               # UNOFFICIAL (2026-11-25, live): optional compass rotation offset in degrees (-180..180) for RealSunPath.
+SunSheen = 0.0                       # UNOFFICIAL (2026-11-25, live): direct-sun broad micro-rough glaze and dry backscatter sheen on sunlit matte exterior surfaces (0 = off, 0.75-1.2 = natural blazing sunlight; strictly shadow-gated and exterior-only).
+SunSheenRoughness = 0.78             # UNOFFICIAL (2026-11-25, live): micro-roughness lobe width (0.45..0.95) of SunSheen; higher values give a wider, chalkier dry sunlit glow without wet-plastic specular blobs.
+SunColorFromLight = true            # UNOFFICIAL (2026-11-24 fd-complete batch 8, docs/next/FD-COMPLETE.md, live): the deferred sun and cell light take their colour from the light itself (the game's own formula: Diff x Dimmer x LOD dimmer x sunlight dimmer under HDR outdoors), not read back from a forward draw's constants, so the deferred renderer no longer depends on the game's forward lighting. false = the read-back as before.
+

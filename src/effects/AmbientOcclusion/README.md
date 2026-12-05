@@ -1,5 +1,8 @@
 # AmbientOcclusion (with Skylighting)
 
+**Native D3D9 fork (2026-11-28): no shadows.** The shadow effects (ShadowsExteriors, ShadowsInteriors, SunFar, PointShadows, CloudShadows, ContactHardening) are gone from this build. The ortho map comes from OrthoMap (core/OrthoMap.cpp, `[Shaders.ShadowsExteriors.Ortho]`, kept for rain and sky light); there is no sun mask.
+
+
 Source of this spec: the rewritten shader (wave 3 buffers, branch claude/rw3-buffers): src/hlsl/NewVegas/Effects/AmbientOcclusion.fx.hlsl (D3D9: the legacy path, DedicatedAO, DedicatedAOFast, DedicatedGTAO, DedicatedGTAOFast, SkyVisibilityV2), and src/hlsl/NewVegas/Compute/AmbientOcclusion.glsl (the shared Vulkan header, now used by the kept RT passes). The C++ (src/effects/AmbientOcclusion.cpp) is unchanged. Written from the previous spec and the C++; the old shader was not read. The Vulkan AO passes are not rewritten yet (section 7).
 
 Skylighting is part of this effect: the sky pass, its constants and its composite live in the same file. The RT ambient occlusion path is a separate branch (section 9).

@@ -376,7 +376,7 @@ void CoverMapEffect::RenderUpdate(IDirect3DDevice9* Device, IDirect3DSurface9* R
 			const D3DXVECTOR4& sun = sm->ShaderConst.SunDir;
 			Constants.Sun = D3DXVECTOR4(sun.x, sun.y, sun.z, Saturate(sm->ShaderConst.SunAmount.x));
 			// the ortho map's light space back to camera-relative world space (its matrix is this frame's while orthoFresh)
-			const D3DXMATRIX& toLight = sm->Effects.ShadowsExteriors->ShadowMaps[ShadowsExteriorEffect::MapOrtho].ShadowCameraToLight;
+			const D3DXMATRIX& toLight = sm->Ortho->Map.ShadowCameraToLight;
 			const bool inverted = D3DXMatrixInverse(&Constants.OrthoInverse, NULL, &toLight) != NULL;
 			Constants.Shade = D3DXVECTOR4(Settings.wetShade, Settings.snowShade, (float)(camera.z - referenceZ), orthoFresh && inverted ? 1.0f : 0.0f);
 			Constants.Start = D3DXVECTOR4(startGlobal.x, startGlobal.y, startGlobal.z, 0.0f);

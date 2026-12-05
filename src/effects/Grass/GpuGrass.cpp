@@ -5,9 +5,7 @@
 #include "../../core/GpuProfiler.h"
 #include "../../core/NewGrass.h"	// the card's model (height, width, sway) and colour ramp / silhouette, read once per grass model
 #include "../../core/GrassWind.h"	// [Shaders.Grass.Wind]: the field wind's lanes and clock (the card shaders get the same)
-#include "../../core/GrassShadows.h"	// UNOFFICIAL 2026-11-04 Enabled ([Shaders.Grass.Main] CastShadows) for the flashlight casters
 #include "../../core/CapturedNormals.h"	// UNOFFICIAL 2026-11-12 grass records (EndEarly: BeforeForeignDraw)
-#include "../../core/ForwardCloudShadows.h"	// UNOFFICIAL 2026-11-17 fast-restart: the volumetric clouds' shadow on the strands (ForwardShadows on)
 
 // UNOFFICIAL 2026-10-27 GPU grass: see GpuGrass.h. Shaders: src\hlsl\NewVegas\Compute\GpuGrass* (.glsl, Cull.comp, .vert, .frag).
 
@@ -514,17 +512,7 @@ namespace {
 			f.shape3[2] = p11 > 0.0f ? 2.0f / (p11 * (float)rtDesc.Width) : 0.0f; f.shape3[3] = (std::max)(S.DetailDistance, 0.0f);
 			if (GrassWind::On) memcpy(f.lanes, GrassWind::Lanes, 16);
 			f.misc[0] = GrassWind::ClockNow; f.misc[1] = (float)BladeCapacity; f.misc[2] = (float)S.DebugView;
-			// UNOFFICIAL 2026-11-17 fast-restart: the volumetric clouds' shadow on the strands' sun with ForwardShadows on (ForwardCloudShadows::Active:
-			// the surface shaders take it and SunFar leaves it out), PlantShadows on. The map's uv was worked out at the renderer's camera: moved to
-			// the strands' eye here. Off: strength 0, SunFar shades the strands with the rest of the picture, as before.
-			if (ForwardCloudShadows::Active && ForwardCloudShadows::PlantShadows && ForwardCloudShadows::Data[3] > 0.0f) {
-				const D3DXVECTOR4& camera = TheRenderManager->CameraPosition;
-				const float sx = (float)(eye[0] - camera.x), sy = (float)(eye[1] - camera.y), sz = (float)(eye[2] - camera.z);
-				f.cloud[0] = ForwardCloudShadows::Data[0] + (sx - ForwardCloudShadows::Light[0] * sz) * ForwardCloudShadows::Data[2];
-				f.cloud[1] = ForwardCloudShadows::Data[1] + (sy - ForwardCloudShadows::Light[1] * sz) * ForwardCloudShadows::Data[2];
-				f.cloud[2] = ForwardCloudShadows::Data[2]; f.cloud[3] = ForwardCloudShadows::Data[3];
-				f.cloudLight[0] = ForwardCloudShadows::Light[0]; f.cloudLight[1] = ForwardCloudShadows::Light[1];
-			}
+			// (f.cloud: the clouds' shadow on the strands, strength 0: it went with the shadows; SunFar's old off path)
 			f.cloudLight[2] = CapturedNormals::V2Compiled ? 4.5f : 0.5f;	// (2026-11-17) the records' grass mark (GRASS23x000TMS.pso capturedPad2.g)
 			f.cloudLight[3] = 7.0f;	// and class (ground cover, the card grass's default)
 			f.look[0] = S.Variation; f.look[1] = S.TipLift; f.look[2] = S.Saturation;
@@ -655,10 +643,9 @@ namespace {
 			depth.DepthTest = TRUE;
 			depth.DepthWrite = TRUE;
 			depth.DepthCompare = compare;
-			// UNOFFICIAL 2026-11-04 the flashlight's shadow map for the fragment shader (bound always; read only while the frame block says it is
-			// there); without it at all (no ShadowsExteriors) the depth buffer stands in, never read
-			IDirect3DBaseTexture9* spotShadow = TheShaderManager->Effects.ShadowsExteriors ? TheShaderManager->Effects.ShadowsExteriors->Textures.ShadowSpotlightTexture[0] : nullptr;
-			if (!spotShadow) { std::string depthName = "TESR_DepthBuffer"; IDirect3DBaseTexture9** slot = TheTextureManager->GetTextureSlotByName(depthName); spotShadow = slot ? *slot : nullptr; }
+			// The flashlight's shadow map's binding: gone with the shadows, so the depth buffer stands in (never read: the frame block says no map)
+			IDirect3DBaseTexture9* spotShadow = nullptr;
+			{ std::string depthName = "TESR_DepthBuffer"; IDirect3DBaseTexture9** slot = TheTextureManager->GetTextureSlotByName(depthName); spotShadow = slot ? *slot : nullptr; }
 			const NVR_EXT_RESOURCE_BINDING drawRes[] = {
 				{ SlotFrame,  NVR_EXT_BIND_UNIFORM_BUFFER, FrameBuf, 0, 0, 0, FALSE },
 				{ SlotDraws,  NVR_EXT_BIND_STORAGE_BUFFER, DrawBuf, 0, 0, 0, FALSE },
@@ -826,67 +813,7 @@ float FlashlightCasterReach() {
 	return strands ? S.BladeDistance : 0.0f;
 }
 
-// UNOFFICIAL 2026-11-04 the strands into the flashlight's shadow map, early in the frame (Render.cpp DrawGrassShadows, before the land):
-// the light pass at the main list's end reads the map, and this frame's strands are only culled and drawn after it (terrain blending's
-// late replay), so the strands are LAST frame's (their buffers and counts still hold them; only the sway lags a frame), moved into this
-// frame's light: the map's matrix as drawn this frame, their eye's place against this frame's camera, the light against their eye.
-// Depth-tested against the map's own depth (a standard projection cleared to 1: LESS_EQUAL, whatever the scene's depth), so a strand
-// lands only where it is nearer the light than what the map holds.
-void DrawFlashlightCasters(IDirect3DDevice9* Device) {
-	if (FlashlightCasterReach() <= 0.0f || !Scene || !GrassShadows::Enabled || !Device) return;
-	const UInt32 now = TheFrameRateManager->FrameNumber;
-	if (LastBlockFrame != now && LastBlockFrame + 1 != now) return;	// this frame's (no terrain blending: drawn before the land) or the last (no stale strands)
-	const GrassShaders* grass = TheShaderManager->Shaders.Grass;
-	ShadowsExteriorEffect* shadowFx = TheShaderManager->Effects.ShadowsExteriors;
-	if (!grass || grass->SpotShadow.x < 0.5f || !(grass->Spot[0].w > 0.0f) || !shadowFx || !shadowFx->Textures.ShadowSpotlightSurface[0] ||
-		!shadowFx->Textures.ShadowCubeMapDepthSurface) return;
-	ID3D9NvrExt* ext = DxvkCompute::Extension();
-	if (!ext) return;
-
-	FrameBlock fb = LastBlock;
-	const D3DXVECTOR4& camera = TheRenderManager->CameraPosition;
-	memcpy(fb.spotShadowRows, &TheShaderManager->SpotLightWorldToLightMatrix[0], sizeof(fb.spotShadowRows));
-	fb.spotShadowShift[0] = (float)(LastEye[0] - camera.x); fb.spotShadowShift[1] = (float)(LastEye[1] - camera.y);
-	fb.spotShadowShift[2] = (float)(LastEye[2] - camera.z); fb.spotShadowShift[3] = 1.0f;
-	const D3DXVECTOR4& light = grass->Spot[0];	// camera-relative: against the strands' eye
-	fb.spot[0][0] = (float)((double)light.x + camera.x - LastEye[0]); fb.spot[0][1] = (float)((double)light.y + camera.y - LastEye[1]);
-	fb.spot[0][2] = (float)((double)light.z + camera.z - LastEye[2]); fb.spot[0][3] = light.w;
-	if (FAILED(ext->UpdateBuffer(FrameBuf, 0, sizeof(fb), &fb))) return;
-
-	D3DSURFACE_DESC mapDesc = {};
-	shadowFx->Textures.ShadowSpotlightSurface[0]->GetDesc(&mapDesc);
-	NVR_EXT_DEPTH_STENCIL mapDepth = {};
-	mapDepth.pResource = shadowFx->Textures.ShadowCubeMapDepthSurface;
-	mapDepth.DepthTest = TRUE;
-	mapDepth.DepthWrite = TRUE;
-	mapDepth.DepthCompare = NVR_EXT_COMPARE_LESS_EQUAL;
-	const NVR_EXT_RESOURCE_BINDING casterRes[] = {
-		{ SlotFrame,  NVR_EXT_BIND_UNIFORM_BUFFER, FrameBuf, 0, 0, 0, FALSE },
-		{ SlotDraws,  NVR_EXT_BIND_STORAGE_BUFFER, DrawBuf, 0, 0, 0, FALSE },
-		{ SlotBlades, NVR_EXT_BIND_STORAGE_BUFFER, BladeBuf, 0, 0, 0, FALSE },
-	};
-	for (int isFar = 0; isFar < 2; isFar++) {
-		NVR_EXT_GEOMETRY_SCENE_DESC draw = {};
-		draw.Geometry.Draw.pPipeline = isFar ? FarCasterPipeline : NearCasterPipeline;
-		draw.Geometry.Draw.TargetCount = 1;
-		draw.Geometry.Draw.Targets[0].pResource = shadowFx->Textures.ShadowSpotlightSurface[0];
-		draw.Geometry.Draw.ViewportWidth = mapDesc.Width; draw.Geometry.Draw.ViewportHeight = mapDesc.Height;
-		draw.Geometry.Draw.BindingCount = _countof(casterRes);
-		draw.Geometry.Draw.pBindings = casterRes;
-		draw.pDepthStencil = &mapDepth;
-		draw.CullMode = NVR_EXT_CULL_NONE;
-		draw.Multisample = FALSE;
-		draw.pIndirectArgs = ArgsBuf;
-		draw.IndirectOffset = isFar ? 16 : 0;
-		if (FAILED(Scene->DrawGeometryScene(&draw))) {
-			Logger::Log("UNOFFICIAL GPU grass: a flashlight shadow draw failed (DXVK's log says why): the strands cast no flashlight shadow from now on");
-			NearCasterPipeline = FarCasterPipeline = nullptr;
-			return;
-		}
-	}
-	static unsigned drawn = 0;
-	if (++drawn <= 3 || drawn % 3600 == 0) Logger::Log("UNOFFICIAL GPU grass: frame %u: last frame's strands drawn into the flashlight's shadow map", now);
-}
+void DrawFlashlightCasters(IDirect3DDevice9* Device) {}	// (native D3D9 fork, 2026-11-27: no flashlight shadow map any more)
 
 void EndEarly(IDirect3DDevice9* Device) {
 	CardsLost = false;

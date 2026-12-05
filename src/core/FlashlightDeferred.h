@@ -74,16 +74,9 @@ namespace FlashlightDeferred {
 		return true;
 	}
 
-	// The flashlight's shadow map when it was drawn this frame for its shadows (ShadowManager, FlashlightEffect::WantsShadowMap); nullptr
-	// otherwise. The light pass and the grass (2026-11-04) read it with SpotLightWorldToLightMatrix[0].
-	inline IDirect3DTexture9* ShadowMap() {
-		const FlashlightEffect* f = TheShaderManager->Effects.Flashlight;
-		ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
-		IDirect3DTexture9* map = shadows ? shadows->Textures.ShadowSpotlightTexture[0] : nullptr;
-		// (UNOFFICIAL 2026-11-11 BUG FIX: + drawn THIS frame, as the comment above always said. The map stayed "there" in frames
-		// ShadowManager did not draw it, and the pass and the grass read the last drawn one through the last matrix.)
-		return f && f->SpotLight && f->Deferred.Shadows && f->SpotLight->CastShadows && map && f->ShadowMapFrame == (unsigned)TheFrameRateManager->FrameNumber ? map : nullptr;
-	}
+	// The flashlight's shadow map: none (native D3D9 fork, 2026-11-27: the shadows were removed). The light pass and the grass read the
+	// beam unshadowed when this is nullptr.
+	inline IDirect3DTexture9* ShadowMap() { return nullptr; }
 
 	// UNOFFICIAL 2026-11-11 (BUG FIX; a tester on the DXVK build: "flashlight does not appear to load flashlight.png ... Cookie just brightens
 	// and darkens the light as its value goes from 0 to 1; at 1 it is invisible"). The cookie was read from the Flashlight EFFECT's sampler list
@@ -117,7 +110,7 @@ namespace FlashlightDeferred {
 	//    sorted blended list: AFTER the main list, so after this pass, through none of the per-object hooks. The pass never touched them
 	//    (the 2026-11-04 depth test had nothing to reject there). Their only flashlight light was the game lamp (core/FlashlightLamp.h),
 	//    which those hooks never shaped for them: full strength, no cone, no shadow, on every head in the lamp's reach; and none at all
-	//    with GameLight off, with the lamp not among the hair's three lamps, or under path tracing (GameLightUnderPT off): dark hair
+	//    with GameLight off or with the lamp not among the hair's three lamps: dark hair
 	//    blended over a brightly lit scalp.
 	//  - EYES. An eyeball writes its records (the eye variant, ObjectTemplate.hlsl NVR_EYE), and the pass lit them like any object's: the
 	//    full lamp term with the highlight of a smooth surface, a flat veil in the light's colour over iris and pupil. Its own shader
@@ -142,14 +135,7 @@ namespace FlashlightDeferred {
 	inline D3DXVECTOR4 Beam[5] = {};	// TESR_FlashBeam (FlashlightEffect::RegisterConstants): what a shader bound NOW gets
 	inline D3DXVECTOR4 BeamScene[5] = {};	// this world scene's beam, from its main list's start ([0].w 0: none)
 	inline unsigned long long StatBeamSpans = 0;
-	// UNOFFICIAL 2026-11-13 HairUnderPT ([Shaders.Flashlight.Deferred] HairUnderPT, default on, live; docs/next/FLASHLIGHT-AUDIT-2026-11-13.md).
-	// Under path tracing the whole beam above was off ("the path tracer lights the picture"), but the game's blended hair, brows and
-	// beards are not always the tracer's: where the traced scene has no hair at the pixel, and everywhere with PTBlendedLayer 1, the
-	// GAME's hair is on screen, and it had no flashlight light at all (no beam; the game lamp steps aside under path tracing): dark hair
-	// on a head the tracer's flashlight lights. With the key the beam is there under path tracing too, but only AFTER the main list
-	// (BeamAfterSpan): for the sorted blended list, where that hair is drawn. Inside the main list nothing changes (no beam, no marks:
-	// eyes and alpha-tested hair keep their records as the tracer reads them, and are lit by its lamp 0).
-	inline bool BeamAfterSpan = false, BeamSpanOpen = false;
+	inline bool BeamAfterSpan = false, BeamSpanOpen = false;	// (BeamAfterSpan: the removed path tracer's; always false now)
 	// Render.cpp ShaderSplit: the shaders get the beam only inside the world's own pass (true), never in a pass nested in it or after it.
 	inline void BeamShow(bool world) {
 		if (world && BeamScene[0].w > 0.0f && !(BeamAfterSpan && BeamSpanOpen)) memcpy(Beam, BeamScene, sizeof(Beam));
@@ -165,10 +151,6 @@ namespace FlashlightDeferred {
 		// what Apply needs to light this frame (its own tests, as far as they are known before the list is drawn)
 		if (!f || !f->Deferred.HairAndEyes || !Usable() || !f->spotLightActive || !f->SpotLight) return;
 		if (!CapturedNormals::InSpan || CapturedNormals::VmSpan || !CapturedNormals::AlbedoTexture || !CapturedNormals::MaterialTexture || !CapturedNormals::Texture) return;
-		// the path tracer lights the picture with the flashlight as its own lamp: nothing of this in the main list then; with
-		// HairUnderPT (2026-11-13) the beam alone after it, for the game's blended hair
-		const bool traced = RtPathTrace::Replacing();
-		if (traced && !f->Deferred.HairUnderPT) return;
 		D3DXVECTOR4 params[3];
 		// (a reach the mark's "far" would not be far for: no such beam in practice; then as before)
 		if (!LightParams(params) || params[0].w > 12000.0f || !EnsurePass()) return;
@@ -184,17 +166,13 @@ namespace FlashlightDeferred {
 			if (desc.Width) BeamScene[3] = D3DXVECTOR4(1.0f, 1.0f / (float)desc.Width, f->Deferred.ShadowBias, SoftnessTexels(desc.Width));
 		}
 		BeamScene[4] = D3DXVECTOR4(f->Deferred.Falloff, f->Settings.NearFade, f->Settings.HotspotLimit, f->Deferred.Cookie > 0.0f && CookieTexture() ? f->Deferred.Cookie : 0.0f);
-		BeamAfterSpan = traced; BeamSpanOpen = true;
-		BeamShow(true);	// (under path tracing: nothing yet, BeamSpanEnd shows it)
-		CapturedNormals::BeamNow = !traced; CapturedNormals::BeamHeld = true;
+		BeamAfterSpan = false; BeamSpanOpen = true;
+		BeamShow(true);
+		CapturedNormals::BeamNow = true; CapturedNormals::BeamHeld = true;
 		CapturedNormals::BeamFrames++;
 		if (StatBeamSpans == 40) CapturedNormals::BeamLog();	// (once early: what the first frames with the beam drew)
 		if (StatBeamSpans++ == 0) Logger::Log("UNOFFICIAL FlashlightDeferred: HairAndEyes on: hair and eyes take the flashlight's beam in their own shaders; where they are drawn before the light pass they mark their pixels, so the pass does not light them a second time (reach %.0f, shadow map %s)",
 			BeamScene[0].w, BeamScene[3].x > 0.5f ? "read" : "not drawn");
-		{	// (2026-11-13 HairUnderPT) once per change: which of the two ways the beam is in
-			static int told = -1;
-			if (told != (traced ? 1 : 0)) { told = traced ? 1 : 0; if (traced) Logger::Log("UNOFFICIAL FlashlightDeferred: HairUnderPT on: under path tracing the game's blended hair (drawn after the main list) takes the flashlight's beam in its own shader; eyes and everything in the main list are the path tracer's"); }
-		}
 	}
 
 	// UNOFFICIAL 2026-11-24 fd-complete batch 2 (docs/next/FD-COMPLETE.md): the view model's run. DeferredFirstPerson::End draws the light

@@ -1,5 +1,8 @@
 # VolumetricLight - notes
 
+**Native D3D9 fork (2026-11-28): no shadows.** The shadow effects (ShadowsExteriors, ShadowsInteriors, SunFar, PointShadows, CloudShadows, ContactHardening) are gone from this build. This effect needs the sun shadow maps to draw anything, so it is inert: `ShouldRender` returns false and nothing is drawn (as before with sun shadows off). The rest of this file describes the old behaviour.
+
+
 The shader's own header (`src/hlsl/NewVegas/Effects/VolumetricLight.fx.hlsl`) describes the passes. This file holds what it does not.
 
 ## Where the light is applied

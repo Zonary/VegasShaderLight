@@ -139,10 +139,10 @@ void WetnessEffectsShaders::UpdateConstants() {
 
 	// Rain occlusion: NVR's top-down ortho depth map, asked for while anything is wet.
 	float orthoTexel = 0.0f;
-	ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
-	if (active && shadows) {
+	OrthoMap* ortho = TheShaderManager->Ortho;
+	if (active && ortho) {
 		TheShaderManager->orthoRequired = true;
-		orthoTexel = shadows->ShadowMaps[ShadowsExteriorEffect::MapOrtho].ShadowMapInverseResolution;
+		orthoTexel = ortho->Map.ShadowMapInverseResolution;
 	}
 
 	Constants.Flags = D3DXVECTOR4(active ? 1.0f : 0.0f,
@@ -154,8 +154,8 @@ void WetnessEffectsShaders::UpdateConstants() {
 	Constants.Sun.w = Settings.ShowCover && exterior ? 1.0f : 0.0f;
 
 	// The debug view needs the ortho map even when nothing is wet.
-	if (Settings.ShowCover && exterior && shadows && Enabled) {
+	if (Settings.ShowCover && exterior && ortho && Enabled) {
 		TheShaderManager->orthoRequired = true;
-		Constants.Flags.w = shadows->ShadowMaps[ShadowsExteriorEffect::MapOrtho].ShadowMapInverseResolution;
+		Constants.Flags.w = ortho->Map.ShadowMapInverseResolution;
 	}
 }

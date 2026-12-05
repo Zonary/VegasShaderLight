@@ -3,13 +3,12 @@
 #include "PlantWind.h"	// UNOFFICIAL 2026-10-20 plant wind: a static plant's shadow moves with it
 #include "ShadowBoneUpload.h"
 #include "OrthoProbe.h"	// UNOFFICIAL 2026-10-17 test tools: ortho map caster dump
-#include "SunShadowStats.h"	// UNOFFICIAL 2026-10-21 test tools: where the sun cascades' CPU time goes
 
 // Sets the glow map of a reflection-cube caster at s1 when BindGlow is active. Data.z tells ReflCube.pso whether one was bound.
 // Skips Hair/FaceGen/skin properties whose ppTextures[2] is a tint/layer mask rather than an emissive glow map.
 void RenderPass::BindGlowOf(NiGeometry* caster) {
 	if (!BindGlow) return;
-	ShadowsExteriorEffect::ShadowStruct& shadow = TheShaderManager->Effects.ShadowsExteriors->Constants;
+	OrthoMap::ConstantsStruct& shadow = TheShaderManager->Ortho->Constants;
 	shadow.Data.z = 0.0f;
 	BSShaderProperty* shade = (BSShaderProperty*)caster->GetProperty(NiProperty::PropertyType::kType_Shade);
 	if (!shade || !shade->IsLightingProperty()) return;
@@ -29,7 +28,7 @@ void RenderPass::BindGlowOf(NiGeometry* caster) {
 
 // Sets the diffuse texture of a shadow caster at s0 for the light grid's colour pass. Data.w tells the shader whether one was bound.
 void RenderPass::BindDiffuseOf(NiGeometry* caster) {
-	ShadowsExteriorEffect::ShadowStruct& shadow = TheShaderManager->Effects.ShadowsExteriors->Constants;
+	OrthoMap::ConstantsStruct& shadow = TheShaderManager->Ortho->Constants;
 	shadow.Data.w = 0.0f;
 	BindGlowOf(caster);
 	if (!BindDiffuse) return;
@@ -49,7 +48,6 @@ void RenderPass::BindDiffuseOf(NiGeometry* caster) {
 }
 
 
-// The caster's world matrix for the sun map (camera relative, row vectors: _43 is the height). Land is lowered by LandDrop.
 // The caster's own world matrix, camera relative, into the shadow passes' world constant.
 static void LoadCasterWorld(NiGeometry* caster) {
 	D3DXMATRIX& world = TheShaderManager->ShaderConst.ShadowWorld;
@@ -58,7 +56,6 @@ static void LoadCasterWorld(NiGeometry* caster) {
 
 void RenderPass::UpdateShadowWorld(NiGeometry* caster) {
 	LoadCasterWorld(caster);
-	if (LandDrop > 0.0f && LandSet.count(caster)) TheShaderManager->ShaderConst.ShadowWorld._43 -= LandDrop;
 }
 
 
@@ -134,7 +131,7 @@ static const NiSourceTexture* WindTexture(NiGeometry* caster, bool& noTexture) {
 static bool WindLeavesStill(NiGeometry* caster) {
 	if (caster->skinInstance || ClothWind::NonZeroSent || ClothWind::ActiveWeights || ClothWind::ActiveWalk || ClothWind::ActiveSkin || ClothWind::ActiveStill)
 		return false;
-	const int generation = TheShaderManager->Effects.ShadowsExteriors->Settings.OrthoMap.SkySettingsGeneration;
+	const int generation = TheShaderManager->Ortho->Settings.SkySettingsGeneration;
 	if (generation != StillGeneration) {
 		for (StillTexture& entry : StillTextures) { entry.texture = nullptr; entry.path.clear(); }
 		StillGeneration = generation;
@@ -162,18 +159,6 @@ static void LearnWindVerdict(NiGeometry* caster) {
 	entry.still = !cloth->second.second && !plant->second.second;
 }
 
-// UNOFFICIAL 2026-10-31 SunLayers: true when the cloth or plant wind moves this caster's texture (their own verdicts, filled by
-// ForGeometry; an unknown texture counts as still).
-static bool WindMoves(NiGeometry* caster) {
-	bool noTexture;
-	const NiSourceTexture* diffuse = WindTexture(caster, noTexture);
-	if (!diffuse) return false;
-	auto cloth = ClothWind::ByTexture.find(diffuse);
-	if (cloth != ClothWind::ByTexture.end() && cloth->second.second && cloth->second.first == diffuse->ddsPath1) return true;
-	auto plant = PlantWind::ByTexture.find(diffuse);
-	return plant != PlantWind::ByTexture.end() && plant->second.second && plant->second.first == diffuse->ddsPath1;
-}
-
 void RenderPass::RenderAccum() {
 	if (GeometryList.size() == 0) return;	// nothing queued: not even the shaders are set
 
@@ -190,48 +175,21 @@ void RenderPass::RenderAccum() {
 		NiGeometry* const caster = GeometryList.top();
 		GeometryList.pop();
 		if (caster == nullptr) continue;
-#if NVR_TEST_TOOLS
-		SunShadowStats::Cascade* stats = SunShadowStats::Current;	// UNOFFICIAL 2026-10-21: null unless a sun cascade is measured
-		unsigned long long t0 = 0, t1 = 0, t2 = 0, t3 = 0;
-		if (stats) { SunShadowStats::NoteCaster(caster); t0 = SunShadowStats::Now(); }
-#endif
 
 		UpdateConstants(caster);
-#if NVR_TEST_TOOLS
-		if (stats) t1 = SunShadowStats::Now();
-#endif
 		if (lean) { SetCTLean(PixelShader, PixelRun); SetCTLean(VertexShader, VertexRun); }
 		else { PixelShader->SetCT(); VertexShader->SetCT(); }	// every constant of both shaders
-#if NVR_TEST_TOOLS
-		if (stats) t2 = SunShadowStats::Now();
-#endif
 		if (!lean || !WindLeavesStill(caster)) {
 			ClothWind::ForGeometry(TheRenderManager->device, caster, true, FirstPerson);	// UNOFFICIAL cloth wind: the cloth's shadow moves with it
 			PlantWind::ForGeometry(TheRenderManager->device, caster, true, FirstPerson);	// UNOFFICIAL 2026-10-20 plant wind: so does a static plant's
 			if (lean) LearnWindVerdict(caster);
 		}
-		if (LayerMode == 1 && (caster->skinInstance || this == LayerTreePass || WindMoves(caster))) {	// UNOFFICIAL 2026-10-31 SunLayers
-			auto owner = LayerGeoRef.find(caster);
-			if (owner != LayerGeoRef.end() && owner->second) {	// (land and LOD have no reference: drawn, as still)
-				if (LayerMovingRefs) LayerMovingRefs->insert(owner->second);
-				LayerHeldBack++;
-				ClothWind::AfterDraw(TheRenderManager->device);
-				continue;
-			}
-		}
 #if NVR_TEST_TOOLS
 		if (OrthoProbe::Recording) OrthoProbe::OnDraw(this, caster);	// UNOFFICIAL 2026-10-17: only while an ortho dump is recorded
-		if (stats) t3 = SunShadowStats::Now();
 #endif
 
 		RenderGeometry(caster);
 		ClothWind::AfterDraw(TheRenderManager->device);	// UNOFFICIAL 2026-10-19: no cloth values left behind for other draws
-#if NVR_TEST_TOOLS
-		if (stats) {
-			const unsigned long long t4 = SunShadowStats::Now();
-			stats->tUpdate += t1 - t0; stats->tSetCT += t2 - t1; stats->tWind += t3 - t2; stats->tRender += t4 - t3;
-		}
-#endif
 	}
 }
 
@@ -297,9 +255,6 @@ void RenderPass::DrawGeometryBuffer(NiGeometry* caster, NiGeometryBufferData* bu
 void RenderPass::DrawSkinnedGeometryBuffer(NiGeometry* caster, NiGeometryBufferData* buffers, NiSkinPartition::Partition* slice) {
 	BindBufferStreams(buffers);
 
-#if NVR_TEST_TOOLS
-	if (SunShadowStats::Current) SunShadowStats::Current->partitions++;
-#endif
 	ClothWind::DrawPartition(NiDX9Renderer::GetSingleton(), buffers, slice, nullptr);  // DrawSkinnedGeometry (0xE6D310; UNOFFICIAL 2026-10-19: with worn cloth's per-vertex weights in stream 1 when ForGeometry chose them)
 }
 
@@ -343,7 +298,7 @@ void ShadowRenderPass::RegisterConstants() {
 
 
 void ShadowRenderPass::UpdateConstants(NiGeometry* caster) {
-	ShadowsExteriorEffect::ShadowStruct& shadow = TheShaderManager->Effects.ShadowsExteriors->Constants;
+	OrthoMap::ConstantsStruct& shadow = TheShaderManager->Ortho->Constants;
 	shadow.Data.x = 0.0f; // Type of geo (0 normal, 1 actors (skinned), 2 speedtree leaves)
 	shadow.Data.y = 0.0f; // Alpha Control
 	UpdateShadowWorld(caster);
@@ -377,7 +332,7 @@ void AlphaShadowRenderPass::RegisterConstants() {
 
 
 void AlphaShadowRenderPass::UpdateConstants(NiGeometry* caster) {
-	ShadowsExteriorEffect::ShadowStruct& shadow = TheShaderManager->Effects.ShadowsExteriors->Constants;
+	OrthoMap::ConstantsStruct& shadow = TheShaderManager->Ortho->Constants;
 	shadow.Data.x = 0.0f; // Type of geo (0 normal, 1 actors (skinned), 2 speedtree leaves)
 	shadow.Data.y = 0.0f; // Alpha Control
 	// (2026-11-24 review) The colour passes (light grid, reflection world cube) read "a texture is bound" as Data.y or Data.w; this pass
@@ -440,7 +395,7 @@ bool SkinnedGeoShadowRenderPass::AlphaTest = false;
 
 void SkinnedGeoShadowRenderPass::UpdateConstants(NiGeometry* caster) {
 	// Render skinned geometry
-	ShadowsExteriorEffect::ShadowStruct& shadow = TheShaderManager->Effects.ShadowsExteriors->Constants;
+	OrthoMap::ConstantsStruct& shadow = TheShaderManager->Ortho->Constants;
 	shadow.Data.x = 1.0f; // Type of geo (0 normal, 1 actors (skinned), 2 speedtree leaves)
 	shadow.Data.y = 0.0f; // Alpha control
 	LoadCasterWorld(caster);
@@ -479,9 +434,6 @@ void SkinnedGeoShadowRenderPass::RenderGeometry(NiGeometry* caster) {
 
 	NiSkinPartition* partitions = skin->SkinPartition;
 	TheRenderManager->CalculateBoneMatrixes(skin, &caster->m_worldTransform);
-
-	if (skin->SkinToWorldWorldToSkin)
-		memcpy(&TheShaderManager->Effects.ShadowsExteriors->Constants.ShadowWorld, skin->SkinToWorldWorldToSkin, 0x40);
 
 	DismemberPartition* dismember = NULL;
 	if (skin->IsKindOf<BSDismemberSkinInstance>())
@@ -554,7 +506,7 @@ bool SpeedTreeShadowRenderPass::AccumObject(NiGeometry* caster) {
 
 void SpeedTreeShadowRenderPass::UpdateConstants(NiGeometry* caster) {
 
-	ShadowsExteriorEffect::ShadowStruct& shadow = TheShaderManager->Effects.ShadowsExteriors->Constants;
+	OrthoMap::ConstantsStruct& shadow = TheShaderManager->Ortho->Constants;
 	IDirect3DDevice9* dev = TheRenderManager->device;
 	NiDX9RenderState* state = TheRenderManager->renderState;
 
@@ -607,7 +559,7 @@ bool TerrainLODPass::AccumObject(NiGeometry* caster) {
 
 
 void TerrainLODPass::UpdateConstants(NiGeometry* caster) {
-	ShadowsExteriorEffect::ShadowStruct& shadow = TheShaderManager->Effects.ShadowsExteriors->Constants;
+	OrthoMap::ConstantsStruct& shadow = TheShaderManager->Ortho->Constants;
 	shadow.Data.x = 3.0f; // Type of geo (0 normal, 1 actors (skinned), 2 speedtree leaves, 3 terrain LOD)
 	shadow.Data.y = 0.0f; // Alpha Control
 	LoadCasterWorld(caster);

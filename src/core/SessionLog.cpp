@@ -8,8 +8,6 @@
 #include "InstallCheck.h"
 #include "DxvkLoader.h"
 #include "ImGuiManager.h"	// UNOFFICIAL 2026-11-12: SettingLevel (which changed settings are Developer options / Internal ones)
-#include "PtApplies.h"	// UNOFFICIAL 2026-11-12: the "PT APPLIES" block (what the enabled effects do while path tracing replaces the scene)
-#include "RtFogVisibility.h"	// UNOFFICIAL 2026-11-13: the "RT LIGHT SHAFTS" line (what the traced light shafts do right now)
 #include "VaMemoryMap.h"	// UNOFFICIAL 2026-11-23: 32-bit VA space breakdown (Private/Mapped/Image/Heaps/Threads)
 #include <intrin.h>
 #include <tlhelp32.h>
@@ -877,13 +875,6 @@ void SessionLog::NoteIni(const GameSetting* setting) {
 	}
 }
 
-// UNOFFICIAL 2026-11-12 (docs/next/PT-COMPAT-AUDIT-2026-11-12.md item 12): the loaded grid's size for RtCore's far-LOD-land test
-int SessionLog::GridsToLoad() {
-	for (size_t i = 0; i < sizeof(IniNames) / sizeof(IniNames[0]); i++)
-		if (!_stricmp(IniNames[i], "uGridsToLoad:General")) { const int n = IniValues[i].empty() ? 5 : atoi(IniValues[i].c_str()); return n < 3 ? 5 : n > 21 ? 21 : n; }	// (2026-11-13: 3 is a real setting, a 3 x 3 square; it was read as 5, so the far-land tests took unloaded land as loaded)
-	return 5;
-}
-
 void SessionLog::OnDeferredInit() {
 	StageScope stage("the session header at DeferredInit");
 	std::vector<std::string> ini;
@@ -1015,8 +1006,6 @@ void SessionLog::OnFrame() {
 				VaMemoryMap::Log("memory warning", false, true, true);
 			}
 		}
-		PtApplies::LogIfChanged();	// UNOFFICIAL 2026-11-12: nothing unless the path traced picture replaces the scene; then once, and when the set changes
-		RtFogVisibility::LogIfChanged();	// UNOFFICIAL 2026-11-13: nothing unless the RT core runs; then the traced light shafts' state, when its reason changes
 		if (Player && Player->parentCell) {	// in game, once more: a crash handler set since PostLoad goes under ours
 			static bool checked = false;
 			if (!checked) { checked = true; SessionLog::ReassertCrashReport("in game"); }

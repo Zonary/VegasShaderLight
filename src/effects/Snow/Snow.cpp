@@ -111,6 +111,6 @@ bool SnowEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTa
 	IDirect3DBaseTexture9* textures[] = {
 		TheTextureManager->RenderedTexture,
 		TheShaderManager->Effects.CombineDepth ? TheShaderManager->Effects.CombineDepth->Textures.CombinedDepthTexture : nullptr,
-		TheShaderManager->Effects.ShadowsExteriors ? TheShaderManager->Effects.ShadowsExteriors->ShadowMapOrthoTexture : nullptr };
+		TheShaderManager->Ortho ? TheShaderManager->Ortho->Texture : nullptr };
 	return ExtTexturePass(Device, RenderTarget, RenderedSurface, SourceBuffer, extPass, "Snow", textures, _countof(textures), &push, sizeof(push), 192);
 }

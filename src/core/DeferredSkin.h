@@ -109,7 +109,7 @@ namespace DeferredSkin {
 		// (+ the skin lamp pass loaded: the lamp pass compiled with FD_SKIN leaves the deferred skin's pixels to it)
 		// (2026-11-16 fd-fwdgroups) + [Main.Main.Quality] DeferredSkinLive (live, test only, default true): the one-launch A/B for the bench, the
 		// skin forward vs deferred with everything else deferred in both halves
-		const bool live = DeferredRenderer::Live && !Records.empty() && WantedAtStartup() && DeferredLamps::SkinPass && !RtPathTrace::Replacing() &&
+		const bool live = DeferredRenderer::Live && !Records.empty() && WantedAtStartup() && DeferredLamps::SkinPass &&
 			TheSettingManager->GetSettingI(kSection, "DeferredSkinLive") != 0;
 		if (live != Live) Logger::Log("UNOFFICIAL DeferredSkin: %s (%u records)", live ? "live: the full and many-lamp skin draw their deferred records; DeferredSun / DeferredLamps light them" :
 			"not live (the renderer forward this frame, or the path tracer replaces the picture): the skin draws forward", Loaded);

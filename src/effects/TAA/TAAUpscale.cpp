@@ -275,7 +275,7 @@ bool TAAEffect::UpscaledThisFrame() {
 	return taa && (taa->Up.Upscaled || taa->Up.Deferred);	// UNOFFICIAL 2026-10-27 v2: also while the frame waits for its upscale
 }
 
-// UNOFFICIAL 2026-11-11 (TAA.h; RtLampShadows::Record before the world)
+// UNOFFICIAL 2026-11-11 (TAA.h)
 bool TAAEffect::WorldDrawnSmall(UINT& renderWidth, UINT& renderHeight, D3DXVECTOR2& jitterUV) {
 	TAAEffect* taa = TheShaderManager ? TheShaderManager->Effects.TAA : nullptr;
 	if (!taa || !taa->Up.Active || !taa->Up.RenderWidth || !taa->Up.RenderHeight) return false;

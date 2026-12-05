@@ -218,7 +218,7 @@ int EffectRecord::BuildMacros(D3DXMACRO* EffectMacros) {
 	int count = 0;
 	auto define = [&](const char* name, const char* value) { EffectMacros[count++] = { name, value }; };
 
-	define("FORWARD_SHADOWS", TheSettingManager->GetSettingI("Shaders.ShadowsExteriors.Main", "ForwardShadows") ? "1" : "0");
+	define("FORWARD_SHADOWS", "0");	// (no sun shadows: the old ForwardShadows off, its default)
 	// UNOFFICIAL physical sky (VolumetricFog.fx.hlsl): compiled in only when on at startup.
 	define("PHYSICAL_SKY_ON", TheSettingManager->GetSettingI("Shaders.Sky.Physical", "Enabled") ? "1" : "0");
 	if (TheRenderManager->IsReversedDepth()) define("REVERSED_DEPTH", "");
@@ -227,9 +227,6 @@ int EffectRecord::BuildMacros(D3DXMACRO* EffectMacros) {
 	if (ReflMaterial::CompiledIn()) define("REFL_MATERIAL_ON", "1");
 	if (ReflMaterial::AddCompiledIn()) define("REFL_ADD_ON", "1");	// UNOFFICIAL 2026-10-21 ReflectAdd (Reflections.fx.hlsl), likewise
 	if (ReflMaterial::OccCompiledIn()) define("REFL_SPECOCC_ON", "1");	// UNOFFICIAL 2026-10-21 SpecularOcclusion (Reflections.fx.hlsl), likewise
-	// UNOFFICIAL 2026-10-23 CharacterShadowMap (SunShadows.fx.hlsl's deferred lookup): only when on at startup, as the game shaders
-	// (ShaderRecord::BuildDefines reads the same setting), so that off the effect's preprocessed source is exactly what it was.
-	if (TheSettingManager->GetSettingI("Shaders.ShadowsExteriors.ShadowMaps", "CharacterShadowMap")) define("CHARACTER_SHADOW_MAP", "1");
 	// UNOFFICIAL 2026-11-14 GBufferV2 (core/CapturedNormals.h; the MaterialBuffer's layout v2): the effects that read TESR_MaterialBuffer
 	// (WetWorld, BloodFlow's surface) read it the v2 way. Only when on at startup: off, the preprocessed sources are exactly as before.
 	if (CapturedNormals::V2CompiledIn()) define("GBUFFER_V2", "1");

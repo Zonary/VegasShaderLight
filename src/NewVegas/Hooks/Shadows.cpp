@@ -1,11 +1,10 @@
-// Shadow hooks: NVR's shadow maps drawn via an entry detour on TESMain::DrawWorld_UpdateOffscreenBuffers (0x00871290),
+// Shadow hooks: NVR's maps (ortho, light grid sun map, reflection cube) drawn via an entry detour on TESMain::DrawWorld_UpdateOffscreenBuffers (0x00871290),
 // and the name of the leaves node of a SpeedTree.
 
 #include "../../core/GpuProfiler.h"
 #include "../../core/SessionLog.h"	// 2026-11-04: CRASH lines' stage
 
-// The game's own shadow render, which the detoured function (0x00871290) calls after building NVR's shadow maps.
-static constexpr UInt32 kGameRenderShadowMaps = 0x871A50;
+// The detoured function (0x00871290); after DetourAttach this points at its original body (the trampoline).
 RenderShadowMapFn RenderShadowMap = (RenderShadowMapFn)0x00871290;
 
 void __fastcall RenderShadowMapHook(void* apThis, UInt32) {
@@ -25,10 +24,12 @@ void __fastcall RenderShadowMapHook(void* apThis, UInt32) {
 		TheShadowManager->RenderShadowMaps();
 	}
 
-	// Then the game's shadow setup that DrawWorld_UpdateOffscreenBuffers ran (VS still skips the original body).
-	static GpuTimer gameShadowTimer("Game call 0x871A50");
+	// Then the game's own body (Native D3D9 fork, 2026-11-28): this fork draws no shadows, so the game's actor shadow maps are built as
+	// in vanilla when the game INI asks for them (fnv_decomp main.cpp ShadowHost::Main_DrawWorld_UpdateOffscreenBuffers). The body
+	// ends with the call VS used to make alone (0x871A50, TESMain::UpdateOffscreenInterface: the Pip-Boy / menu offscreen render).
+	static GpuTimer gameShadowTimer("Game DrawWorld_UpdateOffscreenBuffers (vanilla shadows)");
 	GpuProfileScope scope(gameShadowTimer, TheRenderManager->device);
-	CdeclCall(kGameRenderShadowMaps);
+	RenderShadowMap(apThis);
 }
 
 // The second child of a tree's node holds its leaves; name it so it can be told apart later.

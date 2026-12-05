@@ -54,7 +54,7 @@ namespace BackDepth {
 		CpuProfileScope cpu(cpuTimer);
 
 		ShadowManager* sm = TheShadowManager;
-		ShadowsExteriorEffect* shadows = TheShaderManager->Effects.ShadowsExteriors;
+		OrthoMap* ortho = TheShaderManager->Ortho;	// the caster shaders' constants (TESR_ShadowData, TESR_ShadowViewProjTransform)
 		NiDX9RenderState* state = TheRenderManager->renderState;
 		const float reach = max(TheSettingManager->GetSettingF("Main.Main.Quality", "BackDepthDistance"), 0.0f);
 
@@ -117,12 +117,12 @@ namespace BackDepth {
 		sm->terrainLODPass->PixelShader = sm->ShadowMapOpaquePixel;
 		// the casters' passes write the shadow constants (TESR_ShadowData x / y: caster kind, alpha) the effects read afterwards (y = the
 		// shadows' darkness): all of them put back after (first run: the whole picture went 26-40 levels darker without this)
-		const auto savedConstants = shadows->Constants;
+		const auto savedConstants = ortho->Constants;
 		const D3DXMATRIX savedShadowWorld = TheShaderManager->ShaderConst.ShadowWorld;
-		shadows->Constants.ShadowViewProj = TheRenderManager->ViewProjMatrix;	// camera-relative, as the casters' world matrices
+		ortho->Constants.ShadowViewProj = TheRenderManager->ViewProjMatrix;	// camera-relative, as the casters' world matrices
 
 		// the objects: every reference of the loaded cells within reach of the camera and not wholly behind it
-		ShadowsExteriorEffect::FormsStruct forms = shadows->ShadowMaps[ShadowsExteriorEffect::MapNear].Forms;
+		ShadowFormsStruct forms = SunCasterForms();	// (the near sun cascade's, as before; that map is gone)
 		forms.MinRadius = 0.0f;
 		forms.AlphaEnabled = true;
 		forms.Lod = false;
@@ -155,7 +155,7 @@ namespace BackDepth {
 		sm->RenderAccums();
 		RenderPass::FlipCull = false;
 
-		shadows->Constants = savedConstants;
+		ortho->Constants = savedConstants;
 		TheShaderManager->ShaderConst.ShadowWorld = savedShadowWorld;
 		for (int k = 0; k < 6; k++) state->SetRenderState(kStates[k], savedStates[k], RenderStateArgs);
 		Device->SetStreamSource(0, savedStream, savedOffset, savedStride);

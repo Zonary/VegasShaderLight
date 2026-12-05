@@ -121,9 +121,9 @@ void HudRaindropsEffect::SetDrawConstants(bool firstPerson) {
 		Device->SetPixelShaderConstantF(170, Zero, 1);
 		return;
 	}
-	ShadowsExteriorEffect* Shadows = TheShaderManager->Effects.ShadowsExteriors;
-	const float OrthoTexel = (World && Shadows && Shadows->ShadowMapOrthoTexture && TheShaderManager->orthoRequired) ?
-		Shadows->ShadowMaps[ShadowsExteriorEffect::MapOrtho].ShadowMapInverseResolution : 0.0f;
+	OrthoMap* Ortho = TheShaderManager->Ortho;
+	const float OrthoTexel = (World && Ortho && Ortho->Texture && TheShaderManager->orthoRequired) ?
+		Ortho->Map.ShadowMapInverseResolution : 0.0f;
 	// Draw (c221): x on, y the drops' threshold (Density 1: 0.05, 0: 0.5), z the clock, w the refraction (the texture coordinates'
 	// shift per unit of slope, in drop texture tiles). Look (c222): x the normal's tilt, y the drops' gloss, z the wet surface's, w
 	// the tile's size (units). World (c170): x the world's wetness (0 for first-person geometry, which reads the camera's), y

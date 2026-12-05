@@ -9,7 +9,6 @@
 #include <unordered_set>
 #include <vector>
 #include "RegisterClash.h"	// UNOFFICIAL 2026-10-31 register-clash guard
-#include "LateInteriors.h"	// UNOFFICIAL 2026-11-16 fast-restart (the Interior records' jobs after the start's)
 #include "LightFreeRecords.h"	// UNOFFICIAL 2026-11-16 fast-restart (the lighting-free records on the workers)
 #include "CompileProgress.h"	// UNOFFICIAL 2026-11-20: startup shader-compile progress overlay
 
@@ -34,7 +33,7 @@ namespace ShaderPrecompile {
 		bool CompileFailed = false;
 		std::atomic<bool> Done{ false };
 		bool Taken = false;
-		bool ReleaseAfterCache = false;	// UNOFFICIAL 2026-11-23: LateInteriors jobs release buffers right after caching to disk to save 32-bit VA at main menu
+		bool ReleaseAfterCache = false;	// UNOFFICIAL 2026-11-23: release the buffers right after caching to disk (32-bit address space; no job sets it now)
 		bool BuffersReleased = false;
 		std::string DefineKey;	// UNOFFICIAL 2026-11-16 fast-restart: the define list the job was built with (Take compares the load's)
 	};
@@ -102,17 +101,6 @@ namespace ShaderPrecompile {
 		job->Preprocessed_ok = true;
 		bool fresh = ShaderProgram::CheckPreprocessResult(job->Preprocessed.c_str(), job->SourceBuffer);
 		if (!fresh) fresh = ShaderProgram::SeedFromShipped(job->Preprocessed.c_str(), job->Compiled.c_str(), ShaderProgram::PortableSource(job->SourceBuffer));	// UNOFFICIAL 2026-11-10 shipped cache
-		// UNOFFICIAL 2026-11-17 fast-restart (ShaderRecord.cpp KnownCloudFailure): this exact text did not compile with the clouds' lookup at an
-		// earlier start: not compiled again (LoadShader makes the build without the lookup)
-		if (!fresh && ShaderProgram::KnownCloudFailure(job->Preprocessed, job->SourceBuffer)) {
-			job->CompileFailed = true;
-			if (job->ReleaseAfterCache && job->SourceBuffer) {
-				job->SourceBuffer->Release();
-				job->SourceBuffer = nullptr;
-				job->BuffersReleased = true;
-			}
-			return;
-		}
 		// UNOFFICIAL 2026-11-24 fd-complete (ShaderRecord.h KnownFailure): this exact text failed to compile at an earlier start: not again
 		if (!fresh) {
 			const int known = ShaderProgram::KnownFailure(job->Preprocessed, job->SourceBuffer);
@@ -212,7 +200,7 @@ namespace ShaderPrecompile {
 		}
 	}
 
-	// UNOFFICIAL 2026-11-16 fast-restart (LateInteriors): jobs not finished yet.
+	// Jobs not finished yet.
 	inline unsigned Running() {
 		unsigned n = 0;
 		for (Job* job : Jobs) if (!job->Done) n++;
@@ -262,65 +250,6 @@ namespace ShaderPrecompile {
 		if (!TheSettingManager->GetSettingI("Main.Main.Performance", "ParallelShaderCompile")) return;
 		CompileProgress::DrainEffectWorkers();	// UNOFFICIAL 2026-11-23: never run effect & game-shader worker pools simultaneously in 32-bit VA
 		StartTime = (double)GetTickCount64();
-		static D3DXMACRO interior[] = { { "INTERIOR_SHADOWS", "1" }, { "FORWARD_SHADOWS", "0" }, { "SUN_CROSSFADE", "0" },
-			{ "CONTACT_HARDENING", "0" }, { NULL, NULL }, { NULL, NULL } };
-		// UNOFFICIAL 2026-10-21 LampFalloff: as ShaderManager::LoadShader's interior records (PBRShaders::LampFalloffInteriorDefine).
-		if (const char* lampFalloff = PBRShaders::LampFalloffInteriorDefine()) interior[4] = { "LAMP_FALLOFF_ON", lampFalloff };
-		const bool interiorShadows = TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.Forward", "Enabled") != 0;
-		// UNOFFICIAL 2026-11-09 (players: shader compiling takes up to 5 minutes since 1.0.6) the OUTDOOR lamp-shadow records (ShaderManager::LoadShader,
-		// RT lamp shadows + ExteriorForward: one more record per lit pixel shader, Cache\ExteriorLamps\) were never queued here, so ~87 of the
-		// biggest shaders compiled one after another on the main thread: about 130 of the 190 s of a full compile in the 11-08 log (59 s
-		// without them). 1.0.6's RT presets switch them on. Queued now with the same source folder, cache folder and defines as that load's
-		// first level (the skin shaders' smaller fall-back levels still compile there if the full one does not fit).
-		const bool exteriorLampRecords = interiorShadows && TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.RT", "Enabled") != 0 &&
-			TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.RT", "ExteriorForward") != 0;
-		static D3DXMACRO exteriorLamps[] = { { "INTERIOR_SHADOWS", "1" }, { "POINT_SHADOW_RT_ONLY", "1" }, { NULL, NULL } };
-		// (the skin shaders' two smaller levels as well: SKIN2010 / SKIN2011 end on Fit2, 5 s each on the main thread in the bench run)
-		static D3DXMACRO exteriorFit1[] = { { "INTERIOR_SHADOWS", "1" }, { "POINT_SHADOW_RT_ONLY", "1" }, { "SKIN_PT_LAMPS", "2" }, { NULL, NULL } };
-		static D3DXMACRO exteriorFit2[] = { { "INTERIOR_SHADOWS", "1" }, { "POINT_SHADOW_RT_ONLY", "1" }, { "SKIN_PT_LAMPS", "1" }, { NULL, NULL } };
-		auto addExteriorLamps = [&](const char* name, const ShaderTemplate& tmpl) {
-			const bool skin = tmpl.Name && strstr(tmpl.Name, "SkinTemplate") == tmpl.Name;
-			static const char* const folders[3] = { "ExteriorLamps\\", "ExteriorLamps\\Fit1\\", "ExteriorLamps\\Fit2\\" };	// (2026-11-11 BUG FIX: "\F" is no escape, so these were "ExteriorLampsFit1\\": the records went into folders nothing reads, and the two levels compiled again on the main thread, 5-10 s each on a cold start. ShaderManager.cpp reads "ExteriorLamps\Fit1\\".)
-			const D3DXMACRO* const sets[3] = { exteriorLamps, exteriorFit1, exteriorFit2 };
-			for (int level = 0; level < (skin ? 3 : 1); level++) {
-				const size_t before = Jobs.size();
-				Add(name, "Exteriors\\", folders[level], tmpl, sets[level]);	// (the game's outdoor version of the shader, where the mod has one)
-				if (Jobs.size() == before) Add(name, NULL, folders[level], tmpl, sets[level]);
-			}
-		};
-		// The land's outdoor records (TerrainTemplate with lamps, TERRAIN_LAMP_RT; not with Terrain Blending: ShaderManager::LoadShader): 21 more.
-		const bool terrainLampRecords = TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.RT", "Enabled") != 0 &&
-			TheSettingManager->GetSettingI("Shaders.ShadowsInteriors.RT", "ExteriorForward") != 0 && !TheSettingManager->GetSettingI("Shaders.Terrain.Blending", "Enabled");
-		static D3DXMACRO terrainLamps[] = { { "TERRAIN_LAMP_RT", "1" }, { NULL, NULL } };
-		auto addTerrainLamps = [&](const char* name, const ShaderTemplate& tmpl) {
-			if (!terrainLampRecords || !tmpl.Name || strcmp(tmpl.Name, "TerrainTemplate")) return;
-			bool lamps = false;
-			for (const D3DXMACRO& d : tmpl.Defines) if (d.Name && !strcmp(d.Name, "NUM_PT_LIGHTS")) lamps = true;
-			if (lamps) Add(name, NULL, "ExteriorLamps\\", tmpl, terrainLamps);
-		};
-		// UNOFFICIAL 2026-11-16 fast-restart (core/LateInteriors.h): the lamp-shadow records' jobs (Interior, RT ExteriorLamps) go after every job
-		// the start waits for: those records are made after the start (LateInteriors::Tick), so the workers do the start's own shaders first.
-		const bool late = interiorShadows && LateInteriors::Wanted();
-		std::vector<std::pair<std::string, ShaderTemplate>> lateJobs;
-		// UNOFFICIAL 2026-11-16 fast-restart: the forward+ glass records DeferredTransparents::Load makes with each Interior record (the outdoor one from
-		// the default overrides, the indoor one from the Interior record's), [Main.Main.Quality] DeferredTransparents (on by default since migration
-		// 88): 57 records that compiled one after another on the main thread (80 s of a cold start on the bench, 11-16)
-		const bool glass = interiorShadows && DeferredTransparents::WantedAtStartup();
-		static D3DXMACRO glassOut[2] = { { "LAMPS_DEFERRED", "4" }, { NULL, NULL } };
-		static D3DXMACRO glassIn[8] = {};
-		{ int n = 0; for (const D3DXMACRO* o = interior; o->Name && n < 6; o++) glassIn[n++] = *o; glassIn[n++] = { "LAMPS_DEFERRED", "4" }; glassIn[n] = { NULL, NULL }; }
-		auto addLampRecords = [&](const std::string& name, const ShaderTemplate& tmpl) {	// (the order ShaderManager.cpp LoadLampShadowRecords takes them in)
-			Add(name.c_str(), NULL, "Interiors\\", tmpl, interior);
-			if (glass && DeferredTransparents::Eligible(name.c_str(), tmpl)) {
-				if (DeferredRenderer::Mode() >= 2) Add(name.c_str(), NULL, "Deferred\\GlassExterior\\", tmpl, glassOut);
-				Add(name.c_str(), NULL, DeferredTransparents::kCache, tmpl, glassIn);
-			}
-			if (exteriorLampRecords) addExteriorLamps(name.c_str(), tmpl);
-		};
-		auto addInterior = [&](const std::string& name, const ShaderTemplate& tmpl) {
-			if (late) { lateJobs.emplace_back(name, tmpl); return; }
-			addLampRecords(name, tmpl);
-		};
 		// (2026-11-16 fast-restart) the other deferred records LoadShader made one after another on the main thread at load: the skin's
 		// (DeferredSkin::Load), the grass's and leaves' (DeferredFoliage::Load), the hair's forward+ (DeferredTransparents::Hair::Load)
 		static D3DXMACRO skinDeferred[2] = { { "LAMPS_DEFERRED", "2" }, { NULL, NULL } };
@@ -339,9 +268,6 @@ namespace ShaderPrecompile {
 				const std::string name(Name);
 				templated.insert(name);
 				Add(name.c_str(), NULL, NULL, Template, NULL);
-				if (name.size() > 4 && name.compare(name.size() - 4, 4, ".pso") == 0) addTerrainLamps(name.c_str(), Template);
-				if (interiorShadows && name.size() > 4 && name.compare(name.size() - 4, 4, ".pso") == 0 && PointShadowForward::Eligible(name.c_str(), Template))
-					addInterior(name, Template);
 				if (lightFree && LightFreeRecords::Eligible(name.c_str(), Template)) Add(name.c_str(), NULL, LightFreeRecords::kCache, Template, LightFreeRecords::Overrides());
 				if (DeferredSkin::WantedAtStartup() && DeferredSkin::Eligible(name.c_str(), Template))
 					Add(name.c_str(), NULL, DeferredSkin::kCache, Template, DeferredRenderer::Mode() >= 2 ? skinDeferred : skinDeferred1);
@@ -356,8 +282,6 @@ namespace ShaderPrecompile {
 				name.resize(name.size() - 5);	// without ".hlsl"
 				if (templated.count(name) || !TheShaderManager->GetShaderCollection(name.c_str())) continue;
 				Add(name.c_str(), NULL, NULL, ShaderTemplate{}, NULL);
-				if (interiorShadows && name.compare(name.size() - 4, 4, ".pso") == 0 && PointShadowForward::Eligible(name.c_str(), ShaderTemplate{}))
-					addInterior(name, ShaderTemplate{});
 				if (DeferredFoliage::WantedAtStartup() && (DeferredFoliage::IsLeaf(name.c_str()) || DeferredFoliage::IsGrass(name.c_str())))
 					Add(name.c_str(), NULL, DeferredFoliage::kCache, ShaderTemplate{}, foliageDeferred);
 				if (DeferredTransparents::Hair::WantedAtStartup() && DeferredTransparents::Hair::IsHair(name.c_str()))
@@ -365,7 +289,7 @@ namespace ShaderPrecompile {
 			} while (FindNextFileA(h, &find));
 			FindClose(h);
 		}
-		// The shadow shaders (ShadowManager loads them from Shadows\).
+		// The caster shaders (ShadowManager loads them from Shadows\: the ortho map, the light grid's sun map, the reflection cube).
 		h = FindFirstFileA((std::string(ShadersPath) + "Shadows\\*.?so.hlsl").c_str(), &find);
 		if (h != INVALID_HANDLE_VALUE) {
 			do {
@@ -375,22 +299,12 @@ namespace ShaderPrecompile {
 			} while (FindNextFileA(h, &find));
 			FindClose(h);
 		}
-		// (2026-11-16 fast-restart) the lamp-shadow records' jobs last, the biggest first (the six-lamp ones are 10-12 s each: started first, they
-		// end with the rest)
-		const size_t lateFrom = Jobs.size();
-		for (const auto& [name, tmpl] : lateJobs) addLampRecords(name, tmpl);
-		for (size_t j = lateFrom; j < Jobs.size(); j++) Jobs[j]->ReleaseAfterCache = true;
-		std::stable_sort(Jobs.begin() + lateFrom, Jobs.end(), [](const Job* a, const Job* b) {
-			auto weight = [](const Job* j) { const char* n = j->Name.c_str(); return !strncmp(n, "SLS203", 6) && n[6] >= '4' && n[6] <= '6' ? 2 : !strncmp(n, "SLS20", 5) || !strncmp(n, "SKIN", 4) ? 1 : 0; };
-			return weight(a) > weight(b);
-		});
 		const unsigned threads = ThreadCount();
 		WorkerMaxSlots.store(threads, std::memory_order_relaxed);
-		CompileProgress::ShadersTotal.store((int)(late ? lateFrom : Jobs.size()));
+		CompileProgress::ShadersTotal.store((int)Jobs.size());
 		CompileProgress::Begin();
 		for (unsigned i = 0; i < threads; i++) CompileProgress::SpawnWorker(Worker);	// (detached 4 MB stack: shaders the game never asks for are compiled and left)
-		Logger::Log("UNOFFICIAL ParallelShaderCompile: %u shaders on %u threads%s.", (unsigned)Jobs.size(), threads,
-			late ? " (the lamp-shadow records' last: made after the start, core/LateInteriors.h)" : "");
+		Logger::Log("UNOFFICIAL ParallelShaderCompile: %u shaders on %u threads.", (unsigned)Jobs.size(), threads);
 	}
 
 	// From ShaderRecord::LoadShader: this shader's finished result, if a worker made it (waits for it if still running).

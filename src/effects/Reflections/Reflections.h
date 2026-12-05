@@ -7,7 +7,7 @@
 class ReflectionsEffect : public EffectRecord
 {
 public:
-	// UNOFFICIAL 2026-11-12 (memleak) idle targets (core/TextureManager.h, EffectRecord::TargetParkable): the four screen buffers. The water and env-map game shaders declare TESR_ReflectionsBuffer and read it only behind TESR_RTWaterData.x / TESR_ReflReplace.x (0 while off); their cached pointer is cleared at the swap. Not the cube maps, the RT images or the material buffer (made by hand)
+	// UNOFFICIAL 2026-11-12 (memleak) idle targets (core/TextureManager.h, EffectRecord::TargetParkable): the four screen buffers. The env-map game shaders declare TESR_ReflectionsBuffer and read it only behind TESR_ReflReplace.x (0 while off); their cached pointer is cleared at the swap. Not the cube maps or the material buffer (made by hand)
 	bool	TargetParkable(const char* SamplerName) override { return !strcmp(SamplerName, "TESR_ReflectionsTrace") || !strcmp(SamplerName, "TESR_ReflectionsBuffer") ||
 		!strcmp(SamplerName, "TESR_ReflectionsTemp") || !strcmp(SamplerName, "TESR_ReflectionsHistory"); }
 	ReflectionsEffect() : EffectRecord("Reflections") {};
@@ -51,54 +51,11 @@ public:
 		bool	ReplaceForward;	// UNOFFICIAL 2026-11-12: the game's env-map pass leaves out the share of its cube map that last frame's reflection covered (README "Replace, not add")
 		float	ReflectivityExterior;	// UNOFFICIAL 2026-10-25 [Shaders.PBR.Main] ReflectivityExterior / Interior: times the dry sheen and
 		float	ReflectivityInterior;	// MaterialReflect (not the rain's wetness); 1 = as before
-		// UNOFFICIAL 2026-10-28 [Shaders.Reflections.RT] (NVR DXVK + the RT core; docs/next/FORK-RT-REFLECTIONS.md): ray queries where the
-		// screen-space march misses (Compute\ReflectionsTraceRT.frag). Off, or no RT on this GPU: the trace as before.
-		bool	RtEnabled;
-		float	RtMaxRoughness;		// rougher surfaces keep the old fallbacks (cube, grid, sky)
-		float	RtDistance;			// ray length, game units
-		bool	RtRaysOnly;		// 2026-11-07: RT on = the rays alone (RT DebugView 3's behaviour, the user's pick): no screen-march answers
-		float	RtMetalBounce;	// 2026-11-07 (perf-reflfix): smooth metal hit by a ray reflects (one more ray) up to this roughness; 0 off
-		int		RtDebugView;		// 1 sources, 2 hit distance, 3 RT without the screen march, 4 hit instance
-		bool	RtAlphaSolid;		// UNOFFICIAL 2026-11-06 diagnostic: alpha-tested hits taken as solid (is the alpha test what the rays miss?)
-		float	RtScreenTolerance;	// a hit counts as the screen's pixel when their depths differ by less than this share
-		float	RtEstimate;			// brightness of the estimate for hits neither the screen nor the cube can show
-		bool	RtSunShadows;		// the estimate's sun goes through a shadow ray
-		bool	RtSplitTest;		// test only: RayGen + Resolve without rays (no helper needed): must be the normal trace's picture
-		bool	RtVndf;				// 2026-10-29: glossy rays from the GGX distribution of visible normals (Heitz 2018)
-		bool	RtHitLamps;			// 2026-10-29: the 12 nearest scene lamps light the hits the screen cannot show (one shadow ray to the key lamp)
-		bool	RtHitFlashlight;	// 2026-11-07 (perf-reflfix2): the flashlight lights them too (lamp 0, its cone; no shadow ray)
-		float	RtRoughReach;		// 2026-10-29: a ray's reach at roughness 1, as a share of Distance (0 = full reach)
-		float	RtRoughShare;		// 2026-10-29: above this roughness, 1 ray per 2x2 pixels a frame (0 = every pixel)
-		float	RtContactSharpness;	// 2026-10-29: the blur radius share at contact (1 = off: the blur as before)
-		float	RtContactSpread;	// 2026-10-29: a hit this share of the eye's distance from the surface counts as half 'far'
-		float	RtGlowBrightness;	// 2026-10-29: glowing hits (the core's emissive flag) add their colour x this as light
-		bool	RtHitAmbientGrid;	// 2026-10-30: a hit's ambient from the light grid at the hit (AmbientLight's), else the cube near the camera
-		bool	RtRayReuse;			// 2026-10-31: rough pixels reuse their neighbours' ray hits as samples of their own lobe (stochastic SSR resolve)
-		float	RtReuseRoughness;	// 2026-10-31: from this roughness on (RayReuse)
-		bool	RtShadeOffscreen;	// 2026-11-05: a hit out of view is shaded from itself (texture, normal, sun, lamps), not taken from the surroundings cube
-		float	RtWeapon;			// 2026-10-30: the first-person weapon reflects the RT scene, this strong (0 off)
-		bool	RtWater;			// 2026-10-31: water pixels get RT rays; the water shaders read them in place of the planar map
-		bool	RtSkyPanorama;		// 2026-10-31: a sky panorama gathered from the screen's sky pixels; RT misses (and the sky fallback) take it
-		bool	RtWaterSkipPlanar;	// 2026-10-31: with Water, the game's planar water reflection pass is not drawn while RT holds the water
-		float	RtWaterRoughness;	// 2026-10-31: the water's roughness for its rays
-		float	RtWeaponRoughness;	// 2026-10-30: the weapon's roughness where no material data says (MaterialAware / MaterialBuffer)
-		float	RtWeaponMetal;		// 2026-10-30: the weapon's metal guessed from its colour (grey = metal) x this, without material data
-		bool	RtWeaponHands;		// 2026-11-09: the hands and arms of the first-person model reflect like the weapon too (off: the weapon's own pixels only, core/WeaponMask.h)
-		bool	RtHitTextures;		// 2026-10-29: with the core's [Main.Main.RayTracing] HitTextures, hits take the texture's colour (else the draw's average)
-		// UNOFFICIAL 2026-11-07 the RT reflection denoiser (core/RtReflDenoise.h, docs/next/RT-REFLECTION-DENOISER.md): in place of Temporal +
-		// Blur X / Y on frames the RT trace runs (native frames, not under DLSS RR); false: the old path exactly as before
-		bool	RtDenoiser;
-		int		RtDenoiserCore;		// 0 ours (ReBLUR-style), 1 AMD FidelityFX Reflections (ported; A/B)
-		float	RtDenoiserHistory;	// frames of history at most (rough surfaces)
-		float	RtDenoiserMirrorHistory;	// frames of history at the mirror limit (growing to History by roughness 0.25)
-		int		RtMirrorJitter;			// UNOFFICIAL 2026-11-08 (perf-reflfix4) 0 off, 1 with the denoiser, 2 also under DLSS RR
-		float	RtMirrorJitterHistory;	// ... frames of history on jittered mirror pixels
-		bool	RtRideMain;				// UNOFFICIAL 2026-11-11 RideMainExchange: RayGen before RtCore::Frame, the rays in the frame's main exchange (no second round trip)
-		bool	RtFollowRenderScale;	// UNOFFICIAL 2026-11-11 FollowRenderScale: in a RenderScale rect frame the five RT image copies take the rect only
-		float	RtDenoiserBlur;		// ours: the blur's widest reach (grid pixels)
-		float	RtDenoiserAntiLag;	// ours: history further than this many sigmas from this frame's neighbourhood is cut
-		float	RtDenoiserClip;		// FFX: its temporal stability (history clip weight)
-		int		RtDenoiserDebugView;	// ours: 1 raw, 2 accumulated (no blur), 3 history length, 4 blur radius, 5 hit-point share, 6 hit distance
+		// UNOFFICIAL 2026-10-30 weapon reflections ([Shaders.Reflections.RT] Weapon*, the Vulkan trace)
+		float	Weapon;				// the first-person weapon reflects its surroundings, this strong (0 off)
+		float	WeaponRoughness;	// the weapon's roughness where no material data says (MaterialAware / MaterialBuffer)
+		float	WeaponMetal;		// the weapon's metal guessed from its colour (grey = metal) x this, without material data
+		bool	WeaponHands;		// 2026-11-09: the hands and arms of the first-person model reflect like the weapon too (off: the weapon's own pixels only, core/WeaponMask.h)
 	};
 	SettingsStruct	Settings;
 
@@ -117,10 +74,6 @@ public:
 		D3DXVECTOR4	Material;	// UNOFFICIAL 2026-10-20 x: 1 = the material buffer is read, y: MaterialMaxRoughness, z: MaterialReflect
 		D3DXVECTOR4	WetFx;		// 2026-11-19 WetnessEffects consolidation: x 1 = active (+2 = SkylightingMode 1), y rainWetness, z puddleWetness, w MinRainWetness
 		D3DXVECTOR4	WetFx2;		// x MaxPuddleWetness, y PuddleRoughness, z AlbedoBuffer bound on stage 14 for CompositePS, w PuddlesOn
-		D3DXVECTOR4	WaterData;		// UNOFFICIAL 2026-10-31 RT water (TESR_RTWaterData, the water shaders): x 1 = last frame's RT reflection
-									// holds the water, y 1 = the planar pass is skipped this frame, z its strength, w (2026-11-03) the
-									// traced frame's RenderScale (x; 1 native): Buffer's drawn part, WaterReproject is pre-scaled into it
-		D3DXMATRIX	WaterReproject;	// TESR_RTWaterReproject: camera-relative world now -> the clip space of the frame that traced it
 		D3DXMATRIX	ReplaceReproject;	// (2026-11-24) TESR_ReflReplaceReproject (ReplaceForward, EnvTemplate.hlsl): the same, into the frame Buffer holds
 	};
 	ConstantsStruct	Constants;
@@ -166,8 +119,7 @@ public:
 	void	UpdateSettings();
 	bool	ShouldRender();
 	void	RenderBuffers(IDirect3DDevice9* Device);	// trace, history, blur: everything before the composite
-	void	UpdateWaterConstants();						// UNOFFICIAL 2026-10-31 RT water: every frame, the effect on or off (ShaderManager)
-	bool	WaterSkipsPlanar() const { return Constants.WaterData.y > 0.5f; }	// the planar water reflection pass is skipped this frame
+	void	UpdateForwardConstants();					// UNOFFICIAL 2026-11-12 ReplaceForward's constants: every frame, the effect on or off (ShaderManager)
 	bool	PbrWantsCube() const;						// PBR metal / env-map shaders sample TESR_ReflectionsEnv even when floor SSR is off
 	bool	CubeWanted();								// the cube is kept up even when no floor reflects (metal, env maps)
 	bool	CubeStandaloneRunnable();					// safe to step the cube alone when floor SSR is disabled or suppressed
@@ -186,87 +138,20 @@ public:
 
 private:
 	ExtPass				extPasses[8];		// by technique (Blur X and Blur Y share [2])
-	// UNOFFICIAL 2026-10-28 RT reflections ([Shaders.Reflections.RT], Compute\ReflectionsRT.glsl): the trace as RayGen (technique 8,
-	// Compute\ReflectionsRayGen.spv) -> the RT core's helper (Compute\Rt\ReflectionsRT.spv) -> Resolve (technique 9, ReflectionsRTResolve.spv).
-	ExtPass				extRtPasses[2];		// RayGen, Resolve
-	bool				rtTraceFailed = false;	// a pipeline or an image could not be made: the normal trace for the session
-	UINT				rtTraceFrames = 0, rtFallbackFrames = 0;	// for the log: frames traced with RT / RT wanted but the helper had nothing
-	ExtUniformBuffer	extRtUniforms;		// the RtConstants block
-public:	// (the RT core user in Reflections.cpp reads the images)
-	// UNOFFICIAL 2026-11-02 (the reference path tracer, core/RtPathTrace.cpp): the sky panorama written last (SkyPanorama), null when it
-	// was not written in the last few frames (Reflections off, indoors, SkyPanorama off)
-	IDirect3DTexture9*	SkyPanoramaTexture(UInt32 frame, UInt32 maxAge) const { return pano[panoIndex] && panoFrame + maxAge >= frame ? pano[panoIndex] : nullptr; }
-	struct RtImagesStruct {					// half resolution, made on first use: march, hit A16B16G16R16F; dir, ray G32R32F
-		IDirect3DTexture9* March = nullptr;	IDirect3DSurface9* MarchSurface = nullptr;
-		IDirect3DTexture9* Dir = nullptr;	IDirect3DSurface9* DirSurface = nullptr;
-		IDirect3DTexture9* Ray = nullptr;	IDirect3DSurface9* RaySurface = nullptr;
-		IDirect3DTexture9* Hit = nullptr;	IDirect3DSurface9* HitSurface = nullptr;	// written by the helper (shared back by the RT core)
-		IDirect3DTexture9* Shade = nullptr;	IDirect3DSurface9* ShadeSurface = nullptr;	// the same: the hit's albedo and sun visibility
-		IDirect3DTexture9* Spread = nullptr;	IDirect3DSurface9* SpreadSurface = nullptr;	// Resolve: x the hit-distance share for the blur, y (2026-11-07) the hit distance (G16R16F)
-		IDirect3DTexture9* MarchHit = nullptr;	IDirect3DSurface9* MarchHitSurface = nullptr;	// UNOFFICIAL 2026-11-07 RayGen: the march's hit distance (R16F)
-		IDirect3DTexture9* Bounce = nullptr;	IDirect3DSurface9* BounceSurface = nullptr;	// UNOFFICIAL 2026-11-07 (perf-reflfix) the helper: MetalBounce's tint + distance
-	};
-	RtImagesStruct		Rt;
-	void				RtRegister();		// its RT core user (ShaderManager, once, before the core's first frame)
-	// UNOFFICIAL 2026-11-11 [Shaders.Reflections.RT] RideMainExchange (off: returns at once). Right before RtCore::Frame (EffectChain
-	// PreStep_RtCore; GameTarget = the scene's target): the material buffer and RayGen are drawn now, so the reflection rays go into
-	// the frame's main exchange as a Point-0 user and RtTrace later needs no exchange of its own. Any reason it cannot (logged per
-	// change): nothing is armed and RtTrace runs as before.
-	void				RtRideBeforeFrame(IDirect3DDevice9* Device, IDirect3DSurface9* GameTarget);
-	std::string			RtStatusText() const;	// UNOFFICIAL 2026-11-01: the RT trace's state as of its last frame, for the REPORT block
-	bool				NothingReflects() const { return nothingReflects; }	// UNOFFICIAL 2026-11-05: ShouldRender found no reflecting surface (the Ray tracing page)
-	bool				RtWeaponActive() const { return Enabled && Settings.RtEnabled && Settings.RtWeapon > 0.0f && RtWanted(); }	// UNOFFICIAL 2026-11-20: only replace forward env map on 1st-person when RT weapon reflections are actually active
-	bool				WeaponReflectionsActive() const;	// UNOFFICIAL 2026-11-24: active for RT OR non-RT Vulkan weapon reflections
+public:
+	bool				WeaponReflectionsActive() const;	// UNOFFICIAL 2026-11-24: the Vulkan weapon reflections run
 private:
-	bool				NonRtWeaponActive() const;
-	bool				nothingReflects = false;	// dry, GroundSheen / InteriorFloors 0, no material reflections (ShouldRender, last asked)
+	bool				VulkanWeaponActive() const;
 	bool				PuddlesActive = false;	// 2026-11-08 Puddles: standing water left outdoors (the passes run for it after the rain)
-	bool				rtRays = false;		// this frame's RayGen casts rays (the helper is up; false in SplitTest)
 	float				WeaponFovScale() const;	// UNOFFICIAL 2026-10-30
-	bool				weaponFrame = false;	// UNOFFICIAL 2026-10-30: this frame's RT trace takes the first-person weapon too ([Shaders.Reflections.RT] Weapon)
-	bool				waterFrame = false;		// UNOFFICIAL 2026-10-31: this frame's RT trace takes the water too ([Shaders.Reflections.RT] Water)
-	// UNOFFICIAL 2026-10-31 SkyPanorama (ReflectionsSkyPano.frag): two 128 x 128 maps, last frame's and this frame's.
-	IDirect3DTexture9*	pano[2] = {};
-	IDirect3DSurface9*	panoSurface[2] = {};
-	int					panoIndex = 0;			// the one written last
-	UINT				panoFrame = 0;			// the FrameNumber it was written in
-	bool				panoReady = false;		// written this frame: the passes after it read it
-	bool				panoDrawing = false;	// inside its own pass (technique 10)
-	bool				panoFailed = false;
-	ExtPass				extPanoPass;
-	void				RenderSkyPano(IDirect3DDevice9* Device);
-	UINT				rtWaterFrame = 0;		// the FrameNumber whose Buffer holds the water's RT reflection (0 none)
-	D3DXMATRIX			rtWaterView, rtWaterInvView, rtWaterProj;	// that frame's camera
-	D3DXVECTOR4			rtWaterCameraPos = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);
-	float				rtWaterScaleX = 1.0f, rtWaterScaleY = 1.0f;	// UNOFFICIAL 2026-11-03 that frame's RenderScale rect (1: native)
-	bool				rtResolved = false;	// Resolve drew this frame (the blur passes read Rt.Spread)
-	bool				rtDenoiseFrame = false;	// UNOFFICIAL 2026-11-07: this frame's RT trace feeds the RT reflection denoiser (RayGen / Resolve: rt5.x)
-	float				mirrorJitterCode = 0.0f;	// UNOFFICIAL 2026-11-08 (perf-reflfix4) this frame's MirrorJitter code (0 off): RtMirrorJitter.glsl
-	bool				RunRtDenoiser(IDirect3DDevice9* Device, IDirect3DTexture9* signal, const D3DXMATRIX* reproject);	// false: not run (the old path then)
-	void				RtDenoiseIdle();
-	bool				RtWanted() const;	// RT on, nothing failed, the RT core up (its helper alive, RT on that GPU)
-	bool				RtImages();			// makes Rt on first use
-	float				RtSunAmount() const;	// the sun's share for the hits (0 at night and indoors)
-	bool				RtTrace(IDirect3DDevice9* Device, IDirect3DSurface9* target);	// RayGen, the helper, Resolve into target; false: draw the normal trace
-	// UNOFFICIAL 2026-11-11 (RideMainExchange) RtTrace's first half, as it was: this frame's weapon / water / lamps, the RayGen pass and
-	// the helper pass's constants (RtPending). False: RayGen was not drawn.
-	bool				RtRayGen(IDirect3DDevice9* Device);
-	// ... and RenderBuffers' first lines, as they were: what this frame's trace is (DLSS RR raw, Temporal, the denoiser, MirrorJitter)
-	// and the trace's noise frame (TESR_ReflectionsData2.w). The same answers at any point of a frame.
-	void				RtFrameMode(bool& rrRaw, bool& temporal);
-	float				RtNoiseFrame(bool temporal, bool rrRaw) const;
-	UINT				materialEarlyFrame = 0xFFFFFFFF;	// the FrameNumber RtRideBeforeFrame ran CaptureMaterial in (the chain's own call then returns at once)
-	UINT				rtRideFrame = 0xFFFFFFFF;	// the FrameNumber RtRideBeforeFrame drew RayGen in
-	float				rtRideNoise = 0.0f, rtRideJitter = 0.0f;	// what that RayGen was drawn with (RtTrace checks them again)
-	bool				rtRideDenoise = false;
-	UINT				rtRideFrames = 0, rtRideMissed = 0;	// for the log: frames the rays rode the main exchange / armed but not recorded there
+	bool				weaponFrame = false;	// UNOFFICIAL 2026-10-30: this frame's trace takes the first-person weapon too ([Shaders.Reflections.RT] Weapon)
 	ExtUniformBuffer	extUniforms;
 	D3DXVECTOR4			extSky = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);	// NVR_ReflectionsSky as RenderBuffers set it
 	IDirect3DTexture9*	extSkyTexture = nullptr;	// the sky visibility it bound on stage 14 (null: none)
 	D3DXMATRIX	lastView, lastInvView, lastProj;
 	D3DXVECTOR4	lastCameraPos = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);
 	D3DXVECTOR2	lastJitter = D3DXVECTOR2(0.0f, 0.0f);	// UNOFFICIAL 2026-11-09 TemporalJitterFix: the depth jitter of the frame lastView is
-	float		lastDenoiseScaleX = 1.0f, lastDenoiseScaleY = 1.0f;	// 2026-11-19 RenderRect sub-rect scale of the last rendered frame (for RtReflDenoise)
+	float		lastDenoiseScaleX = 1.0f, lastDenoiseScaleY = 1.0f;	// 2026-11-19 RenderRect sub-rect scale of the last rendered frame (ReplaceForward's lookup)
 	UINT		lastRenderedFrame = 0;	// TheFrameRateManager->FrameNumber of the last frame this effect drew (UNOFFICIAL 2026-10-18: it counted
 										// UpdateConstants calls, two a frame, so last frame's history and cube were never kept)
 	bool		haveHistory = false;

@@ -109,7 +109,7 @@ namespace FoldHighlights {
 	// Early in the pass hooks: true = skip this pass (a highlight pass of an object whose light passes drew its highlights).
 	inline bool Skip(const void* passPtr, bool world) {
 		if (!On || !world || !passPtr) return false;
-		const PointShadowForward::RenderPassView* pass = (const PointShadowForward::RenderPassView*)passPtr;
+		const GamePass::RenderPassView* pass = (const GamePass::RenderPassView*)passPtr;
 #if NVR_TEST_TOOLS
 		if (pass->passEnum >= 0x14A && pass->passEnum <= 0x153) {	// diagnostic: does the vertex colour flag match the texture pass the game picked?
 			const UInt8* state = Slot(pass->geometry, false);
@@ -133,7 +133,7 @@ namespace FoldHighlights {
 	inline void ForDraw(IDirect3DDevice9* device, const void* passPtr, bool world, float& fold, float& vertexColor) {
 		fold = 0.0f; vertexColor = 0.0f; LastBase = nullptr;
 		if (!On || !world || !passPtr) return;
-		const PointShadowForward::RenderPassView* pass = (const PointShadowForward::RenderPassView*)passPtr;
+		const GamePass::RenderPassView* pass = (const GamePass::RenderPassView*)passPtr;
 		if (pass->passEnum != BindPass || BindKind == KindNone) {
 			if (PassSums::KindOf(pass->passEnum) == PassSums::Lamps) {	// an extra lamp pass of a folded object drawn without NVR's shader
 				UInt8* state = Slot(pass->geometry, false);

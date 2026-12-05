@@ -34,18 +34,11 @@ struct ChainContext {
 	IDirect3DSurface9*		RenderedSurface = nullptr;	// TheTextureManager->RenderedSurface at the start of the call (ChainBegin's legacy copy)
 
 	// pre-tonemap: flags one step computes and later steps read
-	bool					forwardInterior = false;	// ShadowPlan -> ShadowPasses, CompositePlan, InteriorApplyPass
-	bool					keepDarkening = false;		// ShadowPlan -> ShadowPasses, CompositePlan, ShadowApply
 	bool					ambientLight = false;		// AmbientLightTakeover -> HiZ, CompositePlan, AmbientLight
 	AmbientOcclusionEffect*	AO = nullptr;				// CompositePlan (Effects.AmbientOcclusion) -> AmbientOcclusion, AmbientLight, VolumetricFog
 	VolumetricFogEffect*	Fog = nullptr;				// CompositePlan (Effects.VolumetricFog) -> AmbientOcclusion, VolumetricLightGrid, VolumetricFog, VolumetricLight
-	bool					shadowApplies = false;		// CompositePlan -> AmbientOcclusion, VolumetricFog, ShadowApply
 	bool					aoApplies = false;			// CompositePlan -> AmbientOcclusion, VolumetricFog
-	bool					foldCheckFrame = false;		// CompositePlan -> ShadowApply, VolumetricFog (InteriorShadowFoldCheck, test builds)
-	bool					interiorApplies = false;	// CompositePlan -> ShadowApply, AmbientOcclusion, VolumetricFog
 	bool					composite = false;			// CompositePlan; AmbientOcclusion clears it when the AO cannot defer -> VolumetricFog
-	bool					pairApply = false;			// CompositePlan -> ShadowApply, AmbientOcclusion
-	bool					shadowIntoAmbientLight = false;	// CompositePlan -> ShadowApply, AmbientLight
 	bool					specularRenders = false;	// SpecularBouncePlan -> WetFlashlightSpecularUnderwater
 	bool					bounceIntoSpecular = false;	// SpecularBouncePlan -> BounceLight
 	bool					lightGrid = false;			// VolumetricLightGrid -> VolumetricFog, VolumetricLight

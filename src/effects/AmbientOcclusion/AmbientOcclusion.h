@@ -46,21 +46,6 @@ public:
 	// constants are kept up (UpdateSkyConstants, also called by ShaderManager while this effect is off), this effect's sky pass runs just
 	// before AmbientLight (ShaderManager) and AmbientLight's Apply takes the sky target's factor.
 	void UpdateSkyConstants();
-	// UNOFFICIAL 2026-10-28 (fork RT, [Shaders.AmbientOcclusion.RT]; core/RtAmbient.h, RtCore.h): this effect is the RT core's AO user.
-	// RtRegister once before the core's first frame (ShaderManager, with the RT sun's); RtRecord at the core's point of the frame; RtRaw:
-	// this frame's traced AO / sky values (AmbientLight's RT estimate reads them too), or null.
-	static void RtRegister();
-	static std::string RtStatusText();	// UNOFFICIAL 2026-11-01: the RT AO's state as of this frame, for the REPORT block
-	static IDirect3DSurface9* RtRawSurface();	// UNOFFICIAL 2026-11-01: the last trace's output (x = AO visibility; null before the first), for the REPORT block
-	void RtRecord(IDirect3DDevice9* Device);
-	// UNOFFICIAL 2026-11-09 (diagnostic): the RT AO / GI buffers as PixelInspector stages (what the rays start from, what the helper
-	// returned, what the denoisers made of it), so one capture says at which stage a wrong picture begins. EffectChain, after AmbientLight.
-	void RtInspect();
-	IDirect3DTexture9* RtRaw();
-	IDirect3DTexture9* RtSkyRaw();	// (rt-sky) this frame's traced AO/sky raw buffer when SkyReady(), or null
-	IDirect3DTexture9* RtGI();	// (rt-ao-gi) this frame's traced bounce light, or null
-	IDirect3DTexture9* RtDenoised(IDirect3DDevice9* Device);
-	IDirect3DTexture9* RtDenoisedGI(IDirect3DDevice9* Device);	// (2026-10-29) the bounce light through RtDenoise's RGB mode (half), or null	// (2026-10-29) this frame's AO visibility through RtDenoise (.r, screen size), or null
 	static bool SkyHostedByAmbientLight();
 	static D3DXVECTOR2 SkyTakeComposite();	// LightCap for VolumetricFog's composites (Includes/SkyTake.hlsl): x the cap's scale, y no limit
 
@@ -80,17 +65,9 @@ public:
 	void	RegisterTextures();
 	void	UpdateSettings();
 	bool	ShouldRender();
-	// UNOFFICIAL 2026-11-23 Idle targets: park AO/RT AO/RT GI buffers while off (exclude NVR_SkyVis*, which AmbientLight may host).
+	// UNOFFICIAL 2026-11-23 Idle targets: park the AO buffers while off (exclude NVR_SkyVis*, which AmbientLight may host).
 	bool	TargetParkable(const char* SamplerName) override {
-		return strncmp(SamplerName, "NVR_AOBuffer", 12) == 0 || strncmp(SamplerName, "NVR_AORTHistory", 15) == 0 ||
-			strncmp(SamplerName, "NVR_RTAO", 8) == 0 || strncmp(SamplerName, "NVR_RTGI", 8) == 0;
-	}
-	bool	AmbientLightWantsRt() const;
-	// P12 fix: keep NVR_RTAO* and NVR_RTGI* active whenever AmbientLight consumes RT AO/Sky/GI even if standalone AmbientOcclusion is off.
-	bool	TargetWanted(const char* SamplerName) override {
-		if (strncmp(SamplerName, "NVR_RTAO", 8) == 0 || strncmp(SamplerName, "NVR_RTGI", 8) == 0)
-			return Enabled || AmbientLightWantsRt();
-		return TargetsWanted();
+		return strncmp(SamplerName, "NVR_AOBuffer", 12) == 0;
 	}
 	void Render(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget,
 		IDirect3DSurface9* RenderedSurface, UINT techniqueIndex, bool ClearRenderTarget,
@@ -106,30 +83,4 @@ private:
 	bool	ExtDedicated(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget, IDirect3DSurface9* RenderedSurface, IDirect3DTexture9* const* Textures,
 				IDirect3DSurface9* const* Surfaces, const D3DXVECTOR4& Layout, bool GTAOEstimate, IDirect3DTexture9* OrthoMap, IDirect3DTexture9* SkyVis);
 	bool	ExtSkyVisibility(IDirect3DSurface9* Target, const D3DSURFACE_DESC& Desc, IDirect3DTexture9* OrthoMap, IDirect3DTexture9* SunMask, IDirect3DTexture9* SmoothedNormals);
-	// UNOFFICIAL 2026-10-28 (fork RT, [Shaders.AmbientOcclusion.RT]; core/RtAmbient.h): the RT estimate (into the AO target 1), its
-	// temporal pass (target 1 + last frame's history -> target 0 + this frame's history) and the RT sky pass. The history pair is made
-	// at the AO target's size the first time it is needed (again when that size changes).
-	ExtPass				extEstimateRT, extTemporalRT, extSkyRT, extInputRT;
-	ExtUniformBuffer	extRtUniforms;
-	IDirect3DTexture9*	rtInputTexture = nullptr;	// NVR_RTAOInput (half, G32R32F): what the helper's trace starts from
-	IDirect3DSurface9*	rtInputSurface = nullptr;
-	IDirect3DTexture9*	rtRawTexture = nullptr;		// NVR_RTAORaw (half, A16B16G16R16F): the trace's result
-	IDirect3DSurface9*	rtRawSurface = nullptr;
-	IDirect3DTexture9*	rtGITexture = nullptr;		// (rt-ao-gi) NVR_RTGIRaw (half, A16B16G16R16F): the bounce light
-	IDirect3DSurface9*	rtGISurface = nullptr;
-	IDirect3DTexture9*	rtLightTexture = nullptr;	// (GI v2) NVR_RTGIFrameLight (half, A16B16G16R16F): the lit frame for on-screen bounce hits
-	IDirect3DSurface9*	rtLightSurface = nullptr;
-	IDirect3DTexture9*	rtDenoisedTexture = nullptr;	// (2026-10-29) NVR_RTAODenoised (screen, R16F): RtDenoise's output
-	IDirect3DSurface9*	rtDenoisedSurface = nullptr;
-	IDirect3DTexture9*	rtDenoisedGITexture = nullptr;	// (2026-10-29) NVR_RTGIDenoised (half, A16B16G16R16F)
-	IDirect3DSurface9*	rtDenoisedGISurface = nullptr;
-	UINT				rtWidth = 0, rtHeight = 0;
-	IDirect3DTexture9*	rtHistoryTexture[2] = {};
-	IDirect3DSurface9*	rtHistorySurface[2] = {};
-	IDirect3DTexture9*	rtHistorySeen = nullptr;
-	UINT				rtHistoryWidth = 0, rtHistoryHeight = 0;
-	int					rtHistoryIndex = 0;
-	bool	ExtEstimateRT(IDirect3DDevice9* Device, IDirect3DTexture9* const* Textures, IDirect3DSurface9* const* Surfaces, const D3DSURFACE_DESC& Target);
-	bool	ExtSkyVisibilityRT(IDirect3DSurface9* Target, IDirect3DTexture9* SunMask, IDirect3DTexture9* SmoothedNormals);
-	void	RtTemporalSetup(const D3DSURFACE_DESC& AoDesc);	// UNOFFICIAL 2026-11-03: the RT temporal constants (ExtDedicated, Render's D3D9 loop)
 };

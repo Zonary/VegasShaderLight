@@ -30,11 +30,6 @@ uniform sampler2D DisplacementMap : register(s3); //unused
 uniform sampler2D DepthMap : register(s4); //unused
 uniform sampler2D TESR_samplerWater : register(s5) < string ResourceName = "Water\water_NRM.dds"; > = sampler_state { ADDRESSU = WRAP; ADDRESSV = WRAP; ADDRESSW = WRAP; MAGFILTER = ANISOTROPIC; MINFILTER = ANISOTROPIC; MIPFILTER = ANISOTROPIC; } ;
 
-// UNOFFICIAL 2026-10-31 RT water reflections (Includes/Water.hlsl getRTWaterReflection)
-#define RT_WATER
-uniform float4 TESR_RTWaterData : register(c40); // x 1 = last frame's RT reflection holds the water, y 1 = no planar map this frame, z strength
-uniform row_major float4x4 TESR_RTWaterReproject : register(c41); // camera-relative world now -> that frame's clip space
-uniform sampler2D TESR_ReflectionsBuffer : register(s7) = sampler_state { ADDRESSU = CLAMP; ADDRESSV = CLAMP; MAGFILTER = LINEAR; MINFILTER = LINEAR; MIPFILTER = NONE; };
 
 #include "Includes/Helpers.hlsl"
 #include "Includes/Water.hlsl"
@@ -60,7 +55,7 @@ PS_OUTPUT main(PS_INPUT pa) {
     float3 surface_normal = getWaveTexture(pa, flat_dist, TESR_WaveParams).xyz;
     float refraction_coeff = ((saturate(flat_dist * 0.002) * (-4 + VarAmounts.w)) + 4);
     float4 reflection_pos = getReflectionSamplePosition(pa, surface_normal, refraction_coeff);
-    float4 refl_c = getRTWaterReflection(pa, surface_normal, refraction_coeff, linearize(tex2Dproj(ReflectionMap, reflection_pos)), lin_horizon_color);
+    float4 refl_c = linearize(tex2Dproj(ReflectionMap, reflection_pos));
 
     float4 pix = linearize(TESR_WaterLODColor) * sun_luma; // UNOFFICIAL LOD seam: same constant as the closeup water's fade target
     // color = getDiffuse(surfaceNormal, TESR_SunDirection.xyz, eyeDirection, distance, linHorizonColor, color);
