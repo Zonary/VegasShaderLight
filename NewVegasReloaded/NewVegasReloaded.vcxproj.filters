@@ -118,9 +118,6 @@
     <ClInclude Include="..\src\effects\Precipitations\Rain.h">
       <Filter>Effects</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\effects\GpuParticles\GpuParticles.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
     <ClInclude Include="..\src\effects\Grass\GpuGrass.h">
       <Filter>Effects</Filter>
     </ClInclude>
@@ -143,9 +140,6 @@
       <Filter>Effects</Filter>
     </ClInclude>
     <ClInclude Include="..\src\effects\Bodycam\Bodycam.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\Dream\Dream.h">
       <Filter>Effects</Filter>
     </ClInclude>
     <ClInclude Include="..\src\effects\Reflections\Reflections.h">
@@ -301,9 +295,6 @@
     <ClInclude Include="..\src\core\DxvkCompute.h">
       <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\core\HiZ.h">
-      <Filter>Core</Filter>
-    </ClInclude>
     <ClInclude Include="..\src\core\Upscaler.h">
       <Filter>Core</Filter>
     </ClInclude>
@@ -420,9 +411,6 @@
     <ClCompile Include="..\src\effects\AmbientLight\AmbientLight.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\effects\BarrelHaze\BarrelHaze.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
     <ClCompile Include="..\src\effects\BloomLegacy\BloomLegacy.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
@@ -468,9 +456,6 @@
     <ClCompile Include="..\src\effects\Precipitations\Rain.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\effects\GpuParticles\GpuParticles.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
     <ClCompile Include="..\src\effects\Grass\GpuGrass.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
@@ -493,9 +478,6 @@
       <Filter>Effects</Filter>
     </ClCompile>
     <ClCompile Include="..\src\effects\Bodycam\Bodycam.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\Dream\Dream.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
     <ClCompile Include="..\src\effects\Reflections\Reflections.cpp">
@@ -625,9 +607,6 @@
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="..\src\core\DxvkCompute.cpp">
-      <Filter>Core</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\core\HiZ.cpp">
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="..\src\core\RenderPass.cpp">

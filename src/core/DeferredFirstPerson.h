@@ -19,8 +19,7 @@
 //     1. the view-model mark: one quad, depth-tested against the first-person depth just drawn (written = the view model's), sets stencil
 //        bit 0x40 there and clears it everywhere else. The world's light passes ran before the view model was drawn, so they never touch it;
 //        these passes run only where the mark is, so they never touch the world;
-//     2. GearWeather (core/GearWeather.h), when on: the weather layers into the view model's G-buffer;
-//     3. DeferredSun::Apply and DeferredLamps::Apply again (Vm.on: the first-person camera's ray mapping, its own projection for the depth
+//     2. DeferredSun::Apply and DeferredLamps::Apply again (Vm.on: the first-person camera's ray mapping, its own projection for the depth
 //        test, the lamps placed as the game places them for first person, the sun's shadow through ViewModelShadows' map, positions from the
 //        G-buffer's camera distance, the stencil test on the mark) into a light target (fp16, cleared over the view model's box);
 //     3. the resolve: the frame (the stored curve by now: LinearScene encoded it at the world's end) at the mark gets enc(dec(frame) + light)
@@ -47,8 +46,7 @@
 #include "DeferredSkin.h"
 #include "FlashlightDeferred.h"
 #include "ViewModelLight.h"
-#include "GearWeather.h"
-#include "RtLightUnits.h"
+#include "../effects/PBR/PBR.h"
 #include "ScopeOverlay.h"
 
 namespace DeferredFirstPerson {
@@ -93,12 +91,12 @@ namespace DeferredFirstPerson {
 			why ? why : " (the view model writes the G-buffer; DeferredSun / DeferredLamps light it again with the first-person camera)");
 	}
 
-	// ShaderManager::Initialize (never on the render thread): the resolve and mark shaders, and GearWeather's pass.
+	// ShaderManager::Initialize (never on the render thread): the resolve and mark shaders.
 	inline void Load() {
 		if (!WantedAtStartup() || ResolvePS || Failed) return;
 		IDirect3DDevice9* d = TheRenderManager ? TheRenderManager->device : nullptr;
 		if (!d) return;
-		// c0: x gamma, y 1/gamma, z 1=linear, w 1=GearWeather ambient update; c1: flat ambient + sky scale; c2..c10: sky SH; c11: CopyTex box UVs.
+		// c0: x gamma, y 1/gamma, z 1=linear.
 		static const char* kResolve =
 			"sampler2D F : register(s0); sampler2D L : register(s1);"
 			"float4 G : register(c0);"
@@ -114,14 +112,12 @@ namespace DeferredFirstPerson {
 		ResolvePS = CapturedNormals::FullScreenShader(d, kResolve, "DeferredFirstPerson resolve", Failed);
 		NullPS = ResolvePS ? CapturedNormals::FullScreenShader(d, kNull, "DeferredFirstPerson mark", Failed) : nullptr;
 		if (!ResolvePS || !NullPS) { Failed = true; Logger::Log("[ERROR] UNOFFICIAL DeferredFirstPerson: its shaders did not compile: first person stays forward"); return; }
-		Logger::Log("UNOFFICIAL DeferredFirstPerson: loaded (the view model through the deferred renderer, test only)%s", GearWeather::WantedAtStartup() ? "; GearWeather on" : "");
-		GearWeather::Load();
+		Logger::Log("UNOFFICIAL DeferredFirstPerson: loaded (the view model through the deferred renderer, test only)");
 	}
 
 	// Once a frame (Render.cpp, after DeferredSun::BeginFrame).
 	inline void BeginFrame() {
 		Decided = false;
-		GearWeather::BeginFrame(WantedAtStartup() && !Failed && DeferredRenderer::Live);
 		if (!WantedAtStartup() || !GpuTimer::Enabled) { StatFrames = 0; return; }
 		if (++StatFrames < 240) return;
 		const double f = (double)StatFrames;
@@ -213,20 +209,6 @@ namespace DeferredFirstPerson {
 		Camera = camera;
 		Decided = true;
 		CapturedNormals::VmDeferred = true;	// (BeginViewModelSpan opens the span for it)
-		if (GearWeather::Live && GearWeather::Pass && NullPS) {	// GearWeather: the ids' bits cleared over the screen first (a stencil-only quad), so a part's pixels hold its own id or none
-			IDirect3DSurface9* rt = nullptr;
-			D3DSURFACE_DESC t = {};
-			if (SUCCEEDED(d->GetRenderTarget(0, &rt)) && rt && SUCCEEDED(rt->GetDesc(&t)) && (State || SUCCEEDED(d->CreateStateBlock(D3DSBT_ALL, &State)))) {
-				D3DVIEWPORT9 vp = {}; d->GetViewport(&vp);
-				State->Capture();
-				const RECT screen = { 0, 0, (LONG)t.Width, (LONG)t.Height };
-				Quad(d, screen, t.Width, t.Height, 0.0f, D3DCMP_ALWAYS, D3DCMP_ALWAYS, 0, 0xFF, GearWeather::kIdMask | GearWeather::kMark, D3DSTENCILOP_REPLACE, D3DSTENCILOP_REPLACE, 0, NullPS);
-				d->SetViewport(&vp);
-				State->Apply();
-				if (PassSums::AfterStateBlock) PassSums::AfterStateBlock(d);
-			}
-			if (rt) rt->Release();
-		}
 	}
 
 	// Render.cpp, right after CapturedNormals::BeginViewModelSpan.
@@ -238,8 +220,6 @@ namespace DeferredFirstPerson {
 		DeferredRenderer::ViewModelRoot = Player->firstPersonNiNode;
 		DeferredLamps::DeferredBindsThisSpan = 0;		// (the world's were used by its passes: these count the view model's)
 		DeferredSun::LightFreeBindsThisSpan = DeferredSun::OlderBindsThisSpan = 0;
-		SkinInfo* skin = Player->firstPersonSkinInfo;
-		GearWeather::BeginTagging(skin ? skin->WeaponNode : nullptr);	// (the ids' bits were cleared in Begin)
 	}
 
 	// A stencil / colour quad over a box (pixels) of the bound targets: ALWAYS, ref, write mask, the pass and depth-fail ops; z: the quad's
@@ -308,36 +288,6 @@ namespace DeferredFirstPerson {
 		return nullptr;
 	}
 
-	// The view model's screen box from its parts' bounds (as ShadowManager's ViewModelSpheres gathers them), the whole view if none.
-	inline void Spheres(NiAVObject* o, RECT& box, bool& any, int depth) {
-		// (2026-11-16) not the root's APP_CULLED: the game clears it only inside the first-person render (Render.cpp's ViewModelShadows note) and
-		// sets it again after, so read here (after the render) the walk stopped at the root and the box was always the whole screen (batch 8:
-		// "box pixels 2,073,600" in every window)
-		if (!o || depth > 48 || (depth > 0 && (o->m_flags & NiAVObject::NiFlags::APP_CULLED))) return;
-		if (o->IsGeometry()) {
-			NiGeometry* g = static_cast<NiGeometry*>(o);
-			NiSkinInstance* skin = g->skinInstance;
-			RECT r;
-			if (skin && skin->SkinData && skin->SkinData->BoneData && skin->BoneObjects) {
-				for (UInt32 i = 0; i < skin->SkinData->Bones; i++)
-					if (SkinBones::Live(skin->BoneObjects[i]) && skin->SkinData->BoneData[i].Verts) {
-						const D3DXVECTOR4 s = GearWeather::Sphere(skin->BoneObjects[i]->m_worldTransform, skin->SkinData->BoneData[i].Bound, Eye);
-						if (GearWeather::Near(s) && GearWeather::SphereBox(s, Frame, r)) GearWeather::Grow(box, r, any);
-					}
-			}
-			else if (g->geomData) { const D3DXVECTOR4 s = GearWeather::Sphere(g->m_worldTransform, g->geomData->m_kBound, Eye); if (GearWeather::Near(s) && GearWeather::SphereBox(s, Frame, r)) GearWeather::Grow(box, r, any); }
-			return;
-		}
-		NiNode* n = o->IsNiNode();
-		if (!n) return;
-		if (n->IsKindOf<NiSwitchNode>()) {
-			NiSwitchNode* s = static_cast<NiSwitchNode*>(n);
-			if (s->m_iIndex >= 0 && s->m_iIndex < n->m_children.end) Spheres(n->m_children.data[s->m_iIndex], box, any, depth + 1);
-			return;
-		}
-		for (int i = 0; i < n->m_children.end; i++) Spheres(n->m_children.data[i], box, any, depth + 1);
-	}
-
 	inline bool Ensure(IDirect3DDevice9* d, IDirect3DTexture9*& tex, IDirect3DSurface9*& surf, D3DSURFACE_DESC& made, UINT w, UINT h, D3DFORMAT format, const char* what) {
 		if (tex && made.Width == w && made.Height == h && made.Format == format) return true;
 		if (surf) { surf->Release(); surf = nullptr; }
@@ -354,7 +304,6 @@ namespace DeferredFirstPerson {
 
 	// Render.cpp, right after CapturedNormals::EndViewModelSpan (the G-buffer unbound), before the view model's shadow constants are put back.
 	inline void End(IDirect3DDevice9* d) {
-		GearWeather::EndTagging();
 		CapturedNormals::VmDeferred = false;
 		if (!Open) return;
 		Open = false;
@@ -375,12 +324,7 @@ namespace DeferredFirstPerson {
 		D3DVIEWPORT9 vp = {}; d->GetViewport(&vp);
 		float proj[2] = {};
 		const char* why = MakeFrame(vp, t.Width, t.Height, proj);
-		RECT box = {}; bool any = false;
-		if (!why) {	// the parts' screen box: GearWeather's copies only (the light passes, their clear and the resolve go by the stencil mark)
-			Spheres(Player->firstPersonNiNode, box, any, 0);
-			GearWeather::ClipTo(box, t.Width, t.Height);
-			if (!any || box.right <= box.left || box.bottom <= box.top) box = { 0, 0, (LONG)t.Width, (LONG)t.Height };
-		}
+		const RECT box = { 0, 0, (LONG)t.Width, (LONG)t.Height };	// (the light passes, their clear and the resolve go by the stencil mark)
 		if (!why && (!Ensure(d, LightTex, LightSurf, LightMade, t.Width, t.Height, D3DFMT_A16B16G16R16F, "the light target") ||
 			!Ensure(d, FrameTex, FrameSurf, FrameMade, t.Width, t.Height, t.Format, "the frame's copy"))) why = "a target could not be made";
 		if (why) {
@@ -402,8 +346,7 @@ namespace DeferredFirstPerson {
 			Logger::Log("UNOFFICIAL DeferredFirstPerson: frame %u: eye off the world eye + offset %.3f units, forward cosine %.6f, offset (%.1f %.1f %.1f) | tan fp %.4f / %.4f, world %.4f / %.4f | "
 				"depth terms %.6g %.6g, the renderer's projection now %.6g %.6g | deferred binds: lamps %u, sun %u | %ux%u | sun map %s",
 				(unsigned)TheFrameRateManager->FrameNumber, EyeOff, Turn, Offset.x, Offset.y, Offset.z, Frame[0].w, Frame[1].w, fabsf(TheRenderManager->InvProjMatrix._11), fabsf(TheRenderManager->InvProjMatrix._22),
-				proj[0], proj[1], rp._33, rp._43, DeferredLamps::DeferredBindsThisSpan, DeferredSun::LightFreeBindsThisSpan, box.left, box.top, box.right, box.bottom, t.Width, t.Height,
-				GearWeather::PartCount, GearWeather::NearestPart, GearWeather::Live ? "live" : "off", GearWeather::Sent[0], GearWeather::Sent[1], GearWeather::Sent[2], GearWeather::Sent[3],
+				proj[0], proj[1], rp._33, rp._43, DeferredLamps::DeferredBindsThisSpan, DeferredSun::LightFreeBindsThisSpan, t.Width, t.Height,
 				DeferredSun::Vm.charData[3] > 0.0f ? "this frame's" : "none");
 		}
 		StatBoxPixels += (unsigned long long)(box.right - box.left) * (unsigned long long)(box.bottom - box.top);
@@ -417,20 +360,18 @@ namespace DeferredFirstPerson {
 		{	// 1. the mark: bit 0x40 where the first-person depth was written (the quad just inside the clear value, the test "nearer than it")
 			static GpuTimer markTimer("First person: view-model mark");
 			GpuProfileScope gpu(markTimer, d);
-			Quad(d, screen, t.Width, t.Height, reversed ? 1.0e-5f : 1.0f - 1.0e-5f, reversed ? D3DCMP_LESS : D3DCMP_GREATER, D3DCMP_ALWAYS, GearWeather::kMark, 0xFF,
-				GearWeather::kMark, D3DSTENCILOP_REPLACE, D3DSTENCILOP_ZERO, 0, NullPS);
+			Quad(d, screen, t.Width, t.Height, reversed ? 1.0e-5f : 1.0f - 1.0e-5f, reversed ? D3DCMP_LESS : D3DCMP_GREATER, D3DCMP_ALWAYS, kMark, 0xFF,
+				kMark, D3DSTENCILOP_REPLACE, D3DSTENCILOP_ZERO, 0, NullPS);
 		}
-		// 2. the weather on the gear (its own targets: the G-buffer's albedo and material)
-		const bool gwApplied = GearWeather::Apply(d, Frame, Eye, box);
 		d->SetRenderTarget(1, nullptr);
 		// 2. the light passes into the light target, at the mark only. The target is cleared at the mark (a stencil-tested quad, not the box:
 		// a marked pixel outside the parts' bounds must not keep an old frame's light)
 		d->SetRenderTarget(0, LightSurf);
-		Quad(d, screen, t.Width, t.Height, 0.0f, D3DCMP_ALWAYS, D3DCMP_EQUAL, GearWeather::kMark, GearWeather::kMark, 0, D3DSTENCILOP_KEEP, D3DSTENCILOP_KEEP, 0xF, NullPS);
+		Quad(d, screen, t.Width, t.Height, 0.0f, D3DCMP_ALWAYS, D3DCMP_EQUAL, kMark, kMark, 0, D3DSTENCILOP_KEEP, D3DSTENCILOP_KEEP, 0xF, NullPS);
 		d->SetViewport(&vp);
 		d->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
-		d->SetRenderState(D3DRS_STENCILREF, GearWeather::kMark);
-		d->SetRenderState(D3DRS_STENCILMASK, GearWeather::kMark);
+		d->SetRenderState(D3DRS_STENCILREF, kMark);
+		d->SetRenderState(D3DRS_STENCILMASK, kMark);
 		d->SetRenderState(D3DRS_STENCILWRITEMASK, 0);
 		d->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_KEEP); d->SetRenderState(D3DRS_STENCILFAIL, D3DSTENCILOP_KEEP); d->SetRenderState(D3DRS_STENCILZFAIL, D3DSTENCILOP_KEEP);
 		d->SetRenderState(D3DRS_TWOSIDEDSTENCILMODE, FALSE);
@@ -460,43 +401,18 @@ namespace DeferredFirstPerson {
 			GpuProfileScope gpu(resolveTimer, d);
 			d->StretchRect(target, NULL, FrameSurf, NULL, D3DTEXF_NONE);	// (the whole frame, as the world lamp pass's copy path: no pixel left to the bounds)
 			d->SetRenderTarget(0, target);
-			const bool gwAmb = gwApplied && GearWeather::CopyTex[0] && GearWeather::CopyTex[1]
-				&& CapturedNormals::AlbedoTexture && CapturedNormals::MaterialTexture && CapturedNormals::Texture;
 			d->SetTexture(0, FrameTex); d->SetTexture(1, LightTex);
-			if (gwAmb) {
-				d->SetTexture(2, GearWeather::CopyTex[0]);
-				d->SetTexture(3, GearWeather::CopyTex[1]);
-				d->SetTexture(4, CapturedNormals::AlbedoTexture);
-				d->SetTexture(5, CapturedNormals::MaterialTexture);
-				d->SetTexture(6, CapturedNormals::Texture);
-			}
-			const DWORD sampCount = gwAmb ? 7u : 2u;
-			for (DWORD s = 0; s < sampCount; s++) {
+			for (DWORD s = 0; s < 2; s++) {
 				d->SetSamplerState(s, D3DSAMP_MINFILTER, D3DTEXF_POINT); d->SetSamplerState(s, D3DSAMP_MAGFILTER, D3DTEXF_POINT); d->SetSamplerState(s, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
 				d->SetSamplerState(s, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP); d->SetSamplerState(s, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP); d->SetSamplerState(s, D3DSAMP_SRGBTEXTURE, FALSE);
 			}
 			const float gamma = LinearScene::Gamma > 1.0f ? LinearScene::Gamma : 2.2f;
-			const float g[4] = { gamma, 1.0f / gamma, LinearScene::Linear ? 1.0f : 0.0f, gwAmb ? 1.0f : 0.0f };
+			const float g[4] = { gamma, 1.0f / gamma, LinearScene::Linear ? 1.0f : 0.0f, 0.0f };
 			d->SetPixelShaderConstantF(0, g, 1);
-			if (gwAmb) {
-				D3DXVECTOR4 sh[9] = {};
-				D3DXVECTOR4 amb = { 0.0f, 0.0f, 0.0f, 0.0f };
-				if (TheShaderManager && TheShaderManager->GameState.isExterior) {
-					const D3DXVECTOR4& sa = TheShaderManager->ShaderConst.sunAmbient;
-					const D3DXVECTOR3 flat = RtLightUnits::DecodeColor(sa.x, sa.y, sa.z, RtLightUnits::AmbientScale());
-					amb = D3DXVECTOR4(flat.x, flat.y, flat.z, RtLightUnits::SkyScale());
-					auto found = TheShaderManager->ConstantsTable.find("TESR_SkyIrradianceObjects");
-					if (found != TheShaderManager->ConstantsTable.end() && found->second) memcpy(sh, found->second, sizeof(sh));
-				}
-				d->SetPixelShaderConstantF(1, &amb.x, 1);
-				d->SetPixelShaderConstantF(2, &sh[0].x, 9);
-				const float b[4] = { (float)box.left / t.Width, (float)box.top / t.Height, (float)box.right / t.Width, (float)box.bottom / t.Height };
-				d->SetPixelShaderConstantF(11, b, 1);
-			}
-			Quad(d, screen, t.Width, t.Height, 0.0f, D3DCMP_ALWAYS, D3DCMP_EQUAL, GearWeather::kMark, GearWeather::kMark, 0, D3DSTENCILOP_KEEP, D3DSTENCILOP_KEEP, 0x7, ResolvePS);
+			Quad(d, screen, t.Width, t.Height, 0.0f, D3DCMP_ALWAYS, D3DCMP_EQUAL, kMark, kMark, 0, D3DSTENCILOP_KEEP, D3DSTENCILOP_KEEP, 0x7, ResolvePS);
 		}
-		// 5. our stencil bits back to 0 (0x80 is WeaponMask's)
-		Quad(d, screen, t.Width, t.Height, 0.0f, D3DCMP_ALWAYS, D3DCMP_ALWAYS, 0, 0xFF, GearWeather::kMark | GearWeather::kIdMask, D3DSTENCILOP_REPLACE, D3DSTENCILOP_REPLACE, 0, NullPS);
+		// 4. our stencil bits back to 0 (0x80 is WeaponMask's)
+		Quad(d, screen, t.Width, t.Height, 0.0f, D3DCMP_ALWAYS, D3DCMP_ALWAYS, 0, 0xFF, kClearMask, D3DSTENCILOP_REPLACE, D3DSTENCILOP_REPLACE, 0, NullPS);
 		d->SetRenderTarget(0, target);
 		for (DWORD i = 1; i < 4; i++) if (extra[i - 1]) { d->SetRenderTarget(i, extra[i - 1]); extra[i - 1]->Release(); }
 		d->SetDepthStencilSurface(depth);

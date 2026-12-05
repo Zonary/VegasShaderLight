@@ -16,7 +16,7 @@
 // and binds that cube map to NVR_PointShadowCube<k>. Not TESR_ names on purpose: ShaderRecord::SetCT binds TESR_
 // constants by name when the shader changes, and these change per draw.
 //
-// Registers: c174-c187 sit above GunFX's c171-c173 and below every ps_3_0 limit; s8 and s11-s15 are free in every
+// Registers: c174-c187 sit below every ps_3_0 limit; s8 and s11-s15 are free in every
 // pixel shader that includes this (ObjectTemplate, SKIN2002/2006, SkinVPSTemplate, SM3002/3003/3005/3007: game textures
 // use s0-s7, the sun atlas s9, its cross-fade copy s10).
 

@@ -261,7 +261,7 @@ float CloudSunAt(float3 P) {
 #endif
 #if !defined(RT_SUN_ROWX_REG) && SUN_CROSSFADE && SUN_CROSSFADE_PASS
     // (2026-11-15 fd-smoothsun) beside the cross-fade's kept centres (c162-c165): c170-c173, free in the full-screen sun and lamp passes
-    // (c170 HudRainWorld and c171-c173 BarrelHeat are per-draw object constants)
+    // (c170 HudRainWorld is a per-draw object constant)
     #define RT_SUN_ROWX_REG c170
     #define RT_SUN_ROWY_REG c171
     #define RT_SUN_ROWW_REG c172

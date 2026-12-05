@@ -93,13 +93,9 @@
 //                             when: always
 //   6  TAA                    TAA (and its upscaler paths)
 //                             when: always called (off by default)
-//   7  WeatherAndLegacyBloom  Rain, snow, GPU particles, legacy bloom
+//   7  WeatherAndLegacyBloom  Rain, snow, legacy bloom
 //                             when: always called
 //   8  HeatHaze               Heat haze
-//                             when: always called
-//   9  VolumetricSmoke        GunFX volumetric smoke
-//                             when: always called
-//  10  BarrelHaze             GunFX barrel haze
 //                             when: always called
 //  11  ColoringLUT            Coloring, and the LUT (or both in one pass)
 //                             when: LUT: not PreTonemapping and not fused
@@ -123,8 +119,6 @@
 //                             when: always called
 //  21  Bodycam                Body camera look
 //                             when: always called
-//  22  Dream                  Dream (a "fun" trip look, off by default)
-//                             when: always called
 //  23  SkyDither              Sky dither
 //                             when: !cinemaDither
 //  25  GBufferView            [Main.Main.Quality] GBufferView (test only)
@@ -146,7 +140,6 @@
 #include "PixelInspector.h"	// UNOFFICIAL 2026-10-26 (debugging tool)
 #include "BackDepth.h"	// UNOFFICIAL 2026-10-31 BackDepth
 #include "EffectSelfTest.h"
-#include "../effects/GpuParticles/GpuParticles.h"	// UNOFFICIAL 2026-10-26 (NVR DXVK 1.5-particles)
 #include "../effects/CoverMap/CoverMap.h"	// UNOFFICIAL 2026-10-27 Persistent wetness and snow
 #include "Upscaler.h"	// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction
 #include "DistantLandProto.h"
@@ -796,7 +789,7 @@ void ShaderManager::PostStep_FusedPassPlan(ChainContext& ctx) {
 	const bool colorLUT = renders(Effects.Coloring) && !Effects.LUT->Settings.PreTonemapping && renders(Effects.LUT) &&
 		Effects.Coloring->Effect->GetTechniqueByName("ColoringLUT");
 	const bool cinemaDither = renders(Effects.Cinema) && renders(Effects.SkyDither) && !renders(Effects.ImageAdjust) &&
-		!renders(Effects.Bodycam) && !renders(Effects.Dream) && Effects.Cinema->Effect->GetTechniqueByName("CinemaSkyDither");
+		!renders(Effects.Bodycam) && Effects.Cinema->Effect->GetTechniqueByName("CinemaSkyDither");
 	ctx.colorLUT = colorLUT;
 	ctx.cinemaDither = cinemaDither;
 }
@@ -809,9 +802,9 @@ void ShaderManager::PostStep_FinalEffect(ChainContext& ctx) {
 	// tests are the ones EffectRecord::Render applies. A wrong guess is repaired in FrameChain::Owns.
 	{
 		EffectRecord* const order[] = {
-			Effects.Rain, Effects.Snow, Effects.BloomLegacy, Effects.HeatHaze, Effects.VolumetricSmoke, Effects.BarrelHaze, Effects.Coloring, Effects.LUT, Effects.DepthOfField,
+			Effects.Rain, Effects.Snow, Effects.BloomLegacy, Effects.HeatHaze, Effects.Coloring, Effects.LUT, Effects.DepthOfField,
 			Effects.MotionBlur, Effects.WaterLens, Effects.LowHF, Effects.DitherBuster,
-			Effects.SMAA, Effects.FXAA, Effects.Sharpening, Effects.Cinema, Effects.ImageAdjust, Effects.Bodycam, Effects.Dream, Effects.SkyDither, Effects.Debug,
+			Effects.SMAA, Effects.FXAA, Effects.Sharpening, Effects.Cinema, Effects.ImageAdjust, Effects.Bodycam, Effects.SkyDither, Effects.Debug,
 			TheCoverMap };	// UNOFFICIAL 2026-10-27: the cover map's debug view (PersistentDebugView), last
 		EffectRecord* last = nullptr;
 		for (EffectRecord* effect : order)
@@ -846,12 +839,6 @@ void ShaderManager::PostStep_WeatherAndLegacyBloom(ChainContext& ctx) {
 		GpuProfileScope gpu(weatherTimer, Device);
 		{ Effects.Rain->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface); PixelInspector::AfterFrame(Effects.Rain); }
 		{ Effects.Snow->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, Effects.Snow->Technique(), false, SourceSurface); PixelInspector::AfterFrame(Effects.Snow); }
-		// UNOFFICIAL 2026-10-26: GPU-simulated rain / snow drops (off by default; needs NVR DXVK 1.5-particles, nothing without it)
-		{
-			static GpuTimer gpuParticlesTimer("GPU particles (sim + draw)");
-			GpuProfileScope gpuParticles(gpuParticlesTimer, Device);
-			GpuParticles::Render(Device, RenderTarget);
-		}
 		{ Effects.BloomLegacy->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface); PixelInspector::AfterFrame(Effects.BloomLegacy); }
 	}
 }
@@ -862,24 +849,10 @@ void ShaderManager::PostStep_HeatHaze(ChainContext& ctx) {
 	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;
 	IDirect3DSurface9* SourceSurface = ctx.SourceSurface;
 	{
-		// UNOFFICIAL (from Physically-Based-Reloaded): distant ground shimmering on hot afternoons. Before the gun smoke,
-		// so the smoke near the camera is not pulled into the shimmer of what is behind it.
+		// UNOFFICIAL (from Physically-Based-Reloaded): distant ground shimmering on hot afternoons.
 		GpuProfileScope gpu(heatHazeTimer, Device);
 		{ Effects.HeatHaze->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface); PixelInspector::AfterFrame(Effects.HeatHaze); }
 	}
-}
-
-void ShaderManager::PostStep_VolumetricSmoke(ChainContext& ctx) {
-	IDirect3DDevice9* Device = ctx.Device;
-	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;
-	// GunFX: volumetric smoke first, then the heat haze distorts the result.
-	{ Effects.VolumetricSmoke->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, nullptr); PixelInspector::AfterFrame(Effects.VolumetricSmoke); }
-}
-
-void ShaderManager::PostStep_BarrelHaze(ChainContext& ctx) {
-	IDirect3DDevice9* Device = ctx.Device;
-	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;
-	{ Effects.BarrelHaze->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, nullptr); PixelInspector::AfterFrame(Effects.BarrelHaze); }
 }
 
 void ShaderManager::PostStep_ColoringLUT(ChainContext& ctx) {
@@ -1021,19 +994,6 @@ void ShaderManager::PostStep_Bodycam(ChainContext& ctx) {
 	}
 }
 
-void ShaderManager::PostStep_Dream(ChainContext& ctx) {
-	static GpuTimer dreamTimer("Dream");
-	IDirect3DDevice9* Device = ctx.Device;
-	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;
-	IDirect3DSurface9* SourceSurface = ctx.SourceSurface;
-	{
-		// The "fun" trip look (src/effects/Dream, off by default), on the finished picture after the body camera (the sky dither still
-		// comes after it). Its own Render runs one or two passes (Dream.cpp).
-		GpuProfileScope gpu(dreamTimer, Device);
-		{ Effects.Dream->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface); PixelInspector::AfterFrame(Effects.Dream); }
-	}
-}
-
 void ShaderManager::PostStep_SkyDither(ChainContext& ctx) {
 	static GpuTimer skyDitherTimer("Sky dither");
 	IDirect3DDevice9* Device = ctx.Device;
@@ -1133,8 +1093,6 @@ static const EffectChain::Step PostTonemapSteps[] = {
 	{ "TAA", EffectChain::PostTonemap, &ShaderManager::PostStep_TAA },
 	{ "WeatherAndLegacyBloom", EffectChain::PostTonemap, &ShaderManager::PostStep_WeatherAndLegacyBloom },
 	{ "HeatHaze", EffectChain::PostTonemap, &ShaderManager::PostStep_HeatHaze },
-	{ "VolumetricSmoke", EffectChain::PostTonemap, &ShaderManager::PostStep_VolumetricSmoke },
-	{ "BarrelHaze", EffectChain::PostTonemap, &ShaderManager::PostStep_BarrelHaze },
 	{ "ColoringLUT", EffectChain::PostTonemap, &ShaderManager::PostStep_ColoringLUT },
 	{ "DepthOfField", EffectChain::PostTonemap, &ShaderManager::PostStep_DepthOfField },
 	{ "MotionBlur", EffectChain::PostTonemap, &ShaderManager::PostStep_MotionBlur },
@@ -1146,7 +1104,6 @@ static const EffectChain::Step PostTonemapSteps[] = {
 	{ "Cinema", EffectChain::PostTonemap, &ShaderManager::PostStep_Cinema },
 	{ "ImageAdjust", EffectChain::PostTonemap, &ShaderManager::PostStep_ImageAdjust },
 	{ "Bodycam", EffectChain::PostTonemap, &ShaderManager::PostStep_Bodycam },
-	{ "Dream", EffectChain::PostTonemap, &ShaderManager::PostStep_Dream },
 	{ "SkyDither", EffectChain::PostTonemap, &ShaderManager::PostStep_SkyDither },
 	{ "GBufferView", EffectChain::PostTonemap, &ShaderManager::PostStep_GBufferView },
 	{ "Debug", EffectChain::PostTonemap, &ShaderManager::PostStep_Debug },

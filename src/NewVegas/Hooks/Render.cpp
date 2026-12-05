@@ -50,8 +50,7 @@
 #include "../../core/DeferredLamps.h"	// UNOFFICIAL 2026-10-31 DeferredLamps: the lamps of the deferred pixels in one pass
 #include "../../core/DeferredRenderer.h"	// UNOFFICIAL 2026-11-14 full deferred renderer phase 2 ([Main.Main.Quality] DeferredRenderer)
 #include "../../core/DeferredSkin.h"	// UNOFFICIAL 2026-11-15 phase 4 skin (DeferredSkinBlur's fill after the light passes)
-#include "../../core/DeferredFirstPerson.h"	// UNOFFICIAL 2026-11-15 the first-person view model through the deferred renderer (+ GearWeather)
-#include "../../core/WorldSurface.h"	// UNOFFICIAL 2026-11-24 world-space detail & weathering over deferred world surfaces
+#include "../../core/DeferredFirstPerson.h"	// UNOFFICIAL 2026-11-15 the first-person view model through the deferred renderer
 #include "../../core/DeferredTransparents.h"	// UNOFFICIAL 2026-11-15 forward+ for the blended list ([Main.Main.Quality] DeferredTransparents)
 #include "../../core/DeferredDepth.h"	// UNOFFICIAL 2026-11-14 DeferredDepth: the world depth for the deferred passes
 #include "../../core/DeferredSun.h"	// UNOFFICIAL 2026-11-14 DeferredSun: the lighting-free records' sun in one pass
@@ -81,8 +80,6 @@ void HdrOutputNoteDesktop() { HdrOutput::NoteDesktop(); }	// UNOFFICIAL 2026-10-
 #include <intrin.h>	// _ReturnAddress (ScopeScene below)
 #include "../../core/ScopeCamera.h"	// UNOFFICIAL 2026-11-12 [Main.Main.Scope] Detect / OwnCamera / ...: the picture-in-picture scope's scene (ScopeScene below)
 #include "../../core/ScopeFog.h"	// UNOFFICIAL 2026-11-12 [Main.Main.Scope] PostEffects 1: distance fog on that picture
-#include "../../gunfx/GunFX.h"	// 2026-11-16 (gunfx-builtin): GunFX built in: its heat, haze and smoke by direct calls
-#include "../../gunfx/GunFXHost.h"
 
 namespace RmaosDraw { static void Upload(); }	// UNOFFICIAL _rmaos maps (below)
 
@@ -763,7 +760,7 @@ static void ReportWorldRender(BSRenderedTexture* RenderedTexture, int Arg2, int 
 // Diagnostic (F10 profiling only): where a long frame goes outside NVR's other timers. "Game render (CPU)" is this whole
 // hook (the game's render call, NVR's work included), "Present (CPU)" the time the driver keeps the game in Present (a
 // wait for the graphics card to catch up shows there), and "Game update (CPU)" the rest between two renders: the game's
-// own update (AI, physics, scripts, xNVSE plugins such as GunFX). FRAME SPIKE lines name them when over 0.75 ms.
+// own update (AI, physics, scripts, xNVSE plugins). FRAME SPIKE lines name them when over 0.75 ms.
 // Present is hooked in the device's function table the first time profiling is switched on, so a normal run is untouched.
 namespace FrameSplit {
 	typedef HRESULT (__stdcall* PresentFn)(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*);
@@ -878,7 +875,7 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 	ManyLamps::BeginFrame(ConstantFilter::Hooked);	// UNOFFICIAL 2026-10-27 ManyLampsOnePass (F10 statistics)
 	DeferredLamps::BeginFrame();	// UNOFFICIAL 2026-10-31 DeferredLamps
 	DeferredSun::BeginFrame();	// UNOFFICIAL 2026-11-14 DeferredSun
-	DeferredFirstPerson::BeginFrame();	// UNOFFICIAL 2026-11-15 DeferredFirstPerson / GearWeather (off: nothing)
+	DeferredFirstPerson::BeginFrame();	// UNOFFICIAL 2026-11-15 DeferredFirstPerson (off: nothing)
 	DeferredDistant::BeginFrame();	// UNOFFICIAL 2026-11-14 DeferredDistant (its F10 line)
 	LandLamps::BeginFrame();	// UNOFFICIAL 2026-10-30 LandAllLamps
 	// UNOFFICIAL ManyLampsOnePass: the block back after the game's writes; 2026-10-30 LandAllLamps: the land's other lamps after VPT's
@@ -1595,235 +1592,6 @@ namespace ReflectionProbe {
 			ArmedFrames = 0;
 			if (Mode + 1 < ModeCount) Arm(Mode + 1);
 		}
-	}
-}
-
-// GunFX master switches (menu Main > GunFX, all off by default). Bits: 0 puff, 1 heat smoke strand, 2 ejection smoke, 3 barrel glow,
-// 4 heat haze, 5 muzzle blast, 6 energy weapons too (off = no GunFX on lasers, plasma, ...), 7 after-fire trail, 8 volumetric heat
-// smoke/trail. 2026-11-16 (gunfx-builtin): GunFX is built in (src/gunfx), so this is a direct call, made only when a setting changed
-// (SettingsRevision), not five times a second; GunFXHost also switches off an old GunFX.dll left in the plugins folder, once.
-namespace GunFXSwitches {
-	static void Update() { GunFXHost::FrameStart(); }
-}
-
-namespace BarrelHeat {
-	typedef bool (* GetHeatFn)(float out[10], const void* weaponNode);
-	static const GetHeatFn GetHeat = &GunFX::GetHeatV3;	// (2026-11-16: built in; was GunFX.dll's GunFX_GetHeatV3)
-	static bool Active = false;
-	static bool ProbeFrame = false;
-	// UNOFFICIAL 2026-10-13 (user: the glow disappears in some lighting): the game binds an object shader once and then draws
-	// every object that uses the same pass with it (no new bind), so the glow set at the bind followed the FIRST object of the
-	// run: a gun piece drawn later in it (the barrel after the mag release, each with its own transform) got the glow placed in
-	// the other piece's space, or none. Which pieces share a run depends on their lamps and shadows, hence "some lighting".
-	// Now also set per object (ForObject, from the RenderPass hooks), with the shaders of the last bind.
-	static NiD3DVertexShaderEx* BoundVertex = nullptr;
-	static NiD3DPixelShaderEx* BoundPixel = nullptr;
-	static float FrameHeat = 0.0f;		// the hottest of the player's two weapon nodes this frame (0: nothing to do)
-	static float ProbeHeat[10] = {};
-	static bool ProbeBridge = false;
-	static unsigned ProbeDraws = 0, ProbeUploads = 0, ProbeSamples = 0;
-	static ULONGLONG LastProbe = 0, LastProbeHeat = 0;
-
-	static void Clear() {
-		if (!Active) return;
-		const float off[12] = {};
-		TheRenderManager->device->SetVertexShaderConstantF(171, off, 3);
-		TheRenderManager->device->SetPixelShaderConstantF(171, off, 3);
-		Active = false;
-	}
-
-	static bool ToGunLocal(NiGeometry* geometry, float state[10], const char*& failure) {
-		// Rigid weapon vertices are in this geometry's local space in ObjectTemplate.
-		// Put the live muzzle there too, without consulting either camera projection.
-		if (geometry->skinInstance || fabsf(geometry->m_worldTransform.scale) < 0.001f) { failure = "skin or scale"; return false; }
-		const NiTransform& transform = geometry->m_worldTransform;
-		auto toLocal = [&](const D3DXVECTOR3& point) {
-			const float dx = point.x - transform.pos.x, dy = point.y - transform.pos.y, dz = point.z - transform.pos.z;
-			const float inverseScale = 1.0f / transform.scale;
-			return D3DXVECTOR3(
-				(transform.rot.data[0][0] * dx + transform.rot.data[1][0] * dy + transform.rot.data[2][0] * dz) * inverseScale,
-				(transform.rot.data[0][1] * dx + transform.rot.data[1][1] * dy + transform.rot.data[2][1] * dz) * inverseScale,
-				(transform.rot.data[0][2] * dx + transform.rot.data[1][2] * dy + transform.rot.data[2][2] * dz) * inverseScale);
-		};
-		const D3DXVECTOR3 muzzle = toLocal(D3DXVECTOR3(state[0], state[1], state[2]));
-		const D3DXVECTOR3 back = toLocal(D3DXVECTOR3(state[0] + state[4] * state[7], state[1] + state[5] * state[7],
-			state[2] + state[6] * state[7]));
-		D3DXVECTOR3 axis = back - muzzle;
-		const float length = D3DXVec3Length(&axis);
-		if (!std::isfinite(muzzle.x) || !std::isfinite(muzzle.y) || !std::isfinite(muzzle.z) ||
-			!std::isfinite(length) || length < 1.0f || length > 100.0f) { failure = "local transform"; return false; }
-		state[0] = muzzle.x; state[1] = muzzle.y; state[2] = muzzle.z;
-		state[4] = axis.x / length; state[5] = axis.y / length; state[6] = axis.z / length;
-		state[7] = length;
-		return true;
-	}
-
-	// Temporary v40 diagnostics: sample one third-person frame per second.
-	static void BeginWorldProbe() {
-		ProbeFrame = false;
-		if (!Player || !Player->isThirdPerson || ProbeSamples >= 120) return;
-		const ULONGLONG now = GetTickCount64();
-		if (now - LastProbe < 1000) return;
-		LastProbe = now;
-		NiNode* weapon = Player->ActorSkinInfo ? Player->ActorSkinInfo->WeaponNode : nullptr;
-		memset(ProbeHeat, 0, sizeof(ProbeHeat));
-		ProbeBridge = weapon && GetHeat && GetHeat(ProbeHeat, weapon);
-		if (ProbeBridge && ProbeHeat[3] > 0.01f) LastProbeHeat = now;
-		if (!LastProbeHeat || now - LastProbeHeat > 15000) return;
-		ProbeFrame = true;
-		ProbeDraws = ProbeUploads = 0;
-		Logger::Log("BarrelHeat probe BEGIN %u: bridge %s, heat %.3f, weapon %p", ++ProbeSamples,
-			ProbeBridge ? "yes" : "no", ProbeHeat[3], weapon);
-	}
-
-	static void ProbeDraw(NiGeometry* geometry, NiD3DVertexShaderEx* vs, NiD3DPixelShaderEx* ps) {
-		if (!ProbeFrame || !geometry || !Player->ActorSkinInfo) return;
-		NiNode* weapon = Player->ActorSkinInfo->WeaponNode;
-		NiAVObject* node = geometry;
-		for (int depth = 0; node && node != weapon && depth < 32; ++depth) node = node->m_parent;
-		if (!weapon || node != weapon) return;
-		if (++ProbeDraws > 64) return;
-		float local[10];
-		memcpy(local, ProbeHeat, sizeof(local));
-		const char* failure = ProbeBridge ? "none" : "no bridge";
-		const bool aligned = ProbeBridge && ToGunLocal(geometry, local, failure);
-		NiBound bound = {};
-		if (geometry->geomData) bound = geometry->geomData->m_kBound;
-		float ambient[4] = {};
-		DWORD blending = 0, source = 0, destination = 0;
-		auto device = TheRenderManager->device;
-		device->GetPixelShaderConstantF(1, ambient, 1);
-		device->GetRenderState(D3DRS_ALPHABLENDENABLE, &blending);
-		device->GetRenderState(D3DRS_SRCBLEND, &source);
-		device->GetRenderState(D3DRS_DESTBLEND, &destination);
-		IDirect3DVertexShader9* boundVS = nullptr;
-		IDirect3DPixelShader9* boundPS = nullptr;
-		device->GetVertexShader(&boundVS);
-		device->GetPixelShader(&boundPS);
-		Logger::Log("BarrelHeat probe surface %.48s: VS %s NVR=%d bound=%d, PS %s NVR=%d bound=%d; local=%s (%s) muzzle (%.2f %.2f %.2f) axis (%.3f %.3f %.3f) bound (%.2f %.2f %.2f r%.2f) scale %.3f alpha %.3f blend %u/%u/%u",
-			geometry->m_pcName ? geometry->m_pcName : "(unnamed)", vs && vs->Name ? vs->Name : "none",
-			vs && vs->ShaderHandleBackup && vs->ShaderHandle != vs->ShaderHandleBackup, vs && boundVS == vs->ShaderHandle,
-			ps && ps->Name ? ps->Name : "none", ps && ps->ShaderHandleBackup && ps->ShaderHandle != ps->ShaderHandleBackup,
-			ps && boundPS == ps->ShaderHandle, aligned ? "yes" : "no", failure,
-			local[0], local[1], local[2], local[4], local[5], local[6], bound.Center.x, bound.Center.y, bound.Center.z,
-			bound.Radius, geometry->m_worldTransform.scale, ambient[3], blending, source, destination);
-		if (boundVS) boundVS->Release();
-		if (boundPS) boundPS->Release();
-	}
-
-	static void EndWorldProbe() {
-		if (ProbeFrame) Logger::Log("BarrelHeat probe END: gun draws %u, heat uploads %u", ProbeDraws, ProbeUploads);
-		ProbeFrame = false;
-	}
-
-	// Once a frame, before the world: the player's weapons' heat, so objects need no work while the guns are cold.
-	static void BeginFrame() {
-		FrameHeat = 0.0f;
-		if (!Player) return;
-		SkinInfo* skins[2] = { Player->firstPersonSkinInfo, Player->ActorSkinInfo };
-		for (SkinInfo* skin : skins) {
-			float state[10] = {};
-			if (skin && skin->WeaponNode && GetHeat(state, skin->WeaponNode) && state[3] > FrameHeat) FrameHeat = state[3];
-		}
-	}
-
-	static void Upload(NiGeometry* geometry, NiD3DVertexShaderEx* vertexShader, NiD3DPixelShaderEx* pixelShader) {
-		const bool firstPerson = ShaderSplit::CurrentContext == ShaderSplit::FirstPerson;
-		if (!firstPerson && ShaderSplit::CurrentContext != ShaderSplit::World) return;
-		if (FrameHeat <= 0.0f) return;
-		if (!pixelShader || !pixelShader->Name || !pixelShader->ShaderHandleBackup ||
-			pixelShader->ShaderHandle == pixelShader->ShaderHandleBackup) return;
-		const char* name = pixelShader->Name;
-		if (strncmp(name, "SLS20", 5) || strlen(name) != 11 || strcmp(name + 7, ".pso") ||
-			(name[5] - '0') * 10 + name[6] - '0' > 56) return;
-		// Indoor lighting can use SLS2037-2044 for the only opaque draw.
-		// Check the actual blend state instead of guessing the pass from its shader name.
-		// Blended light/specular redraws must not apply the glow again.
-		if (!firstPerson) {
-			DWORD alphaBlend = FALSE;
-			if (FAILED(TheRenderManager->device->GetRenderState(D3DRS_ALPHABLENDENABLE, &alphaBlend)) || alphaBlend) return;
-		}
-		// The local coordinates used by the heat pixel shader come from its matching
-		// ObjectTemplate vertex shader. Shadow's interpolated sentinel is unrelated.
-		const char* vertexName = vertexShader ? vertexShader->Name : nullptr;
-		const bool paired = vertexName && vertexShader->ShaderHandleBackup &&
-			vertexShader->ShaderHandle != vertexShader->ShaderHandleBackup &&
-			!strncmp(vertexName, "SLS20", 5) && strlen(vertexName) == 11 && !strcmp(vertexName + 7, ".vso") &&
-			(vertexName[5] - '0') * 10 + vertexName[6] - '0' <= 56;
-
-		float state[12] = {};
-		NiNode* weaponNode = nullptr;
-		if (Player) {
-			SkinInfo* skin = firstPerson ? Player->firstPersonSkinInfo : Player->ActorSkinInfo;
-			if (skin) weaponNode = skin->WeaponNode;
-		}
-		if (geometry && weaponNode && paired) {
-			NiAVObject* node = geometry;
-			for (int depth = 0; node && depth < 32; ++depth, node = node->m_parent) {
-				if (node == weaponNode) {
-					if (GetHeat(state, weaponNode)) {
-						BarrelHaze::CaptureWorld(state, firstPerson, weaponNode);
-						const char* failure = "none";
-						const bool aligned = ToGunLocal(geometry, state, failure);
-						if (!aligned) state[3] = 0.0f;
-						else {
-							const float scale = fabsf(geometry->m_worldTransform.scale);
-							state[8] /= scale;
-							state[9] /= scale;
-							static unsigned hazeLogged[2] = {};
-							static ULONGLONG hazeLoggedAt[2] = {};
-							const unsigned hazeView = firstPerson ? 0 : 1;
-							const ULONGLONG hazeNow = GetTickCount64();
-							if (BarrelHaze::Captured == hazeNow && hazeLogged[hazeView] < 8 && hazeNow - hazeLoggedAt[hazeView] > 1000) {
-								hazeLogged[hazeView]++;
-								hazeLoggedAt[hazeView] = hazeNow;
-								Logger::Log("BarrelHaze %s: UV (%.3f %.3f) -> (%.3f %.3f), view depth %.1f, heat %.2f, push %.2f px, plume %.0fx%.0f px%s",
-									firstPerson ? "first-person" : "third-person", BarrelHaze::Line.x, BarrelHaze::Line.y,
-									BarrelHaze::Line.z, BarrelHaze::Line.w, BarrelHaze::Animation.w, BarrelHaze::Data.x,
-									BarrelHaze::Data.y, BarrelHaze::Data.z, BarrelHaze::Data.w,
-									firstPerson ? " (first-person field of view)" : "");
-							}
-						}
-						static bool logged[2] = {};
-						const unsigned context = ShaderSplit::CurrentContext == ShaderSplit::FirstPerson ? 0 : 1;
-						if (!logged[context] && (state[3] > 0.25f || !aligned)) {
-							logged[context] = true;
-							Logger::Log("BarrelHeat: %s weapon surface %s, heat %.2f, local alignment %s (%s), skinned %s", context ? "third-person" : "first-person",
-								geometry->m_pcName ? geometry->m_pcName : "(unnamed)", state[3], aligned ? "yes" : "fallback", failure, geometry->skinInstance ? "yes" : "no");
-						}
-					}
-					break;
-				}
-			}
-		}
-		if (state[3] <= 0.0f) return;
-		TheRenderManager->device->SetVertexShaderConstantF(171, state, 3);
-		TheRenderManager->device->SetPixelShaderConstantF(171, state, 3);
-		Active = true;
-		if (!firstPerson && ProbeFrame) ++ProbeUploads;
-	}
-
-	// A pass's shaders just bound (SetShadersHook), for the object current at the bind.
-	static void SetForDraw(NiGeometry* geometry, NiD3DVertexShaderEx* vertexShader, NiD3DPixelShaderEx* pixelShader) {
-		BoundVertex = vertexShader;
-		BoundPixel = pixelShader;
-		if (ShaderSplit::CurrentContext == ShaderSplit::World) ProbeDraw(geometry, vertexShader, pixelShader);
-		Upload(geometry, vertexShader, pixelShader);
-	}
-
-	// Each object about to be drawn (RenderPassStandard/Skinned hooks): its own glow, or none, with the shaders still bound
-	// from the last bind. (If the object's draw binds new shaders, SetShadersHook sets it again for them.)
-	static void ForObject(const GamePass::RenderPassView* pass) {
-		if (!Active && FrameHeat <= 0.0f) return;
-		Clear();
-		if (pass && pass->geometry && BoundPixel) Upload(pass->geometry, BoundVertex, BoundPixel);
-	}
-
-	// Leaving the world or first-person pass: nothing carried into the next.
-	static void EndContext() {
-		Clear();
-		BoundVertex = nullptr;
-		BoundPixel = nullptr;
 	}
 }
 
@@ -3117,7 +2885,6 @@ namespace GrassFirst {
 				ShaderSplit::MarkStage("DISTANT LAND"); DistantLandTerrain::Render(dev);
 				ShaderSplit::MarkStage("DFR DEPTH"); DeferredDepth::AtSpanEnd(dev); DeferredRenderer::AtSpanEnd(dev);
 				ShaderSplit::MarkStage("DFR SKIN PRE"); DeferredSkin::BeforePasses(dev);
-				ShaderSplit::MarkStage("WORLD SURF"); WorldSurface::Apply(dev);
 				ShaderSplit::MarkStage("DFR SUN"); DeferredSun::Apply(dev);
 				ShaderSplit::MarkStage("DFR LAMPS"); DeferredLamps::Apply(dev);
 				ShaderSplit::MarkStage("DFR FLASH"); FlashlightDeferred::Apply(dev);
@@ -3632,7 +3399,6 @@ static void HairBeamBind(NiD3DPixelShaderEx* ps) {
 
 void __fastcall SetShadersHook(BSShader* This, UInt32 edx, UInt32 PassIndex) {
 	RestoreSkinHighlightMuteIfLeaked();
-	BarrelHeat::Clear();
 	const bool profiling = ShaderSplit::FrameProfiled;
 	const double bindStart = profiling ? CpuTimer::NowMs() : 0.0;
 	void* geometrySlot = *(void**)0x011F91E0;
@@ -3798,26 +3564,6 @@ void __fastcall SetShadersHook(BSShader* This, UInt32 edx, UInt32 PassIndex) {
 	// changed the shared shader object, and the game binds once for a whole run of one pass kind, so every object after an eye in that run
 	// (roads, walls, windows) was drawn with the game's flat shader too, depending on what was on screen. Now only the eye's own draw gets the
 	// game's shaders on the device (GameEyes::Before / OnBind / After, the draw hooks below); the shader objects keep NVR's.
-	// UNOFFICIAL lit particles (Shaders.Particles): the NOLIGHT replacements are shader model 3, and D3D9 cannot pair a
-	// 3.0 shader with the game's 2.x one. Where only one side of a NOLIGHT draw has a replacement -- NOLIGHTTEXVC.pso
-	// behind the game's glow/muzzle-flash vertex shaders, or NOLIGHT016/017.vso in front of the flame/spark pixel
-	// shader -- the draw gets the game's own pair. Skipped entirely while the collection is off.
-	// (2026-11-05 soft particles: every NOLIGHT shader has a replacement but the skinned NOLIGHT008-015.vso, so those are the draws left here.)
-	if (VertexShader && PixelShader && TheShaderManager->Shaders.Particles && TheShaderManager->Shaders.Particles->Enabled) {
-		const bool nvrVertex = VertexShader->ShaderHandleBackup && VertexShader->ShaderHandle != VertexShader->ShaderHandleBackup;
-		const bool nvrPixel = PixelShader->ShaderHandleBackup && PixelShader->ShaderHandle != PixelShader->ShaderHandleBackup;
-		auto particleFamily = [](const char* name) { return name && (!strncmp(name, "NOLIGHT", 7) || !strncmp(name, "GDECAL", 6)); };
-		const bool family = particleFamily(VertexShader->Name) || particleFamily(PixelShader->Name);
-		// The first-person pass (the player's own muzzle flash, Pip-Boy glow) always gets the game's pair.
-		if (family && ShaderSplit::CurrentContext == ShaderSplit::FirstPerson) {
-			if (nvrVertex) VertexShader->ShaderHandle = (IDirect3DVertexShader9*)VertexShader->ShaderHandleBackup;
-			if (nvrPixel) PixelShader->ShaderHandle = (IDirect3DPixelShader9*)PixelShader->ShaderHandleBackup;
-		}
-		else if (nvrVertex != nvrPixel && family) {
-			if (nvrVertex) VertexShader->ShaderHandle = (IDirect3DVertexShader9*)VertexShader->ShaderHandleBackup;
-			else PixelShader->ShaderHandle = (IDirect3DPixelShader9*)PixelShader->ShaderHandleBackup;
-		}
-	}
 #if NVR_TEST_TOOLS
 	if (FrameRecorder::Active()) {	// UNOFFICIAL, test only: the recorded frame's shader names (FrameRecorder.h)
 		char name[160];
@@ -3864,7 +3610,6 @@ void __fastcall SetShadersHook(BSShader* This, UInt32 edx, UInt32 PassIndex) {
 	MaterialRulesDraw::AfterBind();	// UNOFFICIAL material rules: this object's class again over the bind's "no rule"
 	RmaosDraw::AfterBind();	// UNOFFICIAL 2026-11-19: re-bind stage 2 _rmaos / _m texture if the shader bind touched it
 	ReflectionProbe::AfterBind();  // UNOFFICIAL ReflectionClipFix: the clip plane re-issued once the pass's shaders are bound
-	BarrelHeat::SetForDraw(Geometry, VertexShader, PixelShader);
 	HandBlood::SetForDraw();	// UNOFFICIAL: blood on the first-person weapon and gloves
 	if (TheShaderManager->Effects.HudRaindrops) TheShaderManager->Effects.HudRaindrops->SetDrawConstants(ShaderSplit::CurrentContext == ShaderSplit::FirstPerson);	// UNOFFICIAL 2026-11-04: rain drops (Wetness Effects HudRaindrops)
 	if (TheShaderManager->Shaders.Puddles) TheShaderManager->Shaders.Puddles->SetDrawConstants(ShaderSplit::CurrentContext == ShaderSplit::FirstPerson || (Geometry && Geometry->skinInstance));	// UNOFFICIAL 2026-11-12: no standing water on the first-person model or skinned meshes (actors)
@@ -4386,24 +4131,6 @@ static void DepthOnlyStandard(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 Arg4)
 	ClothWind::AfterDraw(device);
 }
 
-// UNOFFICIAL 2026-11-05 soft particles: BSShaderNoLighting::SetupGeometryConstants 0xBC9A50 (vtable slot 0x10BB2AC), run for every
-// NoLighting geometry between its shader bind and its draw. The blended ones (particles, glows, the dust storm walls) are drawn past
-// RenderPassStandard/SkinnedHook, so this is where each gets its soft size.
-static VirtFuncDetour NoLightingConstantsDetour;
-static void __fastcall NoLightingConstantsHook(void* shader, void*, void* properties) {
-	ThisStdCall(NoLightingConstantsDetour.GetOverwrittenAddr(), shader, properties);
-	const GamePass::RenderPassView* pass = *(const GamePass::RenderPassView* const*)0x011F91E0;	// BSShaderManager::pCurrentRenderPass
-	if (pass) ParticleShaders::ForDraw(pass->geometry, pass->passEnum, ShaderSplit::CurrentContext == ShaderSplit::World);
-}
-
-void InstallSoftParticleHook() {
-	if (*(UInt32*)0x010BB2AC != 0x00BC9A50) {
-		Logger::Log("Soft particles: BSShaderNoLighting::SetupGeometryConstants is already replaced (another plugin?); no fade");
-		return;
-	}
-	NoLightingConstantsDetour.ReplaceVirtualFunc(0x010BB2AC, &NoLightingConstantsHook);
-}
-
 // UNOFFICIAL 2026-11-12 PTWaterMask ([Main.Main.RayTracing] PTWaterMask; core/WaterMask.h, docs/next/PT-COMPAT-AUDIT-2026-11-12.md item 4):
 // the game's water draws of the frame's world scene, each drawn once more into the path tracer's water mask. The game draws its water
 // pass groups (0x28A and up; 0x288 / 0x289 are the water's stencil-only passes) after the opaque groups and before the blended stage
@@ -4544,9 +4271,8 @@ void __cdecl RenderPassStandardHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32
 		PbrPop::SpecFade::ForDraw(TheRenderManager->device, ((const GamePass::RenderPassView*)Pass)->geometry, fold, foldVertexColor);
 	}
 	DustDraw::ForDraw(TheRenderManager->device, ShaderSplit::CurrentContext == ShaderSplit::World);	// 2026-11-04: a static mesh in the world scene takes dust
-	BarrelHeat::ForObject((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL GunFX barrel glow, per object
 	ObjectPassSetup(Pass);
-	if (LampScissor::Before((const GamePass::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::World, BarrelHeat::Active) == LampScissor::Skip) {
+	if (LampScissor::Before((const GamePass::RenderPassView*)Pass, ShaderSplit::CurrentContext == ShaderSplit::World) == LampScissor::Skip) {
 		HiddenObjectCulling::Abandon();	// (a lamp-only pass is never an object's first pass in practice; if it was, its query is not used)
 		ClothWind::AfterDraw(TheRenderManager->device);
 		FlashlightLamp::AfterPass();	// UNOFFICIAL 2026-11-04
@@ -4648,7 +4374,6 @@ void __cdecl RenderPassSkinnedHook(void* Pass, UInt32 Arg2, UInt32 Arg3, UInt32 
 		PbrPop::SpecFade::ForDraw(TheRenderManager->device, ((const GamePass::RenderPassView*)Pass)->geometry, fold, foldVertexColor);
 	}
 	DustDraw::ForDraw(TheRenderManager->device, false);	// 2026-11-04: skinned (people, creatures, armour, arms): no dust
-	BarrelHeat::ForObject((const GamePass::RenderPassView*)Pass);	// UNOFFICIAL GunFX barrel glow, per object
 	ObjectPassSetup(Pass);
 	ClothWind::PassGeometry = ((const GamePass::RenderPassView*)Pass)->geometry;	// UNOFFICIAL 2026-10-19 cloth: SetShadersHook notes this object
 #if NVR_TEST_TOOLS
@@ -4898,11 +4623,8 @@ namespace MaterialDraw {
 		ReflMaterial::DrawBegin(device, true, c.world, c.firstPerson, c.pass ? c.pass->passEnum : 0, c.pixelShader, s);
 		WeaponMask::DrawState weaponTag;	// UNOFFICIAL 2026-11-09 (core/WeaponMask.h): a first-person draw tags the stencil (a skinned one: the arms, never the gun)
 		if (c.firstPerson) WeaponMask::DrawBegin(device, c.pass ? c.pass->geometry : nullptr, weaponTag);
-		GearWeather::DrawState gearTag;	// UNOFFICIAL 2026-11-15 GearWeather (core/GearWeather.h): the part's id into the stencil's low bits
-		if (c.firstPerson) GearWeather::DrawBegin(device, c.pass ? c.pass->geometry : nullptr, weaponTag.tagged, gearTag);
 		if (c.firstPerson && ViewModelMotion::InFirstPerson) ViewModelMotion::NoteDraw(device, c.pass ? c.pass->geometry : nullptr, true);
 		PartitionNext[Site](renderer, edx, buffer, partition, unused);
-		GearWeather::DrawEnd(device, gearTag);
 		WeaponMask::DrawEnd(device, weaponTag);
 		ReflMaterial::DrawEnd(device, s);
 	}
@@ -4914,11 +4636,8 @@ namespace MaterialDraw {
 		ReflMaterial::DrawBegin(device, false, c.world, c.firstPerson, c.pass ? c.pass->passEnum : 0, c.pixelShader, s);
 		WeaponMask::DrawState weaponTag;	// UNOFFICIAL 2026-11-09 (core/WeaponMask.h): a first-person draw tags the stencil (the gun's: 1, the rest: 0)
 		if (c.firstPerson) WeaponMask::DrawBegin(device, geometry, weaponTag);
-		GearWeather::DrawState gearTag;	// UNOFFICIAL 2026-11-15 GearWeather (core/GearWeather.h): the part's id into the stencil's low bits
-		if (c.firstPerson) GearWeather::DrawBegin(device, geometry, weaponTag.tagged, gearTag);
 		if (c.firstPerson && ViewModelMotion::InFirstPerson) ViewModelMotion::NoteDraw(device, geometry, false);
 		StillNext[Slot](renderer, edx, geometry);
-		GearWeather::DrawEnd(device, gearTag);
 		WeaponMask::DrawEnd(device, weaponTag);
 		ReflMaterial::DrawEnd(device, s);
 	}
@@ -4929,7 +4648,7 @@ void InstallMaterialDrawHooks() {
 	ViewModelMotion::InstallCameraHook();	// UNOFFICIAL 2026-11-21: 1st-person jitter & exact camera snapshot inside RenderFirstPerson
 	// UNOFFICIAL 2026-11-09 WeaponMask: the weapon reflections tag the weapon's draws through these hooks too
 	const bool rtWeapon = TheSettingManager->GetSettingF("Shaders.Reflections.RT", "Weapon") > 0.0f;
-	if (!ReflMaterial::CompiledIn() && !rtWeapon && !GearWeather::WantedAtStartup() && !ViewModelMotion::WantedAtStartup()) return;	// (2026-11-15 + GearWeather + ViewModelMotion)
+	if (!ReflMaterial::CompiledIn() && !rtWeapon && !ViewModelMotion::WantedAtStartup()) return;	// (2026-11-15 + ViewModelMotion)
 	static const UInt32 kSites[2] = { 0x00B992E3, 0x00B99339 };
 	const bool callsThere = *(const UInt8*)kSites[0] == 0xE8 && *(const UInt8*)kSites[1] == 0xE8;
 	if (callsThere) {
@@ -4956,7 +4675,6 @@ void __fastcall RenderBlendedHook(void* This, UInt32 edx, UInt32 Arg) {
 	struct BlendedListScope { BlendedListScope() { ReflMaterial::InBlendedList = true; } ~BlendedListScope() { ReflMaterial::InBlendedList = false; } } blendedList;
 	GBufferCensus::SpanScope census(GBufferCensus::SpanBlended);	// UNOFFICIAL 2026-11-14 GBufferCensus
 	DeferredTransparents::ListScope forwardPlus;	// UNOFFICIAL 2026-11-15 DeferredTransparents: the table finished and checked for this list (off: nothing)
-	if (SandstormGlass::InWorldScene) ParticleShaders::CaptureWorldDepthBeforeBlended();	// UNOFFICIAL 2026-11-23: capture opaque depth before blended overlays/glass run
 	BlendedLayerFix::Scope layerFix(This, Arg, SandstormGlass::InWorldScene);	// UNOFFICIAL 2026-11-23: draw surface-hugging AO/decals before smoke/particles and keep their z-write off across RenderBlended
 	using namespace SandstormGlass;
 	bool hide = false, glass = false;
@@ -5364,7 +5082,6 @@ void __fastcall RenderWorldSceneGraphHook(Main* This, UInt32 edx, Sun* SkySun, U
 	if (TAA) TAA->BeginJitter(FrameWorldCalls == 1);
 	// UNOFFICIAL terrain blending (off by default): the world's depth is copied as the first land shader of this scene binds.
 	TerrainShaders::BeginWorldScene();
-	ParticleShaders::BeginWorldScene();	// UNOFFICIAL 2026-11-04 soft particles: the same, at the first alpha-blended NoLighting draw
 	{
 		// Game geometry drawn with NVR's replacement shaders.
 		static GpuTimer worldTimer("World scene (game)");
@@ -5372,11 +5089,7 @@ void __fastcall RenderWorldSceneGraphHook(Main* This, UInt32 edx, Sun* SkySun, U
 		ShaderSplit::BeginContext(ShaderSplit::World);
 		HiddenObjectCulling::BeginWorld();
 		Diagnostics::WorldTargetNote(TheRenderManager->device);	// UNOFFICIAL 2026-11-11: SESSION world target line (once, and when it changes)
-		GunFXSwitches::Update();
 		HandBlood::Update();	// UNOFFICIAL: blood on the first-person weapon and gloves (once a frame)
-		BarrelHaze::Reset();
-		BarrelHeat::BeginFrame();
-		BarrelHeat::BeginWorldProbe();
 		// UNOFFICIAL the skin blur: its targets are bound only for skin drawn inside the world scene.
 		if (TheShaderManager->Effects.SkinScattering) TheShaderManager->Effects.SkinScattering->InWorldScene = true;
 		SandstormGlass::BeginWorld();	// UNOFFICIAL sandport: ThroughBlended (RenderBlendedHook)
@@ -5399,14 +5112,11 @@ void __fastcall RenderWorldSceneGraphHook(Main* This, UInt32 edx, Sun* SkySun, U
 			TheShaderManager->Effects.SkinScattering->InWorldScene = false;
 			TheShaderManager->Effects.SkinScattering->Unbind();
 		}
-		BarrelHeat::EndWorldProbe();
-		BarrelHeat::EndContext();
 		HiddenObjectCulling::EndWorld();
 		ShaderSplit::EndContext();
 	}
 
 	TerrainShaders::EndWorldScene();
-	ParticleShaders::EndWorldScene();
 	// After the material pass, not before: it redraws world geometry over the scene, and must land on exactly the same
 	// jittered pixels the world did.
 	if (TAA) TAA->EndJitter();
@@ -5540,7 +5250,6 @@ void __fastcall RenderFirstPersonHook(Main* This, UInt32 edx, NiDX9Renderer* Ren
 	if (!nativeLayer) SkyCoverage::DrawViewModel(TheRenderManager->device);	// UNOFFICIAL 2026-11-04: the weapon out of the sky share (core/SkyCoverage.h)	// (2026-11-13: not in the small frame with FirstPersonNativeScale)
 	if (TheShaderManager->Effects.SkinScattering) TheShaderManager->Effects.SkinScattering->Unbind();	// UNOFFICIAL the skin blur
 	if (pbr) pbr->EndFirstPerson(TheRenderManager->device);
-	BarrelHeat::EndContext();
 	ShaderSplit::EndContext();
 	FirstPersonNative::End();	// UNOFFICIAL 2026-11-13 FirstPersonNativeScale: coverage into the layer's alpha, the scene target back, depth cleared
 	ResolveViewModelDepth();

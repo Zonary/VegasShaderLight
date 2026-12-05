@@ -14,8 +14,8 @@
 //   Name = "Lighting"
 //   Effects = ["AmbientLight", "PBR", "@RayTracing"]
 //
-// An entry is an effect's name (the X of Shaders.X) or one of the list's two fixed pages: "@RayTracing" (the Ray tracing pages) and
-// "@GunFX". An effect the file does not name (a new one in a later version) is put into its built-in folder by the menu, so it never
+// An entry is an effect's name (the X of Shaders.X) or one of the list's fixed pages: "@RayTracing" (the Ray tracing pages) and
+// "@IndirectLighting". An effect the file does not name (a new one in a later version) is put into its built-in folder by the menu, so it never
 // goes missing; a name this version does not know stays in the file and is not drawn.
 namespace MenuLayout {
 

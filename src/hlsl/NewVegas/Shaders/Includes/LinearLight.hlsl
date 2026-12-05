@@ -17,7 +17,7 @@
 // Compiled in only when [Shaders.PBR.Linear] Enabled is on at startup (LINEAR_LIGHTING_ON, ShaderRecord::LoadShader; the
 // template then defines LINEAR_LIGHTING before it includes Object.hlsl / Terrain.hlsl). Otherwise the functions below are
 // empty and the shaders are exactly what they were. Compiled in, Gamma 1 (x 1 or less) also returns every colour unchanged.
-// c191: clear of PointShadowForward's c174-c190, GunFX's c171-c173, terrain blending's c176-c177 and c196-c199.
+// c191: clear of PointShadowForward's c174-c190, terrain blending's c176-c177 and c196-c199.
 #ifndef LINEARLIGHT_INCLUDED
 #define LINEARLIGHT_INCLUDED
 

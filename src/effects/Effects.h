@@ -39,7 +39,6 @@
 #include "LocalExposure/LocalExposure.h"	// 2026-11-04 local exposure (read by the tone mapper)
 #include "SkyDither/SkyDither.h"
 #include "Bodycam/Bodycam.h"
-#include "Dream/Dream.h"	// "fun" trip look, off by default (from the author's DreamSim)
 #include "Reflections/Reflections.h"
 #include "VolumetricClouds/VolumetricClouds.h"
 #include "DitherBuster/DitherBuster.h"
@@ -60,7 +59,6 @@
 #include "WetnessEffects/WetnessReflections.h"	// UNOFFICIAL 2026-11-04 Wetness Effects' reflections and HUD raindrops (from Physically-Based-Reloaded)
 #include "WetnessEffects/HudRaindrops.h"
 #include "Grass/Grass.h"
-#include "Particles/Particles.h"
+#include "../core/GpuProfiler.h"	// (GpuTimer / GpuProfileScope, for the effects below; was pulled in by VolumetricSmoke.h)
+#include "../core/DxvkCompute.h"
 
-#include "BarrelHaze/BarrelHaze.h"
-#include "VolumetricSmoke/VolumetricSmoke.h"

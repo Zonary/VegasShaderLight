@@ -127,8 +127,7 @@ namespace BlendedLayerFix {
 		return true;
 	}
 
-	// True for any NoLighting surface overlay (VC AO shells plus textured non-PSYS NoLighting decals), also used by
-	// ParticleShaders::ForDraw so MeshSoftScale does not fade large architectural overlays away.
+	// True for any NoLighting surface overlay (VC AO shells plus textured non-PSYS NoLighting decals).
 	inline bool IsNoLightSurfaceOverlay(const NiGeometry* geometry, UInt16 passEnum, bool* outZWrite = nullptr) {
 		if (IsNoLightVcOverlay(geometry, passEnum, outZWrite)) return true;
 		if (!geometry || passEnum < 0x42 || passEnum > 0x51) return false;

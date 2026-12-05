@@ -742,48 +742,6 @@ float ShadowContrastKeep(float3 lit, float3 lost) {
     #endif
 #endif
 
-// GunFX barrel glow (P67). Heat bridge from GunFX.dll. Coordinates are local to the drawn gun mesh, so
-// viewmodel projection and camera motion cannot move the mask off the barrel.
-float4 BarrelHeatMuzzle : register(c171); // local xyz, strength
-float4 BarrelHeatAxis : register(c172);   // local unit vector toward the breech, length
-float4 BarrelHeatShape : register(c173);  // local radius, forward reach
-
-float BarrelHeatMask(float3 localPos) {
-    float3 boneOff = localPos - BarrelHeatMuzzle.xyz;
-    float along = dot(boneOff, BarrelHeatAxis.xyz);
-    float radial = length(boneOff - BarrelHeatAxis.xyz * along);
-    float span = max(BarrelHeatAxis.w, 1.0f);
-    float radius = max(BarrelHeatShape.x, 1.0f);
-    float forward = max(BarrelHeatShape.y, 1.0f);
-    // Keep the muzzle hottest and taper continuously toward the breech.
-    float rearFade = saturate(1.0f - max(along, 0.0f) / span);
-    return smoothstep(-forward, -forward * 0.15f, along)
-         * rearFade
-         * (1.0f - smoothstep(radius * 0.375f, radius, radial))
-         * BarrelHeatMuzzle.w;
-}
-
-#ifdef PS
-#ifdef OBJ_AD_PASS
-float3 ApplyBarrelHeat(float3 color, float mask, float3 materialFactor) {
-#else
-float3 ApplyBarrelHeat(float3 color, float mask) {
-#endif
-    if (BarrelHeatMuzzle.w <= 0.0f) return color;
-    float heat = saturate(mask);
-    float orange = smoothstep(0.5f, 1.0f, heat);
-    float3 ember = lerp(float3(0.68f, 0.055f, 0.015f),
-                        float3(1.25f, 0.23f, 0.035f), orange);
-#ifdef OBJ_AD_PASS
-    // Lighting-only passes are later modulated by the material texture.
-    // Undo that modulation for the emissive term, keeping ordinary lighting intact.
-    return lerp(color, ember / materialFactor, heat * heat * 0.75f);
-#else
-    return lerp(color, ember, heat * heat * 0.75f);
-#endif
-}
-#endif
-
 // Forward sun shadows. Enabled at COMPILE TIME via FORWARD_SHADOWS in Includes/Shadow.hlsl,
 // deliberately not via a runtime constant -- see the note there.
 
@@ -1868,7 +1826,7 @@ PS_OUTPUT main(PS_INPUT IN) {
         // fp16 target: kept finite where the colour is (almost) black; the texture pass then multiplies it by (almost) nothing.
         lighting = min(lighting / max(foldAlbedo, 1e-6f), 60000.0f);
         #ifdef DIFFUSE
-            clip((TESR_LampPassTrim.x > 0.0f && foldReach <= 0.0f && BarrelHeatMuzzle.w <= 0.0f) ? -1.0f : 0.0f);	// TrimLampPasses, as below
+            clip((TESR_LampPassTrim.x > 0.0f && foldReach <= 0.0f) ? -1.0f : 0.0f);	// TrimLampPasses, as below
         #endif
     }
     else {
@@ -2091,7 +2049,7 @@ PS_OUTPUT main(PS_INPUT IN) {
         // UNOFFICIAL TrimLampPasses ([Main.Main.Performance], TESR_LampPassTrim.x, 2026-10-11): these passes add lamp light
         // on top of an object already drawn (additive, no fog, no depth write). Where the pixel is outside every lamp's
         // reach each lamp adds exactly 0 (vanillaAttSq), so the pixel is dropped instead of being blended in as 0
-        // (POINT: alpha, the blend weight, is 0 there too). Not while the GunFX barrel glowTexel is on (it adds its own colour).
+        // (POINT: alpha, the blend weight, is 0 there too).
         float lampReach = att0;
         #ifdef OBJ_LAMP2
             lampReach = max(lampReach, att2);
@@ -2099,7 +2057,7 @@ PS_OUTPUT main(PS_INPUT IN) {
         #ifdef OBJ_LAMP3
             lampReach = max(lampReach, att3);
         #endif
-        clip((TESR_LampPassTrim.x > 0.0f && lampReach <= 0.0f && BarrelHeatMuzzle.w <= 0.0f) ? -1.0f : 0.0f);
+        clip((TESR_LampPassTrim.x > 0.0f && lampReach <= 0.0f) ? -1.0f : 0.0f);
     #endif
 
     #endif // METAL
@@ -2162,11 +2120,7 @@ PS_OUTPUT main(PS_INPUT IN) {
     shaded.rgb = OBJ_MARKER_COLOR;
 #endif
 
-#ifdef OBJ_AD_PASS
-    pout.color.rgb = ApplyBarrelHeat(shaded.rgb, BarrelHeatMask(float3(IN.uv.zw, IN.viewDir.w)), heatMaterialFactor);
-#else
-    pout.color.rgb = ApplyBarrelHeat(shaded.rgb, BarrelHeatMask(float3(IN.uv.zw, IN.viewDir.w)));
-#endif
+    pout.color.rgb = shaded.rgb;
 
 #if INTERIOR_SHADOWS && !defined(NVR_NO_LAMPS)	// (the lighting-free / lamps-deferred records: these views trace the lamp shadows they have not got)
     // UNOFFICIAL DebugView 3 (PointShadowForward.hlsl PointShadowTrace): the base pass shows it, the passes that add more
@@ -2842,7 +2796,7 @@ PS_OUTPUT main(PS_INPUT IN) {
     shaded.rgb = OBJ_MARKER_COLOR;
 #endif
 
-    pout.color.rgb = ApplyBarrelHeat(shaded.rgb, BarrelHeatMask(IN.lPosition.xyz));
+    pout.color.rgb = shaded.rgb;
     #if INTERIOR_SHADOWS && !defined(NVR_NO_LAMPS)	// (the lighting-free / lamps-deferred records: these views trace the lamp shadows they have not got)
         // UNOFFICIAL DebugView 3 (PointShadowForward.hlsl PointShadowTrace).
         [branch] if (NVR_PointShadowDebug.x > 2.5f) pout.color.rgb = PointShadowTrace(ptWorldPos, ptNormal, ptValid);

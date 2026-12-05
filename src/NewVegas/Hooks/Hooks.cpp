@@ -1,7 +1,6 @@
 #include "Hooks.h"
 #include "../../core/GamePass.h"	// the game's render pass record (was PointShadowForward.h)
 #include "../../core/ClothWind.h"	// UNOFFICIAL 2026-10-19 cloth round 5: the partition draw hook
-#include "../../core/ParticleSize.h"	// UNOFFICIAL 2026-11-04 soft particles
 #include "../../core/GrassTiming.h"	// UNOFFICIAL 2026-11-09 grass-cache study (test builds, GrassTiming key)
 #include "../../core/DeferredDistant.h"	// UNOFFICIAL 2026-11-14 DeferredDistant: the RenderGeometryGroup detour (only with the switch on at startup)
 #include "../../core/ForwardLightKill.h"	// UNOFFICIAL 2026-11-24 fd-complete: the measure of done (test only)
@@ -178,8 +177,8 @@ void AttachHooks() {
 			((const UInt8*)0x00B9DAE0)[0], ((const UInt8*)0x00B9DAE0)[1], ((const UInt8*)0x00B9DAE0)[2]);
 	}
 	// UNOFFICIAL per-object pass hooks: always installed (no gate gap for DeferredRenderer, DeferredTransparents, RmaosDraw,
-	// WaterMaskDraw, GameEyes, BarrelHeat, FlashlightLamp, EnvLightFade, NpcCharacterMaps, LampsInOnePass, FoldFog, FoldHighlights,
-	// ManyLamps, Cloth, Plants, PipboyFit, ShadowsInteriors, HiddenObjectCulling, LampScissor, MaterialRules, LampsDepthFirst, TAA).
+	// WaterMaskDraw, GameEyes, FlashlightLamp, EnvLightFade, LampsInOnePass, FoldFog, FoldHighlights,
+	// ManyLamps, Cloth, Plants, PipboyFit, HiddenObjectCulling, LampScissor, MaterialRules, LampsDepthFirst, TAA).
 	Redirect({ NVR_REDIRECT(RenderPassStandard), NVR_REDIRECT(RenderPassSkinned) });
 	Redirect({
 		NVR_REDIRECT(GetWaterHeightLOD),
@@ -204,8 +203,6 @@ void AttachHooks() {
 
 
 	InstallGrassFirstHooks();	// UNOFFICIAL 2026-10-17 GrassFirst (Render.cpp): pass-through unless [Shaders.Grass.Main] DrawFirst = true
-	// UNOFFICIAL 2026-11-04 ParticleSize (core/ParticleSize.h): each particle's size on its vertices, for soft particles; lit particles on at startup only.
-	if (TheSettingManager->GetSettingI("Shaders.Particles.Status", "Enabled")) { ParticleSize::Install(); InstallSoftParticleHook(); }
 	// UNOFFICIAL 2026-10-19 cloth round 5 (core/ClothWind.h DrawPartition): the game's two per-partition draw calls in
 	// BSBatchRenderer::RenderPassImmediately_Skinned, so worn cloth can have its per-vertex weights in vertex stream 1. Only when the
 	// cloth code is compiled in ([Shaders.Cloth.Main] Enabled at startup) and both calls are the game's; otherwise mask 4 stays.

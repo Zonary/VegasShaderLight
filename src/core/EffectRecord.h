@@ -108,7 +108,7 @@ public:
 			"BloomLegacy", "Coloring", "LUT", "Cinema", "DepthOfField", "Debug", "GodRays",
 			"ImageAdjust", "Lens", "SunGlare", "LowHF", "MotionBlur", "Precipitations",
 			"Sharpening", "BounceLight", "Specular", "Snow", "WaterLens",
-			"HeatHaze", "Sandstorm", "VolumetricLight", "SkyDither", "Bodycam", "Dream",
+			"HeatHaze", "Sandstorm", "VolumetricLight", "SkyDither", "Bodycam",
 			"DitherBuster", "SMAA", "FXAA", "DustMotes"
 		};
 		for (const char* k : kEligible) if (strcmp(name, k) == 0) return true;
@@ -128,7 +128,7 @@ public:
 	std::vector<std::vector<bool>> passPrefill;
 	bool					PassNeedsPrefill(UINT techniqueIndex, UINT pass) const;
 	// Set by an effect around one Render call whose passes will write every pixel of the target (no scissor, discard
-	// or blending that frame): the frame chain then skips the pre-fill copy (VolumetricSmoke over most of the screen).
+	// or blending that frame): the frame chain then skips the pre-fill copy.
 	bool					writesWholeTarget = false;
 	void					RebindSlotTextures();
 	float					renderTime, constantUpdateTime;	// ms of the last Render / UpdateConstants (menu timings)

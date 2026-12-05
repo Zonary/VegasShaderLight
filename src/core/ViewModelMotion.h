@@ -6,7 +6,7 @@
 // are never affected:
 //   1. Sub-pixel camera jitter during Main::RenderFirstPerson: hooks NiDX9Renderer::Do_SetCameraData (vtable 0x010EE648 -> 0x00E6C780)
 //      and shifts a LOCAL copy of the frustum by TAA's / RenderScale's exact (JitterX, JitterY) offset when drawing into the scene
-//      target. Leaves camera->Frustum itself untouched so DeferredFirstPerson::FrustumWhy and BarrelHaze::ProjectWorld never trip.
+//      target. Leaves camera->Frustum itself untouched so DeferredFirstPerson::FrustumWhy never trips.
 //   2. Dedicated screen-space UV motion buffer (TESR_ViewModelMotionBuffer, A16B16G16R16F, cleared to 0):
 //        rg = previous unjittered UV - current unjittered UV (same sign and viewport units as FSRPrep / FSRUpPrep / TAA)
 //        b  = 1.0 when valid this frame, 0.0 when untracked / first frame / weapon swap / cut

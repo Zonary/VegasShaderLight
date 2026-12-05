@@ -166,7 +166,6 @@
     <ClCompile Include="..\src\effects\AvgLuma\AvgLuma.cpp" />
     <ClCompile Include="..\src\effects\SkyView\SkyView.cpp" />
     <ClCompile Include="..\src\effects\AmbientLight\AmbientLight.cpp" />
-    <ClCompile Include="..\src\effects\BarrelHaze\BarrelHaze.cpp" />
     <ClCompile Include="..\src\effects\Bloom\Bloom.cpp" />
     <ClCompile Include="..\src\effects\BloomLegacy\BloomLegacy.cpp" />
     <ClCompile Include="..\src\effects\Cinema\Cinema.cpp" />
@@ -182,7 +181,6 @@
     <ClCompile Include="..\src\effects\LocalExposure\LocalExposure.cpp" />
     <ClCompile Include="..\src\effects\GodRays\GodRays.cpp" />
     <ClCompile Include="..\src\effects\Grass\Grass.cpp" />
-    <ClCompile Include="..\src\effects\Particles\Particles.cpp" />
     <ClCompile Include="..\src\effects\ImageAdjust\ImageAdjust.cpp" />
     <ClCompile Include="..\src\effects\Lens\Lens.cpp" />
     <ClCompile Include="..\src\effects\SunGlare\SunGlare.cpp" />
@@ -192,7 +190,6 @@
     <ClCompile Include="..\src\effects\PBR\PBR.cpp" />
     <ClCompile Include="..\src\effects\POM\POM.cpp" />
     <ClCompile Include="..\src\effects\Precipitations\Rain.cpp" />
-    <ClCompile Include="..\src\effects\GpuParticles\GpuParticles.cpp" />
     <ClCompile Include="..\src\effects\Grass\GpuGrass.cpp" />
     <ClCompile Include="..\src\effects\SMAA\SMAA.cpp" />
     <ClCompile Include="..\src\effects\FXAA\FXAA.cpp" />
@@ -209,7 +206,6 @@
     <ClCompile Include="..\src\effects\SkyDither\SkyDither.cpp" />
     <ClCompile Include="..\src\effects\Terrain\LandHeights.cpp" />
     <ClCompile Include="..\src\effects\Bodycam\Bodycam.cpp" />
-    <ClCompile Include="..\src\effects\Dream\Dream.cpp" />
     <ClCompile Include="..\src\effects\Reflections\Reflections.cpp" />
     <ClCompile Include="..\src\effects\VolumetricClouds\VolumetricClouds.cpp" />
     <ClCompile Include="..\src\effects\BounceLight\BounceLight.cpp" />
@@ -227,11 +223,6 @@
     <ClCompile Include="..\src\effects\Tonemapping\Tonemapping.cpp" />
     <ClCompile Include="..\src\effects\Underwater\Underwater.cpp" />
     <ClCompile Include="..\src\effects\VolumetricFog\VolumetricFog.cpp" />
-    <ClCompile Include="..\src\effects\VolumetricSmoke\VolumetricSmoke.cpp" />
-    <ClCompile Include="..\src\gunfx\GunFX.cpp">
-      <ForcedIncludeFiles></ForcedIncludeFiles>
-    </ClCompile>
-    <ClCompile Include="..\src\gunfx\GunFXHost.cpp" />
     <ClCompile Include="..\src\effects\Water\Water.cpp" />
     <ClCompile Include="..\src\effects\WaterLens\WaterLens.cpp" />
     <ClCompile Include="..\src\effects\WetWorld\WetWorld.cpp" />
@@ -349,7 +340,6 @@
     <ClInclude Include="..\src\effects\LocalExposure\LocalExposure.h" />
     <ClInclude Include="..\src\effects\GodRays\GodRays.h" />
     <ClInclude Include="..\src\effects\Grass\Grass.h" />
-    <ClInclude Include="..\src\effects\Particles\Particles.h" />
     <ClInclude Include="..\src\effects\ImageAdjust\ImageAdjust.h" />
     <ClInclude Include="..\src\effects\Lens\Lens.h" />
     <ClInclude Include="..\src\effects\SunGlare\SunGlare.h" />
@@ -359,7 +349,6 @@
     <ClInclude Include="..\src\effects\PBR\PBR.h" />
     <ClInclude Include="..\src\effects\POM\POM.h" />
     <ClInclude Include="..\src\effects\Precipitations\Rain.h" />
-    <ClInclude Include="..\src\effects\GpuParticles\GpuParticles.h" />
     <ClInclude Include="..\src\effects\Grass\GpuGrass.h" />
     <ClInclude Include="..\src\effects\SMAA\SMAA.h" />
     <ClInclude Include="..\src\effects\FXAA\FXAA.h" />
@@ -376,7 +365,6 @@
     <ClInclude Include="..\src\effects\Terrain\LodNifScanner.h" />
     <ClInclude Include="..\src\effects\Bodycam\Bodycam.h" />
     <ClInclude Include="..\src\effects\Bodycam\BodycamAudio.h" />
-    <ClInclude Include="..\src\effects\Dream\Dream.h" />
     <ClInclude Include="..\src\effects\Reflections\Reflections.h" />
     <ClInclude Include="..\src\effects\VolumetricClouds\VolumetricClouds.h" />
     <ClInclude Include="..\src\effects\BounceLight\BounceLight.h" />
@@ -425,11 +413,6 @@
     <ClInclude Include="..\src\NewVegas\Managers.h" />
     <ClInclude Include="..\src\NewVegas\Plugin.h" />
     <ClInclude Include="resource.h" />
-    <ClInclude Include="..\src\gunfx\GunFX.h" />
-    <ClInclude Include="..\src\gunfx\GunFXHost.h" />
-    <ClInclude Include="..\src\gunfx\GunFXKeys.h" />
-    <ClInclude Include="..\src\gunfx\GunShape.h" />
-    <ClInclude Include="..\src\gunfx\IniDefaults.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\src\NewVegas\nvse\GameNi.cpp" />

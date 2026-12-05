@@ -16,7 +16,6 @@
 #include "DeferredDistant.h"
 #include "DeferredFog.h"	// UNOFFICIAL 2026-11-14 the stored-curve fog (DeferredLamps.hlsl DL_FOG_EXACT)
 #include "DxvkCompute.h"	// UNOFFICIAL 2026-11-19 (Phase 2B): Vulkan Compute DeferredLamps pass
-#include "MaterialSSSProto.h"	// UNOFFICIAL 2026-11-25 MaterialSSS point-lamp & interior-dir SSS
 
 namespace DeferredLamps {
 	inline const char* kSection = "Shaders.ShadowsInteriors.Deferred";
@@ -646,10 +645,6 @@ namespace DeferredLamps {
 			if (intDir.foliageCompiled) flags |= 1u << 20u;
 		}
 		if (hasLampBinds) flags |= 1u << 19u;
-		{
-			const int sssMode = MaterialSSSProto::EffectiveMode();
-			if (sssMode >= 1 && sssMode <= 3) flags |= 1u << 21u;
-		}
 		if (TheShaderManager && TheShaderManager->Shaders.PBR) {
 			cb.spare[0] = TheShaderManager->Shaders.PBR->MetalSettings.Clearcoat;
 			cb.spare[1] = TheShaderManager->Shaders.PBR->MetalSettings.Pearlescence;

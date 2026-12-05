@@ -21,7 +21,6 @@
 #include "ShaderRecord.h"
 #include "FailOnce.h"	// UNOFFICIAL 2026-11-16 fd-batchB: the pass's real failures retried after the next cell change
 #include "FdTestFault.h"	// UNOFFICIAL 2026-11-16 fd-batchB (test only: DebugVar4 901 / 902)
-#include "MaterialSSSProto.h"	// UNOFFICIAL 2026-11-25 MaterialSSS Phase 2
 #include <unordered_set>
 
 namespace DeferredSun {
@@ -680,11 +679,7 @@ namespace DeferredSun {
 		if (ForwardShadowsCompiled && cloudTex) flags |= 1u << 17u;
 		if (SlackCapAllCompiled) flags |= 1u << 18u;
 		if (LinearScene::Linear) flags |= 1u << 19u;
-		{
-			const int sssMode = MaterialSSSProto::EffectiveMode();
-			if (sssMode >= 1 && sssMode <= 3) flags |= 1u << 20u; // UNOFFICIAL 2026-11-25 MaterialSSS Phase 2
-			if (TheShaderManager && TheShaderManager->GameState.isExterior) flags |= 1u << 21u;
-		}
+		if (TheShaderManager && TheShaderManager->GameState.isExterior) flags |= 1u << 21u;
 
 		ID3D9NvrExt* ext = DxvkCompute::Extension();
 		if (FAILED(ext->UpdateBuffer(ComputeUbo, 0, sizeof(cb), &cb))) return false;
@@ -927,8 +922,7 @@ namespace DeferredSun {
 			d->SetPixelShaderConstantF(16, vis, 1);
 		}
 		{
-			const int sssMode = MaterialSSSProto::EffectiveMode();
-			const float sss[4] = { (sssMode >= 1 && sssMode <= 3) ? 1.0f : 0.0f, (TheShaderManager && TheShaderManager->GameState.isExterior) ? 1.0f : 0.0f, 0.0f, 0.0f };
+			const float sss[4] = { 0.0f, (TheShaderManager && TheShaderManager->GameState.isExterior) ? 1.0f : 0.0f, 0.0f, 0.0f };
 			d->SetPixelShaderConstantF(17, sss, 1);
 		}
 		{

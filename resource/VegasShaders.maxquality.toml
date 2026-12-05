@@ -33,10 +33,6 @@ FXAA = false
 [_Main.Main.Performance]
 HiddenObjectCulling = false
 
-[_Main.GunFX.Main]
-VolumetricSmokeHalfRes = false
-VolumetricSmokeLowRes = false
-
 [_Shaders.BounceLight.Main]
 QuarterResolution = false
 HalfSamples = false

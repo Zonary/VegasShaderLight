@@ -101,7 +101,6 @@ void ClearGrassFirstInstalled();
 void ClearScopeCameraHooks();
 void InstallGrassFirstHooks();			// after it
 void InstallMaterialDrawHooks();		// UNOFFICIAL 2026-11-07 perf-mirrorfix2: MaterialAware's alpha + the RT hair tint at every object draw (after the cloth hooks)
-void InstallSoftParticleHook();			// UNOFFICIAL 2026-11-05 soft particles: BSShaderNoLighting::SetupGeometryConstants
 
 // Detector window (the scene graph browser) helpers.
 void DetectorWindowDumpAttributes(HWND, UInt32 Message, WPARAM, LPTVINSERTSTRUCTA Item);

@@ -68,7 +68,7 @@ foreach ($entry in $folders.GetEnumerator()) {
 }
 
 # 3. Only what players need at the top level (no working notes).
-$allowed = 'COPYING.txt', 'License.md', 'README.md', 'NVSE', 'Shaders', 'Textures', 'Meshes', 'GunFX-README.txt', "Optional - Author's settings", "Optional - macintroll's settings (D3D9)"
+$allowed = 'COPYING.txt', 'License.md', 'README.md', 'NVSE', 'Shaders', 'Textures', "Optional - Author's settings", "Optional - macintroll's settings (D3D9)"
 foreach ($item in Get-ChildItem $pkg) {
 	if ($allowed -notcontains $item.Name) { Write-Host "EXTRA    $($item.FullName)"; $problems++ }
 }
@@ -103,20 +103,11 @@ if (Test-Path $optional) {
 	}
 }
 
-# 5. GunFX (since P67; built into VegasShaders.dll since 2026-11-16, gunfx-builtin): no GunFX.dll, GunFX.pdb, GunFX.ini or
-# GunFX.ini.defaults any more (an old GunFX.dll is switched off by Vegas Shaders; shipping one would only confuse). Its effect meshes and
-# guide are the repo's.
+# 5. GunFX is not part of this build (native D3D9 fork): no GunFX files and no Meshes folder.
 foreach ($old in 'GunFX.dll', 'GunFX.pdb', 'GunFX.ini', 'GunFX.ini.defaults') {
-	if (Test-Path (Join-Path $plugins $old)) { Write-Host "EXTRA    NVSE\Plugins\$old (GunFX is built into VegasShaders.dll)"; $problems++ }
+	if (Test-Path (Join-Path $plugins $old)) { Write-Host "EXTRA    NVSE\Plugins\$old (GunFX is not in this build)"; $problems++ }
 }
-if ((Text (Join-Path $pkg 'GunFX-README.txt')) -ne (Text (Join-Path $repo 'docs\GUNFX.md'))) { Write-Host "STALE    GunFX-README.txt"; $problems++ }
-$meshes = & git -C $repo -c safe.directory=* ls-files -- 'GunFX/assets/Meshes/'
-foreach ($file in $meshes) {
-	$target = Join-Path $pkg ('Meshes\' + $file.Substring('GunFX/assets/Meshes/'.Length).Replace('/', '\'))
-	if (!(Test-Path $target)) { Write-Host "MISSING  $file"; $problems++ }
-	elseif ((Get-FileHash $target).Hash -ne (Get-FileHash (Join-Path $repo $file)).Hash) { Write-Host "STALE    $file"; $problems++ }
-}
-if ((Get-ChildItem (Join-Path $pkg 'Meshes') -Recurse -File).Count -ne @($meshes).Count) { Write-Host "EXTRA    files in Meshes"; $problems++ }
+if (Test-Path (Join-Path $pkg 'Meshes')) { Write-Host "EXTRA    Meshes (GunFX's meshes are not in this build)"; $problems++ }
 
 if ($problems) { throw "$problems package problem(s) in $pkg" }
 Write-Host "Package OK: $pkg ($checked shader/texture files, DLL and defaults current)"

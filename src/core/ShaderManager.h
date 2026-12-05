@@ -187,8 +187,6 @@ public:
 	void					PostStep_TAA(ChainContext& ctx);
 	void					PostStep_WeatherAndLegacyBloom(ChainContext& ctx);
 	void					PostStep_HeatHaze(ChainContext& ctx);
-	void					PostStep_VolumetricSmoke(ChainContext& ctx);
-	void					PostStep_BarrelHaze(ChainContext& ctx);
 	void					PostStep_ColoringLUT(ChainContext& ctx);
 	void					PostStep_DepthOfField(ChainContext& ctx);
 	void					PostStep_MotionBlur(ChainContext& ctx);
@@ -200,7 +198,6 @@ public:
 	void					PostStep_Cinema(ChainContext& ctx);
 	void					PostStep_ImageAdjust(ChainContext& ctx);
 	void					PostStep_Bodycam(ChainContext& ctx);
-	void					PostStep_Dream(ChainContext& ctx);
 	void					PostStep_SkyDither(ChainContext& ctx);
 	void					PostStep_GBufferView(ChainContext& ctx);
 	void					PostStep_Debug(ChainContext& ctx);
@@ -240,7 +237,6 @@ public:
 		VolumetricFogEffect*	VolumetricFog;
 		WaterLensEffect*		WaterLens;
 		WetWorldEffect*			WetWorld;
-		BarrelHazeEffect*		BarrelHaze;
 		HeatHazeEffect*			HeatHaze;	// UNOFFICIAL: from Physically-Based-Reloaded
 		SandstormEffect*		Sandstorm;	// UNOFFICIAL: from Physically-Based-Reloaded (Balebandro / Alejandro Martinez), GPL-3.0
 		VolumetricLightEffect*	VolumetricLight;	// UNOFFICIAL: sun shafts from the shadow maps
@@ -250,10 +246,8 @@ public:
 		WetnessReflectionsEffect*	WetnessReflections;	// UNOFFICIAL 2026-11-04 Wetness Effects: screen-space reflections on what is wet
 		HudRaindropsEffect*		HudRaindrops;	// UNOFFICIAL 2026-11-04 Wetness Effects: rain drops on the first-person arms and weapon (and AllObjects)
 		BodycamEffect*			Bodycam;			// UNOFFICIAL, testbed: police body-camera look
-		DreamEffect*			Dream;				// "fun" trip look (from the author's DreamSim), off by default
 		SkyDitherEffect*		SkyDither;			// UNOFFICIAL: breaks up the sky's banding before the 8-bit screen
 		VolumetricCloudsEffect*	VolumetricClouds;	// UNOFFICIAL: 3D clouds in place of the game's cloud layers
-		VolumetricSmokeEffect*	VolumetricSmoke;
 		DitherBusterEffect*		DitherBuster;
 		SMAAEffect*				SMAA;
 		FXAAEffect*				FXAA;
@@ -268,7 +262,6 @@ public:
 		SkyShaders*				Sky;
 		SkinShaders*			Skin;
 		GrassShaders*			Grass;
-		ParticleShaders*		Particles; // UNOFFICIAL, optional, off by default
 		TerrainShaders*			Terrain;
 		WetnessEffectsShaders*	Wetness;	// UNOFFICIAL 2026-11-04 Wetness Effects (Includes/Wetness.hlsl)
 		PuddlesShaders*			Puddles;	// 2026-11-08 Puddles (effects/Puddles, Includes/Wetness.hlsl PUDDLES_COMPILED)

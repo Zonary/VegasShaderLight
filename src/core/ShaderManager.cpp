@@ -20,13 +20,11 @@
 #include "LightFreeRecords.h"	// UNOFFICIAL 2026-11-14 full deferred renderer phase 0 (the lighting-free records)
 #include "DeferredRenderer.h"	// UNOFFICIAL 2026-11-14 full deferred renderer phase 2
 #include "DeferredSkin.h"	// UNOFFICIAL 2026-11-15 full deferred renderer phase 4 skin
-#include "DeferredFirstPerson.h"	// UNOFFICIAL 2026-11-15 first person through the deferred renderer (+ GearWeather)
-#include "WorldSurface.h"	// UNOFFICIAL 2026-11-24 world-space detail & weathering over deferred objects & terrain
+#include "DeferredFirstPerson.h"	// UNOFFICIAL 2026-11-15 first person through the deferred renderer
 #include "DeferredTransparents.h"	// UNOFFICIAL 2026-11-15 forward+ for the blended list
 #include "BackDepth.h"	// UNOFFICIAL 2026-10-31 BackDepth (ROOT-ASSUMPTIONS-PLAN B3)
 #include "EffectPrecompile.h"	// UNOFFICIAL 2026-10-28 the effects compiled in parallel at startup
 #include "EffectSelfTest.h"
-#include "../effects/GpuParticles/GpuParticles.h"	// UNOFFICIAL 2026-10-26 (NVR DXVK 1.5-particles)
 #include "../effects/CoverMap/CoverMap.h"	// UNOFFICIAL 2026-10-27 Persistent wetness and snow
 #include "Upscaler.h"	// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction (RayReconstructionFrameBegin)
 #include "EffectChain.h"	// UNOFFICIAL 2026-11-02 the post-process chain as step tables
@@ -130,7 +128,6 @@ void ShaderManager::Initialize() {
 	EnrollEffect<VolumetricFogEffect>(sm, sm->Effects.VolumetricFog);
 	EnrollEffect<WaterLensEffect>(sm, sm->Effects.WaterLens);
 	EnrollEffect<WetWorldEffect>(sm, sm->Effects.WetWorld);
-	EnrollEffect<BarrelHazeEffect>(sm, sm->Effects.BarrelHaze);
 	EnrollEffect<HeatHazeEffect>(sm, sm->Effects.HeatHaze);
 	EnrollEffect<SandstormEffect>(sm, sm->Effects.Sandstorm);
 	EnrollEffect<VolumetricLightEffect>(sm, sm->Effects.VolumetricLight);
@@ -140,14 +137,10 @@ void ShaderManager::Initialize() {
 	EnrollEffect<LocalExposureEffect>(sm, sm->Effects.LocalExposure);	// 2026-11-04
 	EnrollEffect<SkyDitherEffect>(sm, sm->Effects.SkyDither);
 	EnrollEffect<BodycamEffect>(sm, sm->Effects.Bodycam);
-	EnrollEffect<DreamEffect>(sm, sm->Effects.Dream);
 	EnrollEffect<ReflectionsEffect>(sm, sm->Effects.Reflections);
 	EnrollEffect<WetnessReflectionsEffect>(sm, sm->Effects.WetnessReflections);	// UNOFFICIAL 2026-11-04 Wetness Effects
 	EnrollEffect<HudRaindropsEffect>(sm, sm->Effects.HudRaindrops);
 	EnrollEffect<VolumetricCloudsEffect>(sm, sm->Effects.VolumetricClouds);
-	sm->Effects.BarrelHaze->Enabled = sm->Effects.BarrelHaze->Effect != nullptr;
-	EnrollEffect<VolumetricSmokeEffect>(sm, sm->Effects.VolumetricSmoke);
-	sm->Effects.VolumetricSmoke->Enabled = sm->Effects.VolumetricSmoke->Effect != nullptr;
 	EnrollEffect<DitherBusterEffect>(sm, sm->Effects.DitherBuster);
 	EnrollEffect<SMAAEffect>(sm, sm->Effects.SMAA);
 	EnrollEffect<FXAAEffect>(sm, sm->Effects.FXAA);
@@ -168,7 +161,6 @@ void ShaderManager::Initialize() {
 	EnrollCollection<SkyShaders>(sm, sm->Shaders.Sky);
 	EnrollCollection<SkinShaders>(sm, sm->Shaders.Skin);
 	EnrollCollection<GrassShaders>(sm, sm->Shaders.Grass);
-	EnrollCollection<ParticleShaders>(sm, sm->Shaders.Particles);
 	EnrollCollection<TerrainShaders>(sm, sm->Shaders.Terrain);
 	EnrollCollection<WetnessEffectsShaders>(sm, sm->Shaders.Wetness);	// UNOFFICIAL 2026-11-04 Wetness Effects
 	EnrollCollection<PuddlesShaders>(sm, sm->Shaders.Puddles);	// 2026-11-08 Puddles
@@ -238,8 +230,7 @@ void ShaderManager::Initialize() {
 	sm->InitializeConstants();
 	DeferredDepth::LoadShaders();	// UNOFFICIAL 2026-11-14 DeferredDepth: its linear pass and the probe, at startup (nothing when off)
 	DeferredSun::LoadShaders();	// UNOFFICIAL 2026-11-14 DeferredSun: the sun pass, at startup (only with the lighting-free records)
-	DeferredFirstPerson::Load();	// UNOFFICIAL 2026-11-15 DeferredFirstPerson / GearWeather: their passes, at startup (nothing when off)
-	WorldSurface::Load();	// UNOFFICIAL 2026-11-24 WorldSurface: world-space surface detail & weathering pass
+	DeferredFirstPerson::Load();	// UNOFFICIAL 2026-11-15 DeferredFirstPerson: its passes, at startup (nothing when off)
 	startClock.LogTime("ShaderManager::Initialize");
 }
 
@@ -752,8 +743,6 @@ void ShaderManager::UpdateConstants() {
 	if (!GameState.isSnow && TheSettingManager->GetSettingI("Shaders.Snow.Main", "ForceSnow")) { GameState.isSnow = true; GameState.isRainy = false; }
 	// UNOFFICIAL 2026-10-25: [Shaders.Precipitations.Main] ForceRain, the same for rain (FalloutNV.esm has no rainy weather at all)
 	else if (!GameState.isRainy && TheSettingManager->GetSettingI("Shaders.Precipitations.Main", "ForceRain")) GameState.isRainy = true;
-	// UNOFFICIAL 2026-10-26 GPU particles (NVR DXVK 1.5-particles): their drops land on the ortho map's roofs and ground
-	if (GpuParticles::Wanted()) orthoRequired = true;
 	GameState.isCloudy = weatherIs(TESWeather::WeatherType::kType_Cloudy);
 
 	// the hour of the day, kept under 24, and the four sun-phase edges the sky reports
@@ -1075,9 +1064,6 @@ ShaderCollection* ShaderManager::GetShaderCollection(const char* shaderName) {
 	// a ps_3_0 replacement too: D3D9 rejects a 2.x VS paired with a 3.0 PS.
 	if (ShaderNameBegins(shaderName, "STLEAF", 6)) return Shaders.PBR;
 	if (ShaderNameBegins(shaderName, "SKY", 3)) return Shaders.Sky;
-	// UNOFFICIAL lit particles and blood decals (NOLIGHT006/016/017.vso, NOLIGHTTEXVC.pso, GDECAL(S)); 2026-11-05 soft particles: the rest
-	// of the NOLIGHT family too (Includes/NoLighting.hlsl), except the skinned NOLIGHT008-015.vso, which stay the game's.
-	if (ShaderNameBegins(shaderName, "NOLIGHT", 7) || ShaderNameBegins(shaderName, "GDECAL", 6)) return Shaders.Particles;
 
 	// Last, the families that list their shaders in a template table.
 	if (Shaders.PBR->GetTemplate(shaderName).Name) return Shaders.PBR;
@@ -1435,10 +1421,6 @@ bool ShaderManager::PostTonemapNeedsNormals() {
 }
 
 bool ShaderManager::PostTonemapNeedsViewModelDepth() {
-	VolumetricSmoke::SyncFrame();
-	if (Effects.VolumetricSmoke && Effects.VolumetricSmoke->Effect && Effects.VolumetricSmoke->ShouldRender() &&
-		TheSettingManager->GetSettingI("Main.GunFX.Main", "VolumetricSmokeTest") != 4)
-		return true;
 	auto renders = [](EffectRecord* e) { return e && e->Enabled && e->Effect && e->ShouldRender(); };
 	if (renders(Effects.Snow) && Effects.Snow->Technique() == 2) return true;
 	return false;
@@ -1448,8 +1430,8 @@ bool ShaderManager::PostUpscaleNeedsDepth(bool beforeLuma) {
 	if (beforeLuma && avglumaRequired) return true;
 	if (PostTonemapNeedsNormals() || PostTonemapNeedsViewModelDepth()) return true;
 	auto renders = [](EffectRecord* e) { return e && e->Enabled && e->Effect && e->ShouldRender(); };
-	if (renders(Effects.Rain) || renders(Effects.Snow) || GpuParticles::Wanted() ||
-		renders(Effects.HeatHaze) || renders(Effects.BarrelHaze) || renders(Effects.DepthOfField) ||
+	if (renders(Effects.Rain) || renders(Effects.Snow) ||
+		renders(Effects.HeatHaze) || renders(Effects.DepthOfField) ||
 		renders(Effects.Bodycam))
 		return true;
 	if (renders(Effects.Sharpening) && Effects.Sharpening->Constants.Data.z > 0.0f) return true;
@@ -1597,8 +1579,7 @@ static void LogActiveSwitches(bool force) {
 	static std::string lastLine;
 	static const char* sections[][2] = { { "Main.Main.Performance", "performance" }, { "Main.Main.ReducedQuality", "reduced quality" },
 		{ "Shaders.Terrain.Parallax", "terrain parallax" },
-		{ "Shaders.BounceLight.Status", "bounce light" }, { "Shaders.BounceLight.Main", "bounce light" },
-		{ "Shaders.Particles.Status", "lit particles" }, { "Shaders.Particles.Main", "lit particles" } };
+		{ "Shaders.BounceLight.Status", "bounce light" }, { "Shaders.BounceLight.Main", "bounce light" } };
 	typedef SettingManager::Configuration Config;
 	std::string line;	// " <section>: key=value key=value | <section>: ..."
 	Config::SettingList nodes;
@@ -1636,7 +1617,6 @@ static void LogActiveSwitches(bool force) {
 void ShaderManager::RenderEffects(IDirect3DSurface9* RenderTarget) {
 	SharedDrawState::OwnPass ownPass;	// UNOFFICIAL 2026-11-11 (as RenderEffectsPreTonemapping: the effects' constants are their own)
 	SkyProjection::Join();	// UNOFFICIAL 2026-11-03 SkyOnWorker (as RenderEffectsPreTonemapping)
-	VolumetricSmoke::SyncFrame();   // the smoke is fetched once a frame (VolumetricSmoke::Fetch)
 	SessionLog::OnFrame();	// UNOFFICIAL 2026-11-01: heartbeat, cell / weather / loading lines, setting changes, the frame journal switch (SessionLog.h)
 	{	// UNOFFICIAL 2026-10-31 register-clash guard: the total once, 300 frames into the first loaded game (the startup shaders are in; core/RegisterClash.h)
 		static unsigned clashFrames = 0;

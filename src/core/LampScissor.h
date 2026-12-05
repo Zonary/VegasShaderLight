@@ -36,7 +36,7 @@ namespace LampScissor {
 	inline int StatMode = -1;			// 0 off, 1 box, 2 exact: the statistics restart when it changes (one line per A/B shot)
 	inline double StatDraws = 0, StatScissored = 0, StatSkipped = 0, StatAreaShare = 0, StatShaded = 0;
 	inline double StatBehind = 0, StatUnusual = 0, StatInside = 0, StatCovers = 0;	// the full-screen draws, by reason
-	enum Unusual { OwnColour, CameraOff, NoLight, NotPoint, NoSource, BadRadius, StateFailed, UnusualKinds };
+	enum Unusual { CameraOff, NoLight, NotPoint, NoSource, BadRadius, StateFailed, UnusualKinds };
 	inline double StatWhy[UnusualKinds] = {};
 	inline double StatEmpty = 0;		// exact mode: draws with an empty lamp slot (ignored)
 	inline const char* BoundName = "";	// the lamp-only pixel shader bound (diagnostic)
@@ -56,7 +56,7 @@ namespace LampScissor {
 
 	// Diagnostic (profile on): an example of each kind of 'unusual' lamp, once per pass type, at most 40 lines a launch.
 	inline void LogUnusual(Unusual why, const GamePass::RenderPassView* pass, int k) {
-		static const char* names[UnusualKinds] = { "own colour (barrel glow)", "camera or viewport", "no light", "not a point light", "no source light", "radius", "scissor state" };
+		static const char* names[UnusualKinds] = { "camera or viewport", "no light", "not a point light", "no source light", "radius", "scissor state" };
 		if (UnusualLogged >= 40) return;
 		static std::vector<unsigned> done;
 		const unsigned key = ((unsigned)why << 16) | pass->passEnum | ((k > 0 ? 1u : 0u) << 24);
@@ -89,8 +89,8 @@ namespace LampScissor {
 					StatSkipped / f, full / f, StatInside / f, StatCovers / f, StatBehind / f, StatUnusual / f, 100.0 * StatShaded / StatDraws, f);
 				if (StatEmpty > 0) Logger::Log("LAMP SCISSOR empty lamp slots (ignored, black): in %.0f draws a frame", StatEmpty / f);
 				if (StatUnusual > 0)
-					Logger::Log("LAMP SCISSOR unusual by kind: own colour %.0f, camera or viewport %.0f, no light %.0f, not a point light %.0f, no source light %.0f, radius %.0f, scissor state %.0f",
-						StatWhy[OwnColour] / f, StatWhy[CameraOff] / f, StatWhy[NoLight] / f, StatWhy[NotPoint] / f, StatWhy[NoSource] / f, StatWhy[BadRadius] / f, StatWhy[StateFailed] / f);
+					Logger::Log("LAMP SCISSOR unusual by kind: camera or viewport %.0f, no light %.0f, not a point light %.0f, no source light %.0f, radius %.0f, scissor state %.0f",
+						StatWhy[CameraOff] / f, StatWhy[NoLight] / f, StatWhy[NotPoint] / f, StatWhy[NoSource] / f, StatWhy[BadRadius] / f, StatWhy[StateFailed] / f);
 			}
 			for (double& w : StatWhy) w = 0;
 			StatEmpty = 0;
@@ -129,14 +129,12 @@ namespace LampScissor {
 	enum Result { Draw, Skip };
 
 	// Before an object's draw (RenderPassStandardHook). Skip: nothing of it can be lit; otherwise drawn, maybe scissored.
-	// ownColour: the object adds a colour of its own in these passes (the GunFX barrel glow), never scissored.
-	inline Result Before(const GamePass::RenderPassView* pass, bool world, bool ownColour) {
+	inline Result Before(const GamePass::RenderPassView* pass, bool world) {
 		Scissored = false;
 		if (!Enabled || !LampOnlyPass || !world || !pass || !pass->numLights || !pass->lights) return Draw;
 		const bool stats = GpuTimer::Enabled;
 		if (stats) StatDraws += 1;
 		auto unusual = [stats, pass](Unusual why, int k) { if (stats) { StatUnusual += 1; StatShaded += 1; StatWhy[why] += 1; LogUnusual(why, pass, k); } return Draw; };
-		if (ownColour) return unusual(OwnColour, -1);
 		IDirect3DDevice9* device = TheRenderManager->device;
 		D3DVIEWPORT9 port;
 		NiCamera* camera = WorldSceneGraph ? WorldSceneGraph->camera : nullptr;
