@@ -1,6 +1,11 @@
 // Developer switches: wait for a debugger to attach (debug builds only) / hook the D3D9 device creation.
 #define NVR_WAIT_FOR_DEBUGGER 0
 #define NVR_HOOK_DEVICE 0
+// Native D3D9 build (fork of 1.1.5): the game keeps Windows' own Direct3D 9. The DXVK loader is never run, so a
+// Data\NVSE\Plugins\VSDxvk\d3d9.dll left in another mod is ignored, and the startup "Incompatible Plugins" prompt is gone
+// (the conflicts are still listed, as info, under Help > Install check). Effects that need the DXVK fork (compute paths,
+// FSR, DLSS, HDR output, RT) stay off, as on any native D3D9 install.
+#define VS_NATIVE_D3D9_ONLY 1
 
 #include "../src/NewVegas/Hooks/Hooks.h"
 #include "../src/core/Device/Hook.h"
@@ -129,7 +134,9 @@ extern "C" {
 			SessionLog::ReassertCrashReport("after every plugin loaded");	// 2026-11-04: a later plugin's crash handler under ours
 			RequirePlugin(L"LODFlickerFix.dll", L"LOD Flicker Fix not found.\nVegas Shaders cannot be used without it, please install it.");
 			RequirePlugin(L"VanillaPlusTerrain.dll", L"Vanilla Plus Terrain not found.\nVegas Shaders cannot be used without it, please install it.");
+#if !VS_NATIVE_D3D9_ONLY
 			InstallCheck::CheckStartupPluginConflicts();	// UNOFFICIAL 2026-11-23: warn and offer clean exit when incompatible graphics plugins are loaded
+#endif
 #if NVR_TEST_TOOLS
 			EffectSelfTest::RegisterLink();	// UNOFFICIAL, TEST ONLY: after every plugin is loaded (critic-notes 14)
 #endif
@@ -226,7 +233,11 @@ extern "C" {
 			}
 		}
 		LoadStep = "the DXVK loader";
+#if VS_NATIVE_D3D9_ONLY
+		if (!nvse->IsEditor) Logger::Log("DxvkLoader: off in this build (native D3D9 only): Data\\NVSE\\Plugins\\VSDxvk is not used");
+#else
 		if (!nvse->IsEditor) DxvkLoader::Load();	// before anything asks which d3d9.dll this is, and before the game makes its Direct3D
+#endif
 		LoadStep = "the install check";
 		InstallCheck::OnPluginLoad(nvse->Version, nvse->GameVersion);
 		LoadStep = "the session log header";

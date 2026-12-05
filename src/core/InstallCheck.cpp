@@ -116,7 +116,8 @@ namespace {
 				if (flagged[i] || low != Lower(kConflicts[i].dll)) continue;
 				if (kConflicts[i].requireVsdxvk && !vsDxvk) continue;
 				flagged[i] = true;
-				Add(InstallCheck::Level::Warning, "plugins", kConflicts[i].title, kConflicts[i].fix);
+				// Native D3D9 fork: listed as info only (no main-menu notice); these plugins are kept on purpose
+				Add(InstallCheck::Level::Info, "plugins", kConflicts[i].title, kConflicts[i].fix);
 				break;
 			}
 		}
