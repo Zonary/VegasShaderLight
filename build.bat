@@ -29,10 +29,12 @@ if "%PROJECT%" == "NewVegasReloaded" (
 
 @REM 2026-11-02 Vegas Shaders: the project is still called NewVegasReloaded; what it installs uses the new name
 SET "PRODUCT=VegasShaders"
+@REM Vegas Shader Light: only the DLL has its own name; the runtime files keep the Vegas Shaders names
+SET "DLLNAME=VegasShaderLight"
 
 @REM Copy dll & pdb
-xcopy "%PROJECT%\Release\%PRODUCT%.dll" "build\%PROJECT%\%FOLDER%\Plugins\" /y /d
-xcopy "%PROJECT%\Release\%PRODUCT%.pdb" "build\%PROJECT%\%FOLDER%\Plugins\" /y /d
+xcopy "%PROJECT%\Release\%DLLNAME%.dll" "build\%PROJECT%\%FOLDER%\Plugins\" /y /d
+xcopy "%PROJECT%\Release\%DLLNAME%.pdb" "build\%PROJECT%\%FOLDER%\Plugins\" /y /d
 
 @REM Copy config (the defaults also as the starting settings file; the legacy .config keeps its old name)
 xcopy "resource\%PROJECT%.dll.config" "build\%PROJECT%\%FOLDER%\Plugins\" /y /d

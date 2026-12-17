@@ -51,8 +51,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,1,5,0
- PRODUCTVERSION 1,1,5,0
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -67,13 +67,13 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "Vegas Shaders (based on New Vegas Reloaded)"
-            VALUE "FileVersion", "1.1.5"
-            VALUE "InternalName", "VegasShaders.dll"
+            VALUE "FileDescription", "Vegas Shader Light (a native Direct3D 9 fork of Vegas Shaders 1.1.5)"
+            VALUE "FileVersion", "1.0"
+            VALUE "InternalName", "VegasShaderLight.dll"
             VALUE "LegalCopyright", "Copyright (C) 2025"
-            VALUE "OriginalFilename", "VegasShaders.dll"
-            VALUE "ProductName", "Vegas Shaders"
-            VALUE "ProductVersion", "1.1.5"
+            VALUE "OriginalFilename", "VegasShaderLight.dll"
+            VALUE "ProductName", "Vegas Shader Light"
+            VALUE "ProductVersion", "1.0"
         END
     END
     BLOCK "VarFileInfo"

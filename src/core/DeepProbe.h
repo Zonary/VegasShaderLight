@@ -53,7 +53,7 @@ namespace DeepProbe {
 	static const char* RoleLabel(ModRole r) {
 		switch (r) {
 		case rGame:         return "Game";
-		case rVegasShaders: return "Vegas Shaders";
+		case rVegasShaders: return Branding::ProductName;
 		case rNvsePlugin:   return "NVSE Plugin";
 		case rOtherTool:    return "DLL / Overlay";
 		case rDriver:       return "Driver / DXVK";
@@ -550,7 +550,7 @@ namespace DeepProbe {
 			strcpy_s(n, name ? name : ""); _strlwr_s(n);
 			strcpy_s(p, fullPath ? fullPath : ""); _strlwr_s(p);
 			if (!strcmp(n, "falloutnv.exe")) return rGame;
-			if (!strcmp(n, "vegasshaders.dll") || !strcmp(n, "newvegasreloaded.dll")) return rVegasShaders;
+			if (!strcmp(n, "vegasshaderlight.dll") || !strcmp(n, "vegasshaders.dll") || !strcmp(n, "newvegasreloaded.dll")) return rVegasShaders;
 			if (strstr(n, "d3d9") || strstr(n, "dxvk") || strstr(n, "nvd3d") || strstr(n, "nvwgf") ||
 				strstr(n, "nvgpucomp") || strstr(n, "nvoglv") || strstr(n, "nvapi") || strstr(n, "nvspcap") ||
 				strstr(n, "amdvlk") || strstr(n, "atiumd") || strstr(n, "aticfx") || strstr(n, "amdxn32") ||
@@ -1061,7 +1061,7 @@ namespace DeepProbe {
 				double pluginsMs = 0.0, vegasCpuMs = 0.0;
 				for (const auto& d : sum.dlls) {
 					if (d.role == "NVSE Plugin" || d.role == "DLL / Overlay") pluginsMs += d.exclMs;
-					else if (d.role == "Vegas Shaders") vegasCpuMs += d.exclMs;
+					else if (d.role == Branding::ProductName) vegasCpuMs += d.exclMs;
 				}
 				char vbuf[512];
 				if (sum.avgMs <= 0.0) {

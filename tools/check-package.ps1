@@ -82,8 +82,8 @@ foreach ($file in 'COPYING.txt', 'License.md', 'README.md') {
 
 # 4. The DLL is the latest local build and the defaults file is the repo's.
 $plugins = Join-Path $pkg 'NVSE\Plugins'
-if ((Get-FileHash (Join-Path $plugins 'VegasShaders.dll')).Hash -ne (Get-FileHash (Join-Path $repo 'build\optimized\VegasShaders.dll')).Hash) {
-	Write-Host "STALE    NVSE\Plugins\VegasShaders.dll (not build\optimized's)"; $problems++
+if ((Get-FileHash (Join-Path $plugins 'VegasShaderLight.dll')).Hash -ne (Get-FileHash (Join-Path $repo 'build\optimized\VegasShaderLight.dll')).Hash) {
+	Write-Host "STALE    NVSE\Plugins\VegasShaderLight.dll (not build\optimized's)"; $problems++
 }
 if ((Text (Join-Path $plugins 'VegasShaders.defaults.toml')) -ne (Text (Join-Path $repo 'resource\VegasShaders.defaults.toml'))) {
 	Write-Host "STALE    NVSE\Plugins\VegasShaders.defaults.toml"; $problems++

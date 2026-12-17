@@ -1,13 +1,15 @@
 # TESReloaded10 — Dev Notes for Claude
 
 ## Project
-Vegas Shaders (formerly New Vegas Reloaded, NVR) — a post-process graphics injector for Fallout: New Vegas.
-Built as a 32-bit DLL, `VegasShaders.dll` (project NewVegasReloaded.vcxproj, `TargetName` VegasShaders), injected via xNVSE.
+Vegas Shader Light — a native Direct3D 9 fork of Vegas Shaders 1.1.5 (formerly New Vegas Reloaded, NVR), a post-process
+graphics injector for Fallout: New Vegas. Built as a 32-bit DLL, `VegasShaderLight.dll` (project NewVegasReloaded.vcxproj,
+`TargetName` VegasShaderLight), injected via xNVSE. The names shown in game and the version are in `src/core/Branding.h`
+(keep `Version` in step with `NewVegasReloaded.rc`); the runtime files below keep the Vegas Shaders names.
 
 ### Runtime names (2026-11-02 rename) — `src/core/Paths.h/.cpp` owns every one
 | New | Old (still read when the new one is missing) |
 |---|---|
-| `Data\NVSE\Plugins\VegasShaders.dll` (+ `.pdb`) | `NewVegasReloaded.dll` (an old copy left beside the new one is logged as an error: two plugins) |
+| `Data\NVSE\Plugins\VegasShaderLight.dll` (+ `.pdb`) | `VegasShaders.dll`, `NewVegasReloaded.dll` (a copy left beside it is logged as an error and shown in red: two plugins) |
 | `VegasShaders.toml` (user settings), `VegasShaders.defaults.toml`, `.maxquality.toml`, `.maxquality.user.toml` | none: the settings files are read only under these names (2026-12-17); an old `NewVegasReloaded.dll.toml` (or `.defaults/.maxquality/.maxquality.user.toml`) is never read |
 | `VegasShaders.materials.txt`, `VegasShaders.imgui.ini` | `NewVegasReloaded.dll.materials.txt` / `NewVegasReloaded.imgui.ini` |
 | `Data\Shaders\VegasShaders\` (Shaders, Effects, Compute, caches) | `Data\Shaders\NewVegasReloaded\` |
@@ -24,8 +26,9 @@ New code that touches a runtime file or folder goes through `Paths::` (or `VS_LO
 The user does **not** use `build.bat`. They compile the DLL themselves and always patch a
 live install by hand. When a change touches this repo, tell them exactly which files to copy
 and where, rather than pointing at `build.bat` or assuming a fresh `robocopy /mir` deploy:
-- `VegasShaders.dll` (+ `.pdb` if useful for a crash) -> `<deploy>\nvse\Plugins\`. If that folder still has an old
-  `NewVegasReloaded.dll`, tell them to delete or rename it (two copies of the plugin must not load).
+- `VegasShaderLight.dll` (+ `.pdb` if useful for a crash) -> `<deploy>\nvse\Plugins\`. If that folder (or another active
+  MO2 mod) still has a `VegasShaders.dll` or `NewVegasReloaded.dll`, tell them to remove it or untick that mod (two copies
+  of the plugin must not load).
 - Any new/changed runtime `.hlsl` files under `src/hlsl/NewVegas/Shaders/` -> the same relative
   path under `<deploy>\Shaders\VegasShaders\Shaders\` (these are loaded/compiled at runtime,
   not built into the DLL). On an install that still has only the old `Shaders\NewVegasReloaded\` folder the DLL

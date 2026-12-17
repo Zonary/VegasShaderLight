@@ -86,7 +86,7 @@ namespace {
 	// NVR needs some plugins to run at all: without one, say so and quit the game.
 	void RequirePlugin(const wchar_t* dllName, const wchar_t* missingText) {
 		if (GetModuleHandle(dllName)) return;
-		MessageBox(NULL, missingText, L"Vegas Shaders", MB_OK | MB_ICONERROR);
+		MessageBox(NULL, missingText, L"Vegas Shader Light", MB_OK | MB_ICONERROR);
 		ExitProcess(0);
 	}
 
@@ -129,8 +129,8 @@ extern "C" {
 		switch (message->type) {
 		case Msg::kMessage_PostLoad:
 			SessionLog::ReassertCrashReport("after every plugin loaded");	// 2026-11-04: a later plugin's crash handler under ours
-			RequirePlugin(L"LODFlickerFix.dll", L"LOD Flicker Fix not found.\nVegas Shaders cannot be used without it, please install it.");
-			RequirePlugin(L"VanillaPlusTerrain.dll", L"Vanilla Plus Terrain not found.\nVegas Shaders cannot be used without it, please install it.");
+			RequirePlugin(L"LODFlickerFix.dll", L"LOD Flicker Fix not found.\nVegas Shader Light cannot be used without it, please install it.");
+			RequirePlugin(L"VanillaPlusTerrain.dll", L"Vanilla Plus Terrain not found.\nVegas Shader Light cannot be used without it, please install it.");
 #if !VS_NATIVE_D3D9_ONLY
 			InstallCheck::CheckStartupPluginConflicts();	// UNOFFICIAL 2026-11-23: warn and offer clean exit when incompatible graphics plugins are loaded
 #endif
@@ -209,16 +209,21 @@ extern "C" {
 		LoadStep = "choosing the folders";
 		Paths::LogChoice();	// 2026-11-02: the folders in use (new Vegas Shaders names, or the old ones of an older install)
 		{
-			// An old-named DLL left next to this one (or this one under the old name next to a new one) loads the plugin twice.
+			// Another build's DLL left next to this one (Vegas Shaders, New Vegas Reloaded; or this one under another name next to
+			// VegasShaderLight.dll) loads the plugin twice. The first one found is named.
 			char self[MAX_PATH] = {};
 			HMODULE module = nullptr;
 			GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&NVSEPlugin_Load, &module);
 			GetModuleFileNameA(module, self, MAX_PATH);
 			const char* selfName = strrchr(self, '\\') ? strrchr(self, '\\') + 1 : self;
-			const std::string other = Paths::ModuleDir() + (_stricmp(selfName, Paths::DllName) == 0 ? Paths::OldDllName : Paths::DllName);
-			if (GetFileAttributesA(other.c_str()) != INVALID_FILE_ATTRIBUTES) {
+			const char* names[] = { Paths::DllName, Paths::OldDllNames[0], Paths::OldDllNames[1] };
+			for (const char* name : names) {
+				if (!_stricmp(selfName, name)) continue;
+				const std::string other = Paths::ModuleDir() + name;
+				if (GetFileAttributesA(other.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
 				Logger::Log("[ERROR] PATHS: %s is also in the plugins folder; two copies of the plugin may load. Keep only %s.", other.c_str(), Paths::DllName);
 				Paths::TwinDll = other;	// 2026-11-03: the large warning on the main menu and in game (ImGuiManager RenderTwinDllWarning)
+				break;
 			}
 		}
 		LoadStep = "the DXVK loader";

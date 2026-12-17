@@ -32,7 +32,7 @@ namespace CompileProgress {
 	inline ULONGLONG         StartTick = 0;
 
 	inline std::mutex        LabelMutex;
-	inline char              TitleText[96] = "Vegas Shaders - Compiling Shaders";
+	inline char              TitleText[96] = "Vegas Shader Light - Compiling Shaders";
 	inline char              CurrentLabel[96] = "";
 
 	inline void NoteCurrent(const char* name) {
@@ -98,7 +98,7 @@ namespace CompileProgress {
 		HGDIOBJ oldFont = SelectObject(mem, titleFont);
 		SetTextColor(mem, RGB(242, 196, 98));
 		RECT titleRc = { 16, 12, w - 76, 36 };
-		DrawTextA(mem, title[0] ? title : "Vegas Shaders - Compiling Shaders", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+		DrawTextA(mem, title[0] ? title : "Vegas Shader Light - Compiling Shaders", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
 		char timeBuf[32];
 		sprintf_s(timeBuf, "%us", secs);
@@ -292,7 +292,7 @@ namespace CompileProgress {
 
 		HWND hwnd = CreateWindowExA(
 			WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-			wc.lpszClassName, "Vegas Shaders",
+			wc.lpszClassName, "Vegas Shader Light",
 			WS_POPUP,
 			x, y, kWinW, kWinH,
 			nullptr, nullptr, wc.hInstance, nullptr);
@@ -328,7 +328,7 @@ namespace CompileProgress {
 		for (int i = 0; i < 40 && ThreadActive.load(); i++) Sleep(10);
 		{
 			std::lock_guard<std::mutex> lock(LabelMutex);
-			strncpy_s(TitleText, (title && title[0]) ? title : "Vegas Shaders - Finishing Shaders", _TRUNCATE);
+			strncpy_s(TitleText, (title && title[0]) ? title : "Vegas Shader Light - Finishing Shaders", _TRUNCATE);
 			CurrentLabel[0] = '\0';
 		}
 		EffectsTotal.store(0);

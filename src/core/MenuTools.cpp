@@ -1304,13 +1304,15 @@ static void AboutWindow() {
 		ImGui::SetWindowFontScale(1.0f);
 		ImGui::TextDisabled("Version %s", Branding::Version);
 		ImGui::Spacing();
-		ImGui::TextWrapped("A graphics overhaul for Fallout: New Vegas: lighting, shadows, materials, sky, weather and post-processing. "
-			"Free software under the GPL-3.0 (see License.md); it may not be sold.");
+		ImGui::TextWrapped("A lighter build of %s for Fallout: New Vegas on the game's own Direct3D 9: lighting, materials, sky "
+			"and post-processing, without the ray tracing, the sun and lamp shadow maps, the weather and water effects and the DXVK paths. "
+			"Free software under the GPL-3.0 (see License.md); it may not be sold.", Branding::BasedOn);
 		ImGui::Spacing();
 		ImGui::SeparatorText("Based on");
 		ImGui::TextWrapped("New Vegas Reloaded / TESReloaded by Alessio Tamburini (Alenet), maintained by Llde, with the New Vegas "
 			"Reloaded team and contributors (Timeslip, scanti, ShadeMe, Ethatron, GBR, mcfurston, noonemusteverknow, Mathieu U and others). "
-			"Vegas Shaders is an independent project: please ask for help with it in its own community, not in the official channels.");
+			"%s is a fork of Vegas Shaders (adeesababa), itself an independent project: please report problems with this build in "
+			"its own repository (Zonary/VegasShaderLight), not in the Vegas Shaders or New Vegas Reloaded channels.", Branding::ProductName);
 		ImGui::Spacing();
 		ImGui::SeparatorText("With work from");
 		AboutCredit("macrimmon12-tech", "the fork this grew from: volumetric fog v2, skin and lighting fixes, the first ImGui menu");

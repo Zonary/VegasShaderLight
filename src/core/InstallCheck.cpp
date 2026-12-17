@@ -272,8 +272,8 @@ void InstallCheck::OnSettingsRead(bool fileFound, const std::string& fileName, i
 		Add(Level::Warning, group, "Your settings file " + fileName + " was not saved by Vegas Shaders: a preset made for New Vegas Reloaded or by another tool",
 			"Old presets can wash the picture out or turn it white (they were tuned for the old effects). " + reset);
 	else if (settingsVersion > currentVersion)
-		Add(Level::Warning, group, "Your settings were saved by a NEWER Vegas Shaders than this DLL",
-			"An older VegasShaders.dll may be installed, or another mod overwrites it. Install the newest release and check Data\\NVSE\\Plugins.");
+		Add(Level::Warning, group, "Your settings were saved by a NEWER build than this DLL",
+			std::string("An older ") + Paths::DllName + " may be installed, or another mod overwrites it. Install the newest release and check Data\\NVSE\\Plugins.");
 	if (!unknown.empty()) {
 		std::string list;
 		for (size_t i = 0; i < unknown.size() && i < 5; i++) list += (i ? ", " : "") + unknown[i];

@@ -1,7 +1,7 @@
 # NVR build, no Visual Studio command prompt needed. Double-click tools\build.bat (it runs this), or:
 #   powershell -ExecutionPolicy Bypass -File tools\build.ps1
 #   powershell -ExecutionPolicy Bypass -File tools\build.ps1 "D:\Games\Fallout New Vegas\Data"
-# Builds VegasShaders.dll (Release, Win32) into build\optimized\. With a Data folder (argument, or the first line of
+# Builds VegasShaderLight.dll (Release, Win32) into build\optimized\. With a Data folder (argument, or the first line of
 # tools\deploy-path.txt) it then copies the DLL (+ .pdb) to <Data>\nvse\Plugins\ and the shader sources to
 # <Data>\Shaders\VegasShaders\ -- changed files only, nothing is ever deleted. An install that still has only the old
 # <Data>\Shaders\NewVegasReloaded\ folder gets the shaders there (the DLL uses that folder until the new one exists), and an
@@ -43,10 +43,10 @@ if (-not (Test-Path "$repo\lib\imgui\imgui.h")) {
 
 # --- build -------------------------------------------------------------------------------------------
 Write-Host ''
-Write-Host 'Building VegasShaders.dll (Release, Win32)...'
+Write-Host 'Building VegasShaderLight.dll (Release, Win32)...'
 & $msbuild "$repo\NewVegasReloaded\NewVegasReloaded.vcxproj" /p:Configuration=Release /p:Platform=Win32 "/p:SolutionDir=$repo\" "/p:OutDir=$repo\build\optimized\" "/p:IntDir=$repo\build\optimized-obj\" /m /nologo /v:minimal
 if ($LASTEXITCODE -ne 0) { throw 'BUILD FAILED. Scroll up to the first line that says "error" and send it along.' }
-$dll = "$repo\build\optimized\VegasShaders.dll"
+$dll = "$repo\build\optimized\VegasShaderLight.dll"
 if (-not (Test-Path $dll)) { throw "The build reported success but `"$dll`" is missing." }
 Write-Host ''
 Write-Host "BUILD OK: $dll" -ForegroundColor Green
@@ -54,7 +54,7 @@ Write-Host "BUILD OK: $dll" -ForegroundColor Green
 # --- optional deploy ----------------------------------------------------------------------------------
 if (-not $Deploy) {
     Write-Host ''
-    Write-Host 'To install: copy build\optimized\VegasShaders.dll to <Data>\nvse\Plugins\ and any changed .hlsl files from'
+    Write-Host 'To install: copy build\optimized\VegasShaderLight.dll to <Data>\nvse\Plugins\ and any changed .hlsl files from'
     Write-Host 'src\hlsl\NewVegas\Shaders\ to <Data>\Shaders\VegasShaders\Shaders\ (Effects likewise).'
     Write-Host 'Or run:  tools\build.bat "path\to\Fallout New Vegas\Data"   (or put that path in tools\deploy-path.txt)'
     exit 0
@@ -63,12 +63,14 @@ if (-not (Test-Path "$Deploy\nvse\Plugins")) { throw "`"$Deploy\nvse\Plugins`" d
 Write-Host ''
 Write-Host "Copying to $Deploy ..."
 Copy-Item $dll "$Deploy\nvse\Plugins\" -Force
-$pdb = "$repo\build\optimized\VegasShaders.pdb"
+$pdb = "$repo\build\optimized\VegasShaderLight.pdb"
 if (Test-Path $pdb) { Copy-Item $pdb "$Deploy\nvse\Plugins\" -Force }
-$oldDll = "$Deploy\nvse\Plugins\NewVegasReloaded.dll"
-if (Test-Path $oldDll) {
-    Move-Item $oldDll "$oldDll.old" -Force
-    Write-Host 'Renamed the old nvse\Plugins\NewVegasReloaded.dll to NewVegasReloaded.dll.old (VegasShaders.dll replaces it).'
+foreach ($old in @("VegasShaders.dll", "NewVegasReloaded.dll")) {
+    $oldDll = "$Deploy\nvse\Plugins\$old"
+    if (Test-Path $oldDll) {
+        Move-Item $oldDll "$oldDll.old" -Force
+        Write-Host "Renamed the old nvse\Plugins\$old to $old.old (VegasShaderLight.dll replaces it)."
+    }
 }
 # shaders: the folder the DLL will use (the new name, unless only the old one exists); changed files only, nothing deleted
 # (no /MIR); robocopy exit codes under 8 mean success

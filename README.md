@@ -1,65 +1,60 @@
-# Vegas Shaders
+# Vegas Shader Light
 
-**A graphics overhaul for Fallout: New Vegas:** lighting, shadows, materials, sky, weather and post-processing, drawn by
-an xNVSE plugin into the game's own renderer. Every effect has its own switch and sliders in an in-game menu.
+**A lighter build of [Vegas Shaders](https://github.com/adeesababa/VegasShaders) 1.1.5 for Fallout: New Vegas**, made
+to run on the game's own Direct3D 9. It keeps the Vegas Shaders lighting, materials, sky and post-processing, drops
+the parts this build does not use, and makes several effects cheaper on the GPU.
 
-> [!NOTE]
-> **Early days.** Vegas Shaders 1.0.0 is the first release under this name. It grew out of an unofficial optimized fork
-> of New Vegas Reloaded and has since been rewritten as its own project (see **Credits** below). It has been tested
-> on a small number of PCs; reports of what works and what breaks are welcome in this repository's issues.
+It is an unofficial fork: it is not made, endorsed or supported by the Vegas Shaders or New Vegas Reloaded authors, so
+please report problems with it in this repository's issues, not in their channels.
 
-## What it does
+## What is different from Vegas Shaders 1.1.5
 
-- **Lighting:** physically based lighting on objects, terrain and skin; ambient light and sky light that follow the
-  scene; bounce light; lamp-by-lamp shadows indoors; contact-hardening sun shadows; cloud and mountain shadows.
-- **Materials:** metal, wetness and optional per-texture material maps (`_rmaos`, the Community Shaders True PBR layout,
-  including the specular level).
-- **Atmosphere:** volumetric fog and clouds, god rays, volumetric light, a physical sky, rain and snow on surfaces.
-- **Post-processing:** tonemapping, bloom, depth of field, colour grading with LUTs (including `.cube` files), lens
-  effects, TAA, SMAA, and FSR 3.1 or DLSS upscaling (the upscalers need the DXVK build below).
-- **Tools:** a performance meter (F10), a per-effect log, and a settings menu with presets, skins and search.
+Every change is its own commit in this repository's history, with the reasons in its message.
+
+- **Native Direct3D 9 only.** The DXVK loader, the Vulkan passes, FSR / DLSS upscaling and HDR output are not built.
+  DXVK is neither needed nor used.
+- **Removed:**
+  - ray tracing and the sun and lamp shadow maps;
+  - GunFX, lit particles, GPU particles, gear weather, world surface, Dream and the material SSS prototype;
+  - the weather and water effects: Wet World and its cover map, puddles, wetness, rain, snow, snow accumulation,
+    underwater, water lens and the water surface shaders (the game draws its own water).
+- **Cheaper:** the volumetric clouds and the sky layers, the grass, the object and first-person motion buffers, TAA
+  (it resolves through the frame chain without full-screen copies) and the ambient occlusion.
+- **Fixed:** the checkered cloud shadow on faces, coats and other curved surfaces.
+- **Settings** are read only from the `VegasShaders.*.toml` files, never from an old `NewVegasReloaded.dll.toml`.
 
 ## Requirements
 
 - Fallout: New Vegas (1.4.0.525) with [xNVSE](https://github.com/xNVSE/NVSE).
+- LOD Flicker Fix and Vanilla Plus Terrain (the game closes with a message if one is missing).
 - Recommended: [JIP LN NVSE](https://github.com/jazzisparis/JIP-LN-NVSE).
-- Optional: the matching DXVK build (`d3d9.dll`, from the Releases page) for the Vulkan versions of the effects and for
-  FSR / DLSS upscaling. Without it, every effect runs on the game's own Direct3D 9.
 
 ## Install
 
-1. With the game closed, download the latest zip from **Releases** and extract it into your `Data` folder, or install
-   it with your mod manager.
-2. Start the game and press <kbd>O</kbd> to open the menu.
+There is no packaged release yet: build the DLL (below) and copy the files by hand, with the game closed.
 
-| What | Where (in `Data`) |
-|---|---|
-| plugin | `NVSE\Plugins\VegasShaders.dll` |
-| your settings | `NVSE\Plugins\VegasShaders.toml` (created on the first Save) |
-| defaults, Max Quality, material table | `NVSE\Plugins\VegasShaders.defaults.toml`, `.maxquality.toml`, `.materials.txt` |
-| shaders | `Shaders\VegasShaders\` |
-| LUTs | `Textures\VegasShaders\LUTs\` |
-| presets, variants, keywords, menu skins | `VegasShaders\` |
-| logs (in the game folder) | `VegasShaders-Logs\VegasShaders_<date>.log` |
+| What | From this repository | To (in `Data`) |
+|---|---|---|
+| plugin | the build's `VegasShaderLight.dll` (and `.pdb`) | `NVSE\Plugins\` |
+| defaults, Max Quality, material table | `resource\VegasShaders.defaults.toml`, `.maxquality.toml`, `.materials.txt` | `NVSE\Plugins\` |
+| shaders | `src\hlsl\NewVegas\Shaders\`, `Effects\` | `Shaders\VegasShaders\Shaders\`, `Effects\` |
+| textures | `resource\Textures\` | `Textures\` |
 
-**Coming from New Vegas Reloaded or the unofficial optimized build:** remove `NVSE\Plugins\NewVegasReloaded.dll`
-(only one of the two plugins may load). Your old settings, presets, LUTs and shader folder are read as they are while
-the new-named ones are missing: the first Save writes `VegasShaders.toml` and the old files are never changed. Mods
-that look for the plugin still find it (its xNVSE name stays `NewVegasReloaded`, and the console commands keep the
-`NVR` prefix), and old setting names and presets keep working.
+Your settings are written to `NVSE\Plugins\VegasShaders.toml` on the first Save. Presets, variants and menu skins live
+in `Data\VegasShaders\`, the logs in `VegasShaders-Logs\` in the game folder. Press <kbd>O</kbd> in game to open the
+menu.
 
-If an effect looks wrong after an update, delete the `Cache` folders inside `Data\Shaders\VegasShaders\` and check
-the newest log for lines containing `error X`.
+**Coming from Vegas Shaders:** the runtime files keep the Vegas Shaders names, so your `VegasShaders.toml`, presets
+and folders keep working. Remove `NVSE\Plugins\VegasShaders.dll` (or untick the Vegas Shaders mod in your mod manager):
+only one of the two plugins may load, and a red warning says so while both are there. Replace the shader folder rather
+than merging into the old one, and if an effect looks wrong, delete the `Cache` folders inside
+`Data\Shaders\VegasShaders\`. Mods that look for the plugin still find it (its xNVSE name stays `NewVegasReloaded`, and
+the console commands keep the `NVR` prefix).
 
 ## Using it
 
 - <kbd>O</kbd> opens the menu: File (Save, Revert), View (text size, skin), Tools (presets, lighting, dev tools),
-  Help (About and credits). Changes apply at once; **Save** keeps them.
-- **Menu skins:** View > Skin. Built in: Default, Pip-Boy, Vault-Tec, Amber Terminal, NCR, Legion, Brotherhood,
-  Strip Neon, Midnight, High Contrast and Light. View > Skin > Own colours changes any single part (background, panel,
-  field, accent, text, heading, border, slider, selection, rounding, opacity, background picture) on top of whichever skin
-  is picked; the same `Custom...` keys are on the Main.Menu.Style page. Export writes the current look to
-  `Data\VegasShaders\Skins\` as a small file you can edit (colours, rounding, an optional background picture).
+  Help (install check, About and credits). Changes apply at once; **Save** keeps them.
 - **F10** starts and stops the performance meter; the cost of each effect goes to the log.
 - **Bug reports:** attach the log of the session (`VegasShaders-Logs` in the game folder).
 
@@ -72,21 +67,26 @@ NuGet (`Microsoft.DXSDK.D3DX`). After cloning, fetch the submodules:
 git submodule update --init --recursive
 ```
 
-Then build `NewVegasReloaded/NewVegasReloaded.vcxproj` (Release, Win32), or run `build.bat "NewVegasReloaded"`. The
-plugin comes out as `VegasShaders.dll`. Shaders are compiled by the game at runtime from `src/hlsl/NewVegas`, which
-maps to `Data\Shaders\VegasShaders\`. Each effect's code, settings defaults and notes are in `src/effects/<Name>/`
-(index: `src/effects/INDEX.md`). The generated textures can be rebuilt with `tools/gen_textures.py`.
+Then build `TESReloaded.sln` or `NewVegasReloaded/NewVegasReloaded.vcxproj` (Release, Win32). The plugin comes out as
+`NewVegasReloaded\Release\VegasShaderLight.dll`. Shaders are compiled by the game at runtime from `src/hlsl/NewVegas`,
+which maps to `Data\Shaders\VegasShaders\`. Each effect's code, settings defaults and notes are in
+`src/effects/<Name>/` (index: `src/effects/INDEX.md`). `tests/effect_compile.vcxproj` and
+`tests/template_compile.vcxproj` compile the shaders offline.
+
+## Versions
+
+- **1.0** (tag `v1.0`): the native Direct3D 9 build of Vegas Shaders 1.1.5 described above.
 
 ## Credits
 
-Vegas Shaders is based on **New Vegas Reloaded / TESReloaded** by Alessio Tamburini (Alenet), maintained by Llde,
-with the New Vegas Reloaded team and contributors (Timeslip, scanti, ShadeMe, Ethatron, GBR, mcfurston,
-noonemusteverknow, Mathieu U and others, see [License.md](License.md)). It is an independent project: it is not made,
-endorsed or supported by the New Vegas Reloaded authors, so please don't ask for help with it in their channels.
+Vegas Shader Light is a fork of **[Vegas Shaders](https://github.com/adeesababa/VegasShaders)** (adeesababa), which is
+based on **New Vegas Reloaded / TESReloaded** by Alessio Tamburini (Alenet), maintained by Llde, with the New Vegas
+Reloaded team and contributors (Timeslip, scanti, ShadeMe, Ethatron, GBR, mcfurston, noonemusteverknow, Mathieu U and
+others, see [License.md](License.md)).
 
-With work from:
-- [macrimmon12-tech](https://github.com/macrimmon12-tech/TESReloaded10): the fork this grew from (volumetric fog v2,
-  skin and lighting fixes, the first ImGui menu).
+Vegas Shaders was made with work from:
+- [macrimmon12-tech](https://github.com/macrimmon12-tech/TESReloaded10): the fork Vegas Shaders grew from (volumetric
+  fog v2, skin and lighting fixes, the first ImGui menu).
 - [Conor (mrfury97)](https://github.com/mrfury97): terrain shadow sweep, terrain variation, many lamps, skin work, Pip-Boy
   fit, the game MSAA block.
 - [PixelsSquared](https://github.com/PixelsSquared): the Perceptual tone mapper, eye adaptation, cloud moonlight and sky light.

@@ -6281,7 +6281,7 @@ static void RenderMainMenuToast() {
 	for (auto it = notices.rbegin(); it != notices.rend(); ++it) line(it->c_str(), IM_COL32(255, 200, 90, 255));
 }
 
-// 2026-11-03: an old NewVegasReloaded.dll left next to VegasShaders.dll by an upgrade (Paths::TwinDll, found in Main.cpp). Both load
+// 2026-11-03: an old NewVegasReloaded.dll (or VegasShaders.dll) left next to this DLL by an upgrade (Paths::TwinDll, found in Main.cpp). Both load
 // and both replace the game's shaders, which turns objects and ground white or wrong (three testers on 1.0.1; reproduced by putting
 // P85 v4's DLL beside 1.0.1). Nothing in the picture says why, so a red panel says it: large in the middle of the main menu, a banner
 // across the top in game, every frame, until the file is gone. Drawn on the foreground list (no window, no input).
@@ -6289,11 +6289,11 @@ static void RenderTwinDllWarning(bool mainMenu) {
 	if (Paths::TwinDll.empty()) return;
 	const char* name = strrchr(Paths::TwinDll.c_str(), '\\') ? strrchr(Paths::TwinDll.c_str(), '\\') + 1 : Paths::TwinDll.c_str();
 	char title[160], body[640];
-	sprintf_s(title, "Old New Vegas Reloaded is still installed: %s", name);
+	sprintf_s(title, "Another copy of the plugin is installed: %s", name);
 	sprintf_s(body,
 		"Data\\NVSE\\Plugins\\%s loads next to %s. Both replace the game's shaders, so objects and ground can turn white or look wrong.\n"
 		"Fix: quit the game, delete or move %s out of Data\\NVSE\\Plugins, and start again. "
-		"With Mod Organizer, untick the old New Vegas Reloaded mod.", name, Paths::DllName, name);
+		"With Mod Organizer, untick the old Vegas Shaders or New Vegas Reloaded mod.", name, Paths::DllName, name);
 
 	const ImVec2 screen = ImGui::GetIO().DisplaySize;
 	ImFont* font = ImGui::GetFont();
@@ -7075,7 +7075,7 @@ static void DrawHelpMenu() {
 	if (ImGui::IsItemHovered())
 		ImGui::SetTooltip("Copies the version, GPU, DXVK, the install check, every setting you changed and this session's whole log.\nPaste it into your report.");
 	ImGui::Separator();
-	ImGui::MenuItem("About Vegas Shaders", nullptr, &MenuTools::AboutOpen);
+	ImGui::MenuItem(Branding::AboutMenuItem, nullptr, &MenuTools::AboutOpen);
 	ImGui::EndMenu();
 }
 

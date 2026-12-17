@@ -1,4 +1,4 @@
-LIBRARY	"VegasShaders"
+LIBRARY	"VegasShaderLight"
 EXPORTS
 NVSEPlugin_Query
 NVSEPlugin_Load

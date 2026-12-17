@@ -77,9 +77,10 @@ namespace Paths {
 	// The legacy settings file of the original New Vegas Reloaded keeps its name; it is only ever read.
 	constexpr const char* LegacyConfigFile = "NewVegasReloaded.dll.config";
 
-	// The plugin DLL's file name, and the old one: both in one plugins folder would load the plugin twice (Main.cpp logs it).
-	constexpr const char* DllName = "VegasShaders.dll";
-	constexpr const char* OldDllName = "NewVegasReloaded.dll";
+	// The plugin DLL's file name (Vegas Shader Light), and the names of the builds it replaces (Vegas Shaders, New Vegas Reloaded):
+	// one of them in the same plugins folder would load the plugin twice (Main.cpp logs it).
+	constexpr const char* DllName = "VegasShaderLight.dll";
+	constexpr const char* OldDllNames[] = { "VegasShaders.dll", "NewVegasReloaded.dll" };
 	// 2026-11-03: the other-named DLL Main.cpp found next to this one (an old NewVegasReloaded.dll left by an upgrade), full path;
 	// empty when there is none. Both load (xNVSE loads every DLL in the folder) and both replace the game's shaders: white or
 	// broken objects and ground (three testers, 1.0.1). ImGuiManager shows a large warning while it is set (RenderTwinDllWarning).

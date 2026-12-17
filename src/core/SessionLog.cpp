@@ -1151,7 +1151,7 @@ namespace {
 		if (strstr(text, "d3d9.dll") || strstr(text, "dxvk")) return "the D3D9 runtime (d3d9.dll: DXVK / Vegas Shaders DXVK)";
 		if (strstr(text, "ntdll") || strstr(text, "kernelbase") || strstr(text, "kernel32") || strstr(text, "win32u") || strstr(text, "user32"))
 			return "Windows (a wait, I/O or a system call)";
-		if (strstr(text, "vegasshaders") || strstr(text, "newvegasreloaded")) return "Vegas Shaders";
+		if (strstr(text, "vegasshaderlight") || strstr(text, "vegasshaders") || strstr(text, "newvegasreloaded")) return "Vegas Shader Light";
 		if (strstr(text, "falloutnv")) return "the game's own code";
 		if (strstr(text, "nvoglv") || strstr(text, "nvd3d") || strstr(text, "amdvlk") || strstr(text, "atio") || strstr(text, "igvk") || strstr(text, "vulkan"))
 			return "the graphics driver";
