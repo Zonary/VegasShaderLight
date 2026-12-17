@@ -1,6 +1,7 @@
 #include "VolumetricLight.h"
 #include "../../core/TemporalBackbone.h"	// UNOFFICIAL 2026-11-01 SharedNoise
 #include "../../core/GpuProfiler.h"
+#include "../../core/RainState.h"
 #include "../../core/DxvkCompute.h"	// UNOFFICIAL 2026-10-25 (NVR DXVK)
 #include "../../core/Diagnostics.h"	// UNOFFICIAL 2026-11-01 the report burst's VL stages (only while Diagnostics::VLCapturing)
 
@@ -79,7 +80,7 @@ void VolumetricLightEffect::UpdateConstants() {
 	// Fade: was the sun shadows' own fade; native D3D9 fork (2026-11-27): no sun shadow maps to march through, so 0 (the effect never
 	// draws: ShouldRender), less in rain, as set.
 	float fade = 0.0f;
-	fade *= std::lerp(1.0f, Settings.RainStrength, std::clamp(TheShaderManager->Effects.Rain->Constants.RainAnimator.GetValue(), 0.0f, 1.0f));
+	fade *= std::lerp(1.0f, Settings.RainStrength, RainState::Rain());
 
 	Constants.Data.x = std::lerp(n.Strength, d.Strength, day);
 	Constants.Data.y = std::lerp(n.Darken, d.Darken, day);

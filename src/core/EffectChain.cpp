@@ -37,10 +37,8 @@
 //                                       when: DxvkCompute::PassesOn() && ambientLight && HiZWanted
 //  20  CompositePlan                    Whether the AO is applied by the fog composite or by its own pass; FlickerWatch flags
 //                                       when: always (sets context flags); sets AO, Fog, aoApplies, composite
-//  22  CoverMapUpdate                   Persistent wetness and snow: the cover map update
-//                                       when: TheCoverMap && (wet || snow)
-//  23  SnowAccumulation                 Snow accumulation (CapturedNormals off in an upscaled-before-effects frame; jitter)
-//                                       when: always called (the effect decides)
+//  23  CapturedNormalsGate              CapturedNormals off in an upscaled-before-effects frame
+//                                       when: always called
 //  24  AmbientOcclusion                 AO (deferred combine for the composite), the composite's fallback
 //                                       when: always called
 //  25  SpecularBouncePlan               specularRenders / bounceIntoSpecular: the bounce combine folded into the specular's
@@ -53,7 +51,7 @@
 //                                       when: BounceLight->Enabled
 //  29  BloodFlow                        Blood flow
 //                                       when: always called (nothing with no blood near)
-//  30  WetFlashlightSpecularUnderwater  wetness reflections, the HUD raindrops' wetness, wet world, flashlight beam + flashlight, specular (with the bounce combine), underwater
+//  30  Specular                         specular (with the bounce combine)
 //                                       when: each as its effect decides
 //  31  SpillSelfTest                    NeonSpillSelfTest capture
 //                                       when: NVR_TEST_TOOLS builds
@@ -93,7 +91,7 @@
 //                             when: always
 //   6  TAA                    TAA (and its upscaler paths)
 //                             when: always called (off by default)
-//   7  WeatherAndLegacyBloom  Rain, snow, legacy bloom
+//   7  LegacyBloom            Legacy bloom
 //                             when: always called
 //   8  HeatHaze               Heat haze
 //                             when: always called
@@ -103,7 +101,7 @@
 //                             when: always called
 //  13  MotionBlur             Motion blur
 //                             when: always called
-//  14  LensOverlays           Blood lens, water lens, LowHF
+//  14  LensOverlays           LowHF
 //                             when: always called
 //  15  DitherBuster           Dither buster
 //                             when: always called
@@ -125,8 +123,6 @@
 //                             when: always called (nothing otherwise)
 //  26  Debug                  Debug effect + the clipping view
 //                             when: always called
-//  27  CoverMapDebug          Cover map debug view
-//                             when: TheCoverMap
 //  28  FlickerWatch           FlickerWatch frame check (or its flags cleared)
 //                             when: FlickerWatch on outdoors
 
@@ -140,7 +136,6 @@
 #include "PixelInspector.h"	// UNOFFICIAL 2026-10-26 (debugging tool)
 #include "BackDepth.h"	// UNOFFICIAL 2026-10-31 BackDepth
 #include "EffectSelfTest.h"
-#include "../effects/CoverMap/CoverMap.h"	// UNOFFICIAL 2026-10-27 Persistent wetness and snow
 #include "Upscaler.h"	// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction
 #include "DistantLandProto.h"
 #include "EffectChain.h"
@@ -295,9 +290,7 @@ void ShaderManager::PreStep_CompositePlan(ChainContext& ctx) {
 	AmbientOcclusionEffect* AO = Effects.AmbientOcclusion;
 	VolumetricFogEffect* Fog = Effects.VolumetricFog;
 	const bool aoApplies = wouldRender(AO);
-	const bool effectsBetween = wouldRender(Effects.SnowAccumulation) || wouldRender(Effects.WetWorld) ||
-		wouldRender(Effects.Specular) || wouldRender(Effects.Underwater) ||
-		wouldRender(Effects.BounceLight) || wouldRender(Effects.Reflections) || ambientLight; // must see the scene with its AO applied
+	const bool effectsBetween = wouldRender(Effects.Specular) || wouldRender(Effects.BounceLight) || wouldRender(Effects.Reflections) || ambientLight; // must see the scene with its AO applied
 	bool composite = aoApplies && !effectsBetween && Fog->CanComposite(AO->NextResultSurface());
 	AO->deferredReady = false;
 	AO->skyReady = false;	// UNOFFICIAL Skylighting v2: set again by this frame's AO render
@@ -312,42 +305,11 @@ void ShaderManager::PreStep_CompositePlan(ChainContext& ctx) {
 	ctx.composite = composite;
 }
 
-void ShaderManager::PreStep_CoverMapUpdate(ChainContext& ctx) {
-	IDirect3DDevice9* Device = ctx.Device;
-	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;
-	// UNOFFICIAL 2026-10-27 Persistent wetness and snow (CoverMap.h): the cover map's update (its own targets), before its readers
-	// SnowAccumulation and WetWorld; then they draw with its technique while it holds data. Both settings off: nothing here runs.
-	if (TheCoverMap && (TheCoverMap->Settings.wet || TheCoverMap->Settings.snow)) {
-		static GpuTimer coverMapTimer("Cover map update");
-		GpuProfileScope gpu(coverMapTimer, Device);
-		TheCoverMap->RenderUpdate(Device, RenderTarget);
-	}
-}
-
-void ShaderManager::PreStep_SnowAccumulation(ChainContext& ctx) {
-	static GpuTimer snowAccumulationTimer("Snow accumulation");
-	IDirect3DDevice9* Device = ctx.Device;
-	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;
-	IDirect3DSurface9* SourceSurface = ctx.SourceSurface;
-	{
-		GpuProfileScope gpu(snowAccumulationTimer, Device);
-		// UNOFFICIAL 2026-10-28 CapturedNormals: a frame already upscaled to the screen before the effects (RenderScale with LowResEffects
-		// off) no longer matches the normals drawn at the internal resolution: the readers keep the depth-rebuilt normal then. (With
-		// LowResEffects on the effects run in the drawn rect before the upscale, as the normals were drawn: they match.)
-		if (TAAEffect::UpscaledBeforeEffects()) CapturedNormals::Data.x = 0.0f;
-		// UNOFFICIAL 2026-10-28: the frame's jitter in an FSR / DLSS LowResEffects frame (0 otherwise): snow builds its world positions along
-		// the jittered pixel's own ray (SnowAccumulation.fx.hlsl SnowRay), as the clouds' composite reads at it.
-		{
-			const D3DXVECTOR2 jitterUV = Effects.TAA && Effects.SnowAccumulation->FollowJitter ? Effects.TAA->LowResJitterUV() : D3DXVECTOR2(0.0f, 0.0f);
-			Effects.SnowAccumulation->Extra.z = jitterUV.x;
-			Effects.SnowAccumulation->Extra.w = jitterUV.y;
-		}
-		{
-			Effects.SnowAccumulation->Render(Device, RenderTarget, TheTextureManager->RenderedSurface,
-				Effects.SnowAccumulation->Technique(TheCoverMap ? TheCoverMap->SnowTechnique(Effects.SnowAccumulation) : 0), false, SourceSurface);	// UNOFFICIAL 2026-10-28 Look
-			PixelInspector::AfterFrame(Effects.SnowAccumulation);
-		}
-	}
+void ShaderManager::PreStep_CapturedNormalsGate(ChainContext& ctx) {
+	// UNOFFICIAL 2026-10-28 CapturedNormals: a frame already upscaled to the screen before the effects (RenderScale with LowResEffects
+	// off) no longer matches the normals drawn at the internal resolution: the readers keep the depth-rebuilt normal then. (With
+	// LowResEffects on the effects run in the drawn rect before the upscale, as the normals were drawn: they match.)
+	if (TAAEffect::UpscaledBeforeEffects()) CapturedNormals::Data.x = 0.0f;
 }
 
 void ShaderManager::PreStep_AmbientOcclusion(ChainContext& ctx) {
@@ -375,10 +337,10 @@ void ShaderManager::PreStep_AmbientOcclusion(ChainContext& ctx) {
 
 void ShaderManager::PreStep_SpecularBouncePlan(ChainContext& ctx) {
 	// UNOFFICIAL: the bounce light's full-resolution combine goes into the specular's, one pass for both, when nothing renders
-	// between them (the wet world and the flashlight read and change the image there).
+	// between them.
 	const bool specularRenders = wouldRender(Effects.Specular) && Effects.Specular->Textures.LightSurface;
 	// (Not with the bounce light's NeonSpill on: its own combine has the spill's debug views and street smoothing.)
-	const bool bounceIntoSpecular = specularRenders && wouldRender(Effects.BounceLight) && !wouldRender(Effects.WetWorld) &&
+	const bool bounceIntoSpecular = specularRenders && wouldRender(Effects.BounceLight) &&
 		Effects.Specular->CanTakeBounce() && !Effects.BounceLight->SpillOn() &&
 		!Effects.BounceLight->HardEdgesOn();
 	ctx.specularRenders = specularRenders;
@@ -436,34 +398,15 @@ void ShaderManager::PreStep_BounceLight(ChainContext& ctx) {
 	}
 }
 
-void ShaderManager::PreStep_WetFlashlightSpecularUnderwater(ChainContext& ctx) {
-	static GpuTimer materialEffectsTimer("Wet + light materials");
+void ShaderManager::PreStep_Specular(ChainContext& ctx) {
+	static GpuTimer materialEffectsTimer("Specular");
 	IDirect3DDevice9* Device = ctx.Device;
 	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;
 	IDirect3DSurface9* SourceSurface = ctx.SourceSurface;
 	const bool specularRenders = ctx.specularRenders;
 	{
 		GpuProfileScope gpu(materialEffectsTimer, Device);
-		// UNOFFICIAL 2026-11-04 Wetness Effects' reflections (after the shadows, AO and bounce light, so what wet surfaces reflect is
-		// shaded as it is seen), and the wetness the HUD raindrops read next frame (as Physically-Based-Reloaded).
-		{	// (2026-11-18 DeferredBumpedNormals: its normal-mapped normal on stage 4, cleared after)
-			Effects.WetnessReflections->BindShadingNormals(Device);
-			Effects.WetnessReflections->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface);
-			Effects.WetnessReflections->ClearPassTextures();
-			PixelInspector::AfterFrame(Effects.WetnessReflections);
-		}
-		Effects.HudRaindrops->UpdateWetness(Device);
 		Device->SetRenderTarget(0, RenderTarget);
-		// UNOFFICIAL 2026-11-04 Wetness Effects ([Shaders.WetnessEffects.Status], restart): the surface shaders make the world wet in its
-		// place, so WetWorld's screen pass is not drawn. Its rain tracking (UpdateConstants) still runs: the persistent wet cover, PBR's
-		// rain and the heat haze read it.
-		if (!(Shaders.Wetness && Shaders.Wetness->Enabled)) {
-			Effects.WetWorld->BindShadingNormals(Device);	// (2026-11-18 DeferredBumpedNormals: stage 15, cleared after)
-			Effects.WetWorld->Render(Device, RenderTarget, TheTextureManager->RenderedSurface,
-				TheCoverMap ? TheCoverMap->WetTechnique(Effects.WetWorld, Effects.WetWorld->MainTechnique()) : Effects.WetWorld->MainTechnique(), false, SourceSurface);
-			Effects.WetWorld->ClearPassTextures();
-			PixelInspector::AfterFrame(Effects.WetWorld);
-		}
 		// (2026-11-04: the flashlight and its beam shaft were drawn here; the flashlight is the deferred light now, core/FlashlightDeferred.h)
 		// Specular's two quarter-resolution steps (the blocks' normals, then the light they reflect) into its own buffers,
 		// then its main technique adds that to the image in the chain.
@@ -491,7 +434,6 @@ void ShaderManager::PreStep_WetFlashlightSpecularUnderwater(ChainContext& ctx) {
 			Effects.BounceLight->deferredReady = false;
 		}
 		if (!specularDone) { Effects.Specular->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface); PixelInspector::AfterFrame(Effects.Specular); }
-		{ Effects.Underwater->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface); PixelInspector::AfterFrame(Effects.Underwater); }
 	}
 }
 
@@ -802,10 +744,9 @@ void ShaderManager::PostStep_FinalEffect(ChainContext& ctx) {
 	// tests are the ones EffectRecord::Render applies. A wrong guess is repaired in FrameChain::Owns.
 	{
 		EffectRecord* const order[] = {
-			Effects.Rain, Effects.Snow, Effects.BloomLegacy, Effects.HeatHaze, Effects.Coloring, Effects.LUT, Effects.DepthOfField,
-			Effects.MotionBlur, Effects.WaterLens, Effects.LowHF, Effects.DitherBuster,
-			Effects.SMAA, Effects.FXAA, Effects.Sharpening, Effects.Cinema, Effects.ImageAdjust, Effects.Bodycam, Effects.SkyDither, Effects.Debug,
-			TheCoverMap };	// UNOFFICIAL 2026-10-27: the cover map's debug view (PersistentDebugView), last
+			Effects.BloomLegacy, Effects.HeatHaze, Effects.Coloring, Effects.LUT, Effects.DepthOfField,
+			Effects.MotionBlur, Effects.LowHF, Effects.DitherBuster,
+			Effects.SMAA, Effects.FXAA, Effects.Sharpening, Effects.Cinema, Effects.ImageAdjust, Effects.Bodycam, Effects.SkyDither, Effects.Debug };
 		EffectRecord* last = nullptr;
 		for (EffectRecord* effect : order)
 			if (effect && effect->Enabled && effect->Effect && effect->ShouldRender() &&
@@ -821,8 +762,7 @@ void ShaderManager::PostStep_TAA(ChainContext& ctx) {
 	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;
 	IDirect3DSurface9* SourceSurface = ctx.SourceSurface;
 	// UNOFFICIAL TAA (upstream #78, via Physically-Based-Reloaded; off by default) first: after tonemapping, so it resolves
-	// LDR values that cannot ghost as HDR highlights do, and ahead of everything below. Rain and snow are particles with no
-	// depth of their own to reproject by, DoF and motion blur want the stable image as input, and the lens effects and
+	// LDR values that cannot ghost as HDR highlights do, and ahead of everything below: DoF and motion blur want the stable image as input, and the lens effects and
 	// cinema overlay are fixed to the screen. TAAEffect::Render manages its own targets and syncs the frame chain first.
 	{
 		GpuProfileScope gpu(taaTimer, Device);
@@ -830,15 +770,13 @@ void ShaderManager::PostStep_TAA(ChainContext& ctx) {
 	}
 }
 
-void ShaderManager::PostStep_WeatherAndLegacyBloom(ChainContext& ctx) {
-	static GpuTimer weatherTimer("Weather + legacy bloom");
+void ShaderManager::PostStep_LegacyBloom(ChainContext& ctx) {
+	static GpuTimer weatherTimer("Legacy bloom");
 	IDirect3DDevice9* Device = ctx.Device;
 	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;
 	IDirect3DSurface9* SourceSurface = ctx.SourceSurface;
 	{
 		GpuProfileScope gpu(weatherTimer, Device);
-		{ Effects.Rain->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface); PixelInspector::AfterFrame(Effects.Rain); }
-		{ Effects.Snow->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, Effects.Snow->Technique(), false, SourceSurface); PixelInspector::AfterFrame(Effects.Snow); }
 		{ Effects.BloomLegacy->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface); PixelInspector::AfterFrame(Effects.BloomLegacy); }
 	}
 }
@@ -904,7 +842,6 @@ void ShaderManager::PostStep_LensOverlays(ChainContext& ctx) {
 	// lens effects
 	{
 		GpuProfileScope gpu(lensTimer, Device);
-		{ Effects.WaterLens->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface); PixelInspector::AfterFrame(Effects.WaterLens); }
 		{ Effects.LowHF->Render(Device, RenderTarget, TheTextureManager->RenderedSurface, 0, false, SourceSurface); PixelInspector::AfterFrame(Effects.LowHF); }
 	}
 }
@@ -1026,13 +963,6 @@ void ShaderManager::PostStep_Debug(ChainContext& ctx) {
 	}
 }
 
-void ShaderManager::PostStep_CoverMapDebug(ChainContext& ctx) {
-	IDirect3DDevice9* Device = ctx.Device;
-	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;
-	IDirect3DSurface9* SourceSurface = ctx.SourceSurface;
-	if (TheCoverMap) TheCoverMap->RenderDebug(Device, RenderTarget, SourceSurface);	// UNOFFICIAL 2026-10-27 (PersistentDebugView; does nothing when 0)
-}
-
 void ShaderManager::PostStep_FlickerWatch(ChainContext& ctx) {
 	IDirect3DDevice9* Device = ctx.Device;
 	IDirect3DSurface9* RenderTarget = ctx.RenderTarget;
@@ -1060,14 +990,13 @@ static const EffectChain::Step PreTonemapSteps[] = {
 	{ "VolumetricClouds", EffectChain::PreTonemap, &ShaderManager::PreStep_VolumetricClouds },
 	{ "AmbientLightTakeover", EffectChain::PreTonemap, &ShaderManager::PreStep_AmbientLightTakeover },
 	{ "CompositePlan", EffectChain::PreTonemap, &ShaderManager::PreStep_CompositePlan },
-	{ "CoverMapUpdate", EffectChain::PreTonemap, &ShaderManager::PreStep_CoverMapUpdate },
-	{ "SnowAccumulation", EffectChain::PreTonemap, &ShaderManager::PreStep_SnowAccumulation },
+	{ "CapturedNormalsGate", EffectChain::PreTonemap, &ShaderManager::PreStep_CapturedNormalsGate },
 	{ "AmbientOcclusion", EffectChain::PreTonemap, &ShaderManager::PreStep_AmbientOcclusion },
 	{ "SpecularBouncePlan", EffectChain::PreTonemap, &ShaderManager::PreStep_SpecularBouncePlan },
 	{ "AmbientLight", EffectChain::PreTonemap, &ShaderManager::PreStep_AmbientLight },
 	{ "LitProbes", EffectChain::PreTonemap, &ShaderManager::PreStep_LitProbes },
 	{ "BounceLight", EffectChain::PreTonemap, &ShaderManager::PreStep_BounceLight },
-	{ "WetFlashlightSpecularUnderwater", EffectChain::PreTonemap, &ShaderManager::PreStep_WetFlashlightSpecularUnderwater },
+	{ "Specular", EffectChain::PreTonemap, &ShaderManager::PreStep_Specular },
 	{ "SpillSelfTest", EffectChain::PreTonemap, &ShaderManager::PreStep_SpillSelfTest },
 	{ "Reflections", EffectChain::PreTonemap, &ShaderManager::PreStep_Reflections },
 	{ "VolumetricLightGrid", EffectChain::PreTonemap, &ShaderManager::PreStep_VolumetricLightGrid },
@@ -1091,7 +1020,7 @@ static const EffectChain::Step PostTonemapSteps[] = {
 	{ "FusedPassPlan", EffectChain::PostTonemap, &ShaderManager::PostStep_FusedPassPlan },
 	{ "FinalEffect", EffectChain::PostTonemap, &ShaderManager::PostStep_FinalEffect },
 	{ "TAA", EffectChain::PostTonemap, &ShaderManager::PostStep_TAA },
-	{ "WeatherAndLegacyBloom", EffectChain::PostTonemap, &ShaderManager::PostStep_WeatherAndLegacyBloom },
+	{ "LegacyBloom", EffectChain::PostTonemap, &ShaderManager::PostStep_LegacyBloom },
 	{ "HeatHaze", EffectChain::PostTonemap, &ShaderManager::PostStep_HeatHaze },
 	{ "ColoringLUT", EffectChain::PostTonemap, &ShaderManager::PostStep_ColoringLUT },
 	{ "DepthOfField", EffectChain::PostTonemap, &ShaderManager::PostStep_DepthOfField },
@@ -1107,7 +1036,6 @@ static const EffectChain::Step PostTonemapSteps[] = {
 	{ "SkyDither", EffectChain::PostTonemap, &ShaderManager::PostStep_SkyDither },
 	{ "GBufferView", EffectChain::PostTonemap, &ShaderManager::PostStep_GBufferView },
 	{ "Debug", EffectChain::PostTonemap, &ShaderManager::PostStep_Debug },
-	{ "CoverMapDebug", EffectChain::PostTonemap, &ShaderManager::PostStep_CoverMapDebug },
 	{ "FlickerWatch", EffectChain::PostTonemap, &ShaderManager::PostStep_FlickerWatch },
 };
 

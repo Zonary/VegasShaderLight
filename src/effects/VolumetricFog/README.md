@@ -47,7 +47,7 @@ cosine as the exterior shadows) times 1 - `[Shaders.ShadowsExteriors.Main] Night
 RainyDisablesSkyFilter on or is cloudy with CloudyDisablesSkyFilter on; at 0 the sky dome is fogged too (overcast look).
 
 **Frame order (ShaderManager.cpp).** After the physical sky table and the volumetric clouds; after AmbientLight / AO and the sun-shadow
-apply (which may be folded into the fog pass); after underwater and reflections; after the volumetric light's froxel grid when its
+apply (which may be folded into the fog pass); after reflections; after the volumetric light's froxel grid when its
 Froxels mode is on (technique 8). Before the volumetric light's composite (skipped when the fog did it: `gridApplied`), the sandstorm,
 TAA, bloom and the later effects.
 
@@ -108,7 +108,8 @@ TESR_GameTime (x ms), TESR_SmoothedSunDir, TESR_SunPosition, TESR_SunColor, TESR
 atmosphere), TESR_SunAmount (x), TESR_PBRData (z direct scale, w ambient scale), TESR_SkyIrradiance[9] / TESR_SkyIrradianceGame[9]
 (order-2 SH with band weights and 1/pi folded in: evaluating them gives radiance), the four cascade matrices and centres,
 TESR_ShadowFormatData, TESR_ShadowBlur, TESR_ShadowFade (x sun-shadow fade, y maps on, z lamp shadows on, w interior distance),
-TESR_ShadowData (y Darkness), TESR_WaterSettings, TESR_AmbientOcclusionAOData (z floor), TESR_AmbientOcclusionData (y LumThreshold,
+TESR_ShadowData (y Darkness), TESR_WaterSettings (always 0 since 2026-11-28: the water family went with the Weather & water menu; it was
+0 before with that family off), TESR_AmbientOcclusionAOData (z floor), TESR_AmbientOcclusionData (y LumThreshold,
 z BlurDropThreshold), TESR_VolumetricLightData (x strength, y darkening, z air density, w march distance), TESR_VolumetricLightData2
 (y g, z fade), TESR_VolumetricLightGridLayout (xy cells, zw atlas texel), TESR_VolumetricLightGridData (x FogVolume sums written, y lit
 scale), TESR_PhysSky / TESR_PhysSkySun (declared only with PHYSICAL_SKY_ON: the C++ uses that parameter's presence to know the build),

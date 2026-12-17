@@ -221,18 +221,6 @@ struct SettingsMainStruct
 
 using FormsList = std::vector<UInt32>;	// FormIDs (GetFormList)
 
-// One [Shaders.Water.<name>] set (LoadSettings reads the keys of the same names).
-struct SettingsWaterStruct {	// one water set
-	float	choppiness, waveWidth, waveSpeed;
-	float	reflectivity;	// of the surface
-	float	causticsStrength, causticsStrengthS;
-	float	shoreFactor, shoreMovement;
-	float	turbidity, inScattCoeff;
-	float	inExtCoeff_R, inExtCoeff_G, inExtCoeff_B;
-	float	depthDarkness;	// how fast deep water darkens
-};
-
-
 // One [Shaders.Coloring.<name>] set.
 struct SettingsColoringStruct {	// one colour-grading set
 	float	Strength, BaseGamma, Fade, Contrast, Saturation;
@@ -253,7 +241,6 @@ struct SettingsWeatherStruct {	// one weather
 	float	HDR[14];	// in WeatherHDRTypes order
 };
 
-using SettingsWaterMap		= std::map<std::string, SettingsWaterStruct>;		// by set name
 using SettingsColoringMap	= std::map<std::string, SettingsColoringStruct>;	// by set name
 using SettingsWeatherMap	= std::map<std::string, SettingsWeatherStruct>;		// by weather EditorID
 using StringList			= std::vector<std::string>;
@@ -359,7 +346,6 @@ public:
 	void					SetMenuShaderEnabled(const char* name, bool enabled);
 	bool					GetMenuMiscEnabled(const char* key);	// [Main.Main.Misc]
 	void					SetMenuMiscEnabled(const char* key, bool enabled);
-	SettingsWaterStruct*	GetSettingsWater(const char* location);	// NULL when there is no such set
 	SettingsColoringStruct* GetSettingsColoring(const char* location);
 	SettingsWeatherStruct*	GetSettingsWeather(const char* weatherName);
 	void					SetSettingsWeather(TESWeather* weather);
@@ -376,7 +362,6 @@ public:
 	bool							SettingsChanged;	// the effects read their settings again
 	bool							hasUnsavedChanges;	// the menu's Save has something to write
 	SettingsMainStruct				SettingsMain;		// [Main.*]
-	SettingsWaterMap				SettingsWater;		// [Shaders.Water.*]
 	SettingsColoringMap				SettingsColoring;	// [Shaders.Coloring.*]
 	SettingsWeatherMap				SettingsWeather;	// [Weathers.*]
 

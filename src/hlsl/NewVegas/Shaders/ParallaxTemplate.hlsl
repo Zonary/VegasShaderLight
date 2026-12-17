@@ -217,26 +217,6 @@
 #if defined(PS) && DUST_ON
 #include "includes/ObjectDust.hlsl"
 #endif
-// UNOFFICIAL 2026-11-04 Wetness Effects (Includes/Wetness.hlsl; as ObjectTemplate.hlsl): the sunlit passes of the material get the water
-// layer. c146-c157 (the sun cross-fade's), the cover map on s12 (free outdoors).
-#if defined(PS) && defined(WETNESS_EFFECTS) && !defined(WETNESS_OFF) && FORWARD_SHADOWS && !SUN_CROSSFADE && !(defined(INTERIOR_SHADOWS) && INTERIOR_SHADOWS && !(defined(POINT_SHADOW_RT_ONLY) && POINT_SHADOW_RT_ONLY && WETNESS_EFFECTS >= 2)) && \
-    !defined(DIFFUSE) && !defined(POINT) && !defined(ONLY_SPECULAR) && !defined(PAR_LAMP_FIRST)
-    #define PARALLAX_WETNESS
-    #if defined(POINT_SHADOW_RT_ONLY) && POINT_SHADOW_RT_ONLY
-        // 2026-11-09 the outdoor RT lamp-shadow record (INTERIOR_SHADOWS + POINT_SHADOW_RT_ONLY, ShaderManager ExteriorForward) gets the water
-        // layer too; PointShadowForward writes c174-c189 raw on every draw there (NVR_PointShadowLight + params), so the puddles' two take
-        // c160 / c161 (in none of those records' tables: Bend's c160-c164 is not compiled into them; no raw write)
-        #define PR_DATA c160
-        #define PR_LOOK c161
-    #endif
-    #define WETNESS_ORTHO_REG s12
-    #include "includes/Wetness.hlsl"
-#endif
-// UNOFFICIAL 2026-11-04 Wetness Effects' HudRaindrops (includes/HudRain.hlsl, as ObjectTemplate.hlsl; compiled in only when on at startup).
-#if defined(PS) && defined(HUD_RAIN_ON) && HUD_RAIN_ON
-    #define HUD_RAIN 1
-#endif
-#include "includes/HudRain.hlsl"
 #include "includes/CapturedNormals.hlsl"	// UNOFFICIAL 2026-10-28 CapturedNormals (COLOR3, see there)
 // UNOFFICIAL 2026-11-03 SmoothCutouts (Includes/AlphaHash.hlsl): the alpha test hashed under TAA / FSR / DLSS.
 #if defined(PS) && defined(ALPHA_HASH_ON) && defined(PAR_FULL) && defined(PAR_TOGGLES)
@@ -741,15 +721,9 @@ PS_OUTPUT main(PS_INPUT pin)
     gy = ddy(pin.texc.xy);
     
     float2 offsetUV = getParallaxCoords(viewDist, pin.texc.xy, gx, gy, viewDir.xyz, HeightMap);
-    // UNOFFICIAL 2026-11-04: rain drops (includes/HudRain.hlsl), placed on the surface itself: the relief flattened under them.
-    HudRain(pin.texc.xy, pin.shadowWorldPos.xyz, PAR_WP_PRESENT(pin.shadowWorldPos.w));
-    offsetUV = lerp(offsetUV, pin.texc.xy, hudRainStrength) + hudRainOffset;
 
     #ifdef PAR_AMBIENT
         float4 albedoPx = tex2D(BaseMap, offsetUV.xy);
-        #ifdef PARALLAX_WETNESS
-            const float3 wetDryTexture = albedoPx.rgb;	// UNOFFICIAL 2026-11-04 Wetness Effects: the colour a light-only pass's light is multiplied by later
-        #endif
 
         #ifdef ONLY_LIGHT	// light-only pass
             #if CAPTURED_NORMALS_ON >= 3
@@ -759,9 +733,6 @@ PS_OUTPUT main(PS_INPUT pin)
         #endif
     #else
         float4 albedoPx = 1.f;
-        #ifdef PARALLAX_WETNESS
-            const float3 wetDryTexture = 1.0f;
-        #endif
     #endif
     
     // Vertex color.
@@ -773,7 +744,7 @@ PS_OUTPUT main(PS_INPUT pin)
             albedoPx.xyz = albedoPx.xyz * pin.vertexColor.rgb;
         #endif
     #endif
-    albedoPx.rgb = LinColor(HudRainAlbedo(albedoPx.rgb));	// UNOFFICIAL linear litSum: the albedo decoded for the litSum (darker under the rain drops)
+    albedoPx.rgb = LinColor(albedoPx.rgb);	// UNOFFICIAL linear litSum: the albedo decoded for the litSum
     
     // Shadows.
     float3 sunAndProj = 1.0;
@@ -824,7 +795,7 @@ PS_OUTPUT main(PS_INPUT pin)
         litSum = albedoPx.rgb;
     #else
         float4 nmap = tex2D(NormalMap, offsetUV.xy);
-        nmap.xyz = HudRainNormal(normalize(expand(nmap.xyz)));	// UNOFFICIAL: the rain drops' tilt
+        nmap.xyz = normalize(expand(nmap.xyz));
 
         #ifdef RMAOS
             RmaosRead(offsetUV.xy);	// UNOFFICIAL _rmaos map (Object.hlsl)
@@ -832,7 +803,7 @@ PS_OUTPUT main(PS_INPUT pin)
         #ifdef NVR_VANILLA_BRIDGE
             BridgeSetup(nmap.a, glossPower);	// UNOFFICIAL 2026-11-05 VanillaBridge (Object.hlsl)
         #endif
-        float rough = HudRainRoughness(getRoughness(nmap.a));	// UNOFFICIAL: wet under the rain drops
+        float rough = getRoughness(nmap.a);
         SetDiffuseEnergyKeep(nmap.xyz, pin.viewDir.xyz, rough);	// UNOFFICIAL 2026-10-16 EnergySplit (Includes/PBR.hlsl): once per pixel, every lamp reuses it
         #if CAPTURED_NORMALS_ON >= 4 && !defined(DIFFUSE) && !defined(ONLY_SPECULAR)
             // UNOFFICIAL 2026-11-14 GBufferV2 (Includes/CapturedNormals.hlsl): the normal-mapped normal in world axes through the screen-derivative
@@ -840,21 +811,6 @@ PS_OUTPUT main(PS_INPUT pin)
             const float3 gbShadingNormal = shadowWorldPosValid > 0.0f ? CapturedDerivNormal(pin.shadowWorldPos.xyz, pin.texc.xy, sunShadowNormal, nmap.xyz) : 0.0f;
         #endif
 
-        #ifdef PARALLAX_WETNESS	// UNOFFICIAL 2026-11-04 Wetness Effects: the albedo darkened before any light sees it (as ObjectTemplate.hlsl)
-            Wetness wet = (Wetness)0;
-            wet.roughness = 1.0f;
-            wet.normal = sunShadowNormal;
-            [branch] if (shadowWorldPosValid > 0.0f) wet = GetWetness(pin.shadowWorldPos.xyz, sunShadowNormal, sunShadowNormal);
-            #ifdef PUDDLES_COMPILED	// 2026-11-08 Puddles: standing water hides the normal map (the sun, lamps and ambient see a flat surface)
-                nmap.xyz = normalize(lerp(nmap.xyz, float3(0.0f, 0.0f, 1.0f), wet.flatten));
-            #endif
-            const float3 wetDry = max(LinColor(wetDryTexture), 1.0f / 256.0f);
-            #ifdef ONLY_LIGHT
-                albedoPx.rgb *= WetAlbedo(wetDry, wet.darkening, 1.0f) / wetDry;
-            #else
-                albedoPx.rgb = WetAlbedo(albedoPx.rgb, wet.darkening, 1.0f);
-            #endif
-        #endif
 
         #ifndef PAR_LAMP_FIRST
             if (PAR_SELF_SHADOW)
@@ -881,19 +837,6 @@ PS_OUTPUT main(PS_INPUT pin)
                 litSum += getAmbientLighting(AmbientColor.rgb, albedoPx.rgb, sunShadowNormal, shadowWorldPosValid);
             else
                 litSum += albedoPx.rgb * AmbientColor.rgb;
-        #endif
-        #ifdef PARALLAX_WETNESS	// the water film: the sun's highlight on it and its reflection, over the material
-            [branch] if (wet.gloss > 0.001f) {
-                float3 wetV = -normalize(pin.shadowWorldPos.xyz);
-                float3 film = WetSpecular(wet.normal, wetV, TESR_WetnessSun.xyz, PSLightColor[0].rgb * sunAndProj * LIN_SCALE_LIGHT, wet.roughness) * smoothstep(0.0f, 0.2f, wet.gloss);
-                float3 wetR = reflect(-wetV, wet.normal);
-                float wetHorizon = saturate(1.0f + 1.2f * dot(wetR, sunShadowNormal));
-                film += WetSkyReflection(wetR) * WetReflectance(saturate(dot(wet.normal, wetV)), wet.roughness, wet.gloss) * wetHorizon * wetHorizon;
-                #ifdef ONLY_LIGHT
-                    film /= wetDry;	// the texture pass multiplies this pass's light by the texture
-                #endif
-                litSum += film;
-            }
         #endif
     
         // Other light sources.
@@ -976,9 +919,6 @@ PS_OUTPUT main(PS_INPUT pin)
         po.color.a = ReflMaterialAlpha(texAlpha * AmbientColor.a);	// UNOFFICIAL MaterialAware reflections (Object.hlsl)
         #define CAP_COVERAGE (texAlpha * AmbientColor.a)	// UNOFFICIAL 2026-11-12 CapturedCoverage: the draw's own alpha, before the material code (the one-pass records only)
     #endif
-    #if defined(PARALLAX_WETNESS) && defined(PUDDLES_COMPILED)
-        [branch] if (PuddleDebugColor.x >= 0.0f) po.color.rgb = PuddleDebugColor;	// 2026-11-08 [Shaders.Puddles.Debug] DebugView
-    #endif
     po.color.rgb = LinearSceneOut(po.color.rgb);	// UNOFFICIAL 2026-10-28 LinearScene (includes/LinearLight.hlsl)
 #if CAPTURED_NORMALS_ON
     // UNOFFICIAL 2026-10-31 AlbedoBuffer (Includes/CapturedNormals.hlsl): the linear colour the light is multiplied by (NO_LIGHT: the texture itself);
@@ -989,8 +929,8 @@ PS_OUTPUT main(PS_INPUT pin)
         // UNOFFICIAL 2026-11-16 fd-batchE (see the top; as ObjectTemplate.hlsl's light-only base pass): the texture the game's TEXTURE pass
         // multiplies in (it wrote "none": the deferred passes lit AD parallax with albedo 0). The deferred record also takes the vertex colour
         // where that pass multiplies it (the draw's flag in NVR_SpecFade.z: 1, or the blended mark 3) and the factor this pass scaled its own
-        // light by (albedoPx.rgb is 1 here times the wet darkening's ratio and the rain drops': audit item 26), so the light the passes add is
-        // what this pass's light would have been on the wet, tinted surface.
+        // light by (albedoPx.rgb is 1 here: audit item 26), so the light the passes add is
+        // what this pass's light would have been on the tinted surface.
         #ifdef SI
             const float parGlowKeep = 1.0f - glowDecouple;
         #else

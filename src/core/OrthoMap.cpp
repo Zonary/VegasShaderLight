@@ -2,7 +2,6 @@
 // part of the old ShadowsExteriorEffect (UpdateSettings, RegisterConstants, RegisterTextures, RecreateTextures, GetCascadeDepths,
 // GetCascadeViewProj), unchanged in what it does.
 
-#include "../effects/Puddles/PuddleMap.h"
 
 static const char* const kOrthoSection = "Shaders.ShadowsExteriors.Ortho";
 static const char* const kFormsSection = "Shaders.ShadowsExteriors.FormsOrtho";
@@ -45,15 +44,10 @@ void OrthoMap::ReleaseTextures() {
 	ReleaseAndClear(DepthSurface);
 	// The effects and the game's own shaders (SLS*, PAR*, SKIN* ...) hold their own pointer to the map: cleared so none binds the freed
 	// texture (UNOFFICIAL 2026-11-09, a crash on an ortho resize).
-	if (TheShaderManager->Effects.Rain) TheShaderManager->Effects.Rain->ClearSampler("TESR_OrthoMapBuffer", 19);
-	if (TheShaderManager->Effects.Snow) TheShaderManager->Effects.Snow->ClearSampler("TESR_OrthoMapBuffer", 19);
-	if (TheShaderManager->Effects.SnowAccumulation) TheShaderManager->Effects.SnowAccumulation->ClearSampler("TESR_OrthoMapBuffer", 19);
-	if (TheShaderManager->Effects.WetWorld) TheShaderManager->Effects.WetWorld->ClearSampler("TESR_OrthoMapBuffer", 19);
 	TheShaderManager->ClearShaderSamplers("TESR_OrthoMapBuffer", 19);
 }
 
 void OrthoMap::RegisterTextures() {
-	PuddleMap::RegisterTextures();		// 2026-11-12 Puddles map mode: TESR_PuddleMap (only in map mode; was registered by ShadowsExteriors)
 	if (!texturesMade) MakeTextures();
 	if (!NoShadowTexture) {
 		TheTextureManager->InitTexture("TESR_PointShadowBuffer", &NoShadowTexture, &NoShadowSurface, 1, 1, D3DFMT_G16R16);

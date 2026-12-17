@@ -22,16 +22,10 @@
 #include "LowHF/LowHF.h"
 #include "MotionBlur/MotionBlur.h"
 #include "Normals/Normals.h"
-#include "Precipitations/Rain.h"
 #include "Sharpening/Sharpening.h"
 #include "BounceLight/BounceLight.h"
 #include "Specular/Specular.h"
-#include "SnowAccumulation/SnowAccumulation.h"
-#include "Snow/Snow.h"
-#include "Underwater/Underwater.h"
 #include "VolumetricFog/VolumetricFog.h"
-#include "WaterLens/WaterLens.h"
-#include "WetWorld/WetWorld.h"
 #include "HeatHaze/HeatHaze.h"
 #include "Sandstorm/Sandstorm.h"
 #include "VolumetricLight/VolumetricLight.h"
@@ -46,7 +40,6 @@
 #include "FXAA/FXAA.h"
 #include "TAA/TAA.h"
 
-#include "Water/Water.h"
 #include "Tonemapping/Tonemapping.h"
 #include "Sky/Sky.h"
 #include "Skin/Skin.h"
@@ -54,10 +47,6 @@
 #include "POM/POM.h"
 #include "PBR/PBR.h"
 #include "Terrain/Terrain.h"
-#include "WetnessEffects/WetnessEffects.h"	// UNOFFICIAL 2026-11-04 Wetness Effects (from Physically-Based-Reloaded), in place of WetWorld's screen pass
-#include "Puddles/Puddles.h"	// 2026-11-08 Puddles (on top of Wetness Effects)
-#include "WetnessEffects/WetnessReflections.h"	// UNOFFICIAL 2026-11-04 Wetness Effects' reflections and HUD raindrops (from Physically-Based-Reloaded)
-#include "WetnessEffects/HudRaindrops.h"
 #include "Grass/Grass.h"
 #include "../core/GpuProfiler.h"	// (GpuTimer / GpuProfileScope, for the effects below; was pulled in by VolumetricSmoke.h)
 #include "../core/DxvkCompute.h"

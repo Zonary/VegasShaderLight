@@ -13,7 +13,7 @@
 // draw sets the game's own stencil test (the water shader's setup 0x00B864D0: STENCILENABLE on, ref 255, a read mask per water type, a
 // pass op that changes the value, write mask 255; by Gamebryo's tables EQUAL and INCR: how overlapping water planes draw once), so a
 // stencil bit of ours at the draw (core/WeaponMask.h's way) would clash with it, and the
-// mod's own water pixel shaders cannot tag the pixels either (the player may run the game's water shaders: [Shaders.Water] off; with MSAA a
+// mod's own water pixel shaders cannot tag the pixels either (the game's water shaders draw it: the mod's water family was removed 2026-11-28; with MSAA a
 // second render target would have to match the scene's samples). So, as GlassMask does for glass: Render.cpp RenderPassStandardHook, for a
 // pass whose geometry carries a water shade property (NiShadeProperty kProp_Water), in the frame's first world scene and on the world's own
 // depth surface (never the water reflection render, a cube map or another off-screen scene), hooks DrawIndexedPrimitive for the length of

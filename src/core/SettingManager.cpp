@@ -78,7 +78,10 @@ static bool RetiredSetting(const std::string& Name) {
 	};
 	for (const char* k : kKeys) if (Name == k) return true;
 	// (2026-11-19: BloodFlow, BloodLens, and dead Blood stub removed; keep old user configs quiet)
-	static const char* const kPrefixes[] = { "Shaders.BloodFlow", "Shaders.BloodLens", "Shaders.Blood" };
+	// (2026-11-28, native D3D9 fork: the Weather & water menu removed, every section of its effects and families with it)
+	static const char* const kPrefixes[] = { "Shaders.BloodFlow", "Shaders.BloodLens", "Shaders.Blood",
+		"Shaders.Precipitations", "Shaders.Snow", "Shaders.SnowAccumulation", "Shaders.Underwater", "Shaders.Water", "Shaders.WaterLens",
+		"Shaders.WetWorld", "Shaders.WetnessEffects", "Shaders.Puddles", "Shaders.CoverMap" };
 	for (const char* p : kPrefixes) {
 		const size_t n = strlen(p);
 		if (Name.compare(0, n, p) == 0 && (Name.size() == n || Name[n] == '.')) return true;
@@ -888,7 +891,7 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 			changed += std::string(changed.empty() ? "" : ", ") + "Shaders.PBR.Rmaos.MetalFromMap false -> true (_rmaos maps decide metal)";
 		}
 	}
-	// 92 (2026-11-19): ReplaceForward + ReflectionsOwnPuddles on.
+	// 92 (2026-11-19): ReplaceForward on (and WetWorld's ReflectionsOwnPuddles, removed 2026-11-28 with the Weather & water menu).
 	if (version < 92) {
 		auto toTrue = [&](const char* section, const char* key) {
 			tomlValue* saved = UserSection(section);
@@ -897,7 +900,6 @@ void SettingManager::Configuration::UpdateOldDefaults() {
 			changed += std::string(changed.empty() ? "" : ", ") + section + "." + key + " false -> true";
 		};
 		toTrue("Shaders.Reflections.Main", "ReplaceForward");
-		toTrue("Shaders.WetWorld.Main", "ReflectionsOwnPuddles");
 	}
 	// 93 (2026-11-18/19, merged from claude/preset-old-values, renumbered 92 -> 93 after RT overhaul took 92): a settings file from New Vegas
 	// Reloaded itself (no [_Unofficial] SettingsVersion: never saved by this project's builds), as preset packs ship it (Caffeine, Riven).
@@ -1651,23 +1653,6 @@ void SettingManager::LoadSettings() {
 		{ "EffectGammaB", &SettingsColoringStruct::EffectGammaB },
 		{ "Linearization", &SettingsColoringStruct::Linearization },
 	};
-	static const FloatField<SettingsWaterStruct> waterFields[] = {
-		{ "choppiness", &SettingsWaterStruct::choppiness },
-		{ "waveWidth", &SettingsWaterStruct::waveWidth },
-		{ "waveSpeed", &SettingsWaterStruct::waveSpeed },
-		{ "reflectivity", &SettingsWaterStruct::reflectivity },
-		{ "causticsStrength", &SettingsWaterStruct::causticsStrength },
-		{ "causticsStrengthS", &SettingsWaterStruct::causticsStrengthS },
-		{ "shoreFactor", &SettingsWaterStruct::shoreFactor },
-		{ "shoreMovement", &SettingsWaterStruct::shoreMovement },
-		{ "turbidity", &SettingsWaterStruct::turbidity },
-		{ "inScattCoeff", &SettingsWaterStruct::inScattCoeff },
-		{ "inExtCoeff_R", &SettingsWaterStruct::inExtCoeff_R },
-		{ "inExtCoeff_G", &SettingsWaterStruct::inExtCoeff_G },
-		{ "inExtCoeff_B", &SettingsWaterStruct::inExtCoeff_B },
-		{ "depthDarkness", &SettingsWaterStruct::depthDarkness },
-	};
-
 	Config.FillSections(&sectionNames, "Shaders.Coloring");
 	for (const std::string& name : sectionNames) {
 		if (name == "Status") continue;
@@ -1675,15 +1660,6 @@ void SettingManager::LoadSettings() {
 		SettingsColoringStruct coloring{};
 		for (const auto& f : coloringFields) coloring.*(f.field) = GetSettingF(section.c_str(), f.key);
 		SettingsColoring[name] = coloring;
-	}
-
-	Config.FillSections(&sectionNames, "Shaders.Water");
-	for (const std::string& name : sectionNames) {
-		if (name == "Status") continue;
-		const std::string section = "Shaders.Water." + name;
-		SettingsWaterStruct water{};
-		for (const auto& f : waterFields) water.*(f.field) = GetSettingF(section.c_str(), f.key);
-		SettingsWater[name] = water;
 	}
 
 	SettingsChanged = true;
@@ -2321,8 +2297,6 @@ SettingManager::MenuSwitch SettingManager::GetMenuShaderSwitch(const char* Name)
 
 
 bool SettingManager::GetMenuShaderEnabled(const char* name) {
-	// UNOFFICIAL 2026-11-04 HudRaindrops has no section of its own: it is switched under Wetness Effects (HudRaindropsEffect::UpdateSettings).
-	if (!strcmp(name, "HudRaindrops")) return GetSettingI("Shaders.WetnessEffects.HudRaindrops", "Enabled") != 0;
 	// UNOFFICIAL 2026-11-12 (sungi p4) SunGI ([Shaders.AmbientLight.Main] SunGI, the one switch for the exterior sun bounce) implies AmbientLight's
 	// Status Enabled: it is on at load and after a revert (the runtime flag; AmbientLight::UpdateSettings follows a live change). The toml is not written;
 	// AmbientLight::ShouldRender keeps it off indoors while only SunGI has it on, so interiors stay as the user set them.
@@ -2365,7 +2339,6 @@ bool SettingManager::GetMenuShaderEnabled(const char* name) {
 
 
 void SettingManager::SetMenuShaderEnabled(const char* name, bool enabled) {
-	if (!strcmp(name, "HudRaindrops")) { SetSetting("Shaders.WetnessEffects.HudRaindrops", "Enabled", enabled); return; }	// UNOFFICIAL 2026-11-04 (above)
 	if (!strcmp(name, "AmbientLight") && !enabled) {
 		// SunGI forces AmbientLight on in GetMenuShaderEnabled() and UpdateSettings(), so clear it when turning AmbientLight off.
 		Configuration::ConfigNode node;
@@ -2396,9 +2369,6 @@ static typename Map::mapped_type* FindEntry(Map& entries, const char* name) {
 	return it == entries.end() ? nullptr : &it->second;
 }
 
-SettingsWaterStruct* SettingManager::GetSettingsWater(const char* location) {
-	return FindEntry(SettingsWater, location);
-}
 
 SettingsColoringStruct* SettingManager::GetSettingsColoring(const char* location) {
 	return FindEntry(SettingsColoring, location);

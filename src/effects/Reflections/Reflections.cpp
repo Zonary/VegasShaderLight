@@ -10,7 +10,7 @@
 #include "../../core/GlassMask.h"	// UNOFFICIAL 2026-10-29 glass reflections
 #include "../../core/WeaponMask.h"	// UNOFFICIAL 2026-11-09 the weapon's own pixels of the first-person model (weapon reflections, not the hands)
 #include "../PBR/PBR.h"	// (the metal settings for MirrorLampHighlight)
-#include "../CoverMap/CoverMap.h"	// 2026-11-19 WetWorld persistent puddles handoff
+#include "../../core/RainState.h"
 #include "../../core/FlashlightDeferred.h"	// UNOFFICIAL 2026-11-07 (perf-reflfix2) KeepFlashlight / MirrorLampHighlight (the composite)
 #include "../../core/Paths.h"	// UNOFFICIAL 2026-11-08 (perf-reflfix4) the shader files' check (LogReflShaderFiles)
 #include "../../core/FdIndirect.h"	// UNOFFICIAL 2026-11-15 DeferredReflections (full deferred renderer, phase 6: docs/next/FD-GI-RESULTS.md)
@@ -277,34 +277,19 @@ void ReflectionsEffect::UpdateConstants() {
 	// Wetness: the rain falling now. UNOFFICIAL 2026-10-19 (P81 tester report: "wet ground / reflections stay after rain in
 	// shadowed areas"): it used to follow Wet World's puddle level too, which dries over minutes, so ALL flat ground kept
 	// mirroring long after the rain (seen most in shade, where the bright surroundings stand out against the dark ground)
-	// while Wet World itself had dried everything but the puddles in hollows. The puddles keep their own wet look (Wet World).
-	float wet = std::clamp(TheShaderManager->Effects.Rain->Constants.RainAnimator.GetValue(), 0.0f, 1.0f);
-	if (exterior) {
-		if (WetWorldEffect* wetWorld = TheShaderManager->Effects.WetWorld; wetWorld && wetWorld->ReflectionsOwnPuddles()) {
-			const float persistPuddle = TheCoverMap && TheCoverMap->WetActive() ? (std::max)(TheCoverMap->Constants.Global.y, 0.25f) : 0.0f;
-			wet = (std::max)(wet, std::clamp((std::max)(wetWorld->Constants.Data.z, persistPuddle), 0.0f, 1.0f));
-		}
-	}
+	// while Wet World itself had dried everything but the puddles in hollows. (2026-11-19 ReflectionsOwnPuddles: the puddle level again,
+	// Wet World off; 2026-11-28, native D3D9 fork: Wet World and the Weather & water menu removed, both amounts from core/RainState.h.)
+	float wet = RainState::Rain();
+	if (exterior) wet = (std::max)(wet, RainState::Puddles());
 
 	const float reflectivity = exterior ? Settings.ReflectivityExterior : Settings.ReflectivityInterior;	// UNOFFICIAL 2026-10-25
 	Constants.Data.x = (exterior ? Settings.GroundSheen : Settings.InteriorFloors) * reflectivity;
 	Constants.Data.y = exterior ? wet * Settings.RainWetness : 0.0f;
-	PuddlesShaders* puddles = TheShaderManager->Shaders.Puddles;
-	PuddlesActive = exterior && puddles && puddles->ReflectionsWanted();
-	WetnessEffectsShaders* wetFx = TheShaderManager->Shaders.Wetness;
-	const bool wetFxActive = exterior && wetFx && wetFx->Enabled && wetFx->Constants.Flags.x > 0.5f;
-	const int skyMode = TheSettingManager->GetSettingI("Shaders.PBR.Main", "SkylightingMode");
-	if (wetFxActive) {
-		Constants.WetFx = D3DXVECTOR4(1.0f + (skyMode == 1 ? 2.0f : 0.0f),
-			wetFx->Constants.Data.x * wetFx->Constants.Params.x, wetFx->Constants.Data.y, wetFx->Constants.Params.z);
-		Constants.WetFx2 = D3DXVECTOR4(wetFx->Constants.Params.y, puddles ? puddles->Constants.Look.x : Settings.WetRoughness,
-			Constants.WetFx2.z, PuddlesActive ? 1.0f : 0.0f);
-	}
-	else {
-		Constants.WetFx = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);
-		Constants.WetFx2 = D3DXVECTOR4(0.0f, puddles ? puddles->Constants.Look.x : Settings.WetRoughness, Constants.WetFx2.z, PuddlesActive ? 1.0f : 0.0f);
-	}
-	Constants.Data4.y = Constants.Data.y > 0.0f || PuddlesActive || wetFxActive ? 1.0f : 0.0f;
+	// (2026-11-28) Wetness Effects' film and the Puddles field went with the Weather & water menu: WetFx stays 0 (the shaders' film off),
+	// WetFx2 keeps the roughness the rain uses and z (set in RenderPasses: the albedo buffer bound for the composite).
+	Constants.WetFx = D3DXVECTOR4(0.0f, 0.0f, 0.0f, 0.0f);
+	Constants.WetFx2 = D3DXVECTOR4(0.0f, Settings.WetRoughness, Constants.WetFx2.z, 0.0f);
+	Constants.Data4.y = Constants.Data.y > 0.0f ? 1.0f : 0.0f;
 	if (Constants.Data4.y > 0.0f) TheShaderManager->orthoRequired = true;
 	Constants.Data.z = Settings.Roughness;
 	Constants.Data.w = Settings.WetRoughness;
@@ -382,7 +367,7 @@ void ReflectionsEffect::BindMaterial() {
 bool ReflectionsEffect::ShouldRender() {
 	if (cubeOnly || materialOnly) return true;	// RenderCubeOnly's / CaptureMaterial's own passes
 	const NormalsEffect* normals = TheShaderManager->Effects.Normals;
-	const bool surfaces = Constants.Data.x > 0.0f || Constants.Data.y > 0.0f || PuddlesActive || Constants.WetFx.x > 0.5f ||
+	const bool surfaces = Constants.Data.x > 0.0f || Constants.Data.y > 0.0f ||
 		(Constants.Material.x > 0.0f && Constants.Material.z > 0.0f);
 	// UNOFFICIAL 2026-11-04: the first-person weapon's reflection is traced inside this pass, so on dry ground with GroundSheen 0 (nothing
 	// else on screen reflects) it was skipped with it. Weapon above 0 keeps the pass on while the weapon reflection can run.
@@ -731,8 +716,8 @@ namespace {
 		D3DXVECTOR4	renderScale;	// UNOFFICIAL 2026-11-03 TESR_RenderScale: xy the rect frame's scale, zw 1 / xy; 1 in a native frame
 		D3DXVECTOR4	flashPos, flashDir, flashColor, flashLook;	// UNOFFICIAL 2026-11-07 (perf-reflfix2) KeepFlashlight (ReflectionsComposite.frag)
 		D3DXVECTOR4	mirrorLamp, sunDirection;	// UNOFFICIAL 2026-11-08 (perf-reflfix3) MirrorLampHighlight (ReflLampHighlight.glsl)
-		D3DXVECTOR4	puddle, puddle2;	// 2026-11-08 Puddles (PuddlesShaders::ReflectionData): the standing water's field (Reflections.glsl PuddleStanding)
-		D3DXVECTOR4	wetFx, wetFx2;		// 2026-11-19 WetnessEffects consolidation + AlbedoBuffer/GBufferV2 flags
+		D3DXVECTOR4	puddle, puddle2;	// 2026-11-08 Puddles' field (Reflections.glsl PuddleStanding); removed 2026-11-28: always zero (the layout stays the .spv's)
+		D3DXVECTOR4	wetFx, wetFx2;		// 2026-11-19 (WetnessEffects' film: removed, 0) + AlbedoBuffer/GBufferV2 flags
 		D3DXVECTOR4	skySh[9];			// TESR_SkyIrradianceObjects[0..8]
 		D3DXVECTOR4	skyLowColor, sunPosition, skyData, sunAmount, sunDiskColor, sunsetColor;	// SkylightingMode 1 WetSkyReflection
 	};
@@ -918,10 +903,8 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 	// this build registers it and it is made; looked up once, by name, so a build without it simply leaves this off.
 	static IDirect3DBaseTexture9** materialBuffer = nullptr;
 	static bool materialLooked = false;
-	// 2026-11-12 Puddles & 2026-11-19 WetnessEffects / GBufferV2: look up TESR_MaterialBuffer when needed
-	PuddlesShaders* puddlesMask = TheShaderManager->Shaders.Puddles;
-	const bool puddleMask = puddlesMask && puddlesMask->ReflectionsWanted() && !CapturedNormals::AlbedoCompiledIn();
-	const bool wantMatBuf = Settings.MaterialBufferRoughness || puddleMask || Constants.WetFx.x > 0.5f || CapturedNormals::V2Compiled;
+	// (2026-11-19 GBufferV2: look up TESR_MaterialBuffer when needed)
+	const bool wantMatBuf = Settings.MaterialBufferRoughness || CapturedNormals::V2Compiled;
 	if (wantMatBuf && !materialLooked) {
 		materialLooked = true;
 		std::string name = "TESR_MaterialBuffer";
@@ -938,11 +921,11 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		auto found = TheShaderManager->ConstantsTable.find("TESR_CloudsLayout");
 		if (found != TheShaderManager->ConstantsTable.end() && found->second) cloudBrightness = found->second->w;
 	}
-	// x: bit 1 the roughness the shaders lit with (MaterialBufferRoughness / WetFx / GBufferV2), bit 2 the puddle mask (2026-11-12),
+	// x: bit 1 the roughness the shaders lit with (MaterialBufferRoughness / GBufferV2), bit 2 the puddle mask (2026-11-12; removed 2026-11-28: 0),
 	// bit 4 (2026-11-20) the 1st-person viewmodel was captured into the G-buffer this frame (so weapon pixels hold own material/albedo, not stale background)
 	const bool vmCaptured = CapturedNormals::VmCapturedThisFrame(TheFrameRateManager->FrameNumber);
-	uniforms.material2 = D3DXVECTOR4((matbuf && (Settings.MaterialBufferRoughness || Constants.WetFx.x > 0.5f || CapturedNormals::V2Compiled) ? 1.0f : 0.0f) +
-		(matbuf && puddleMask ? 2.0f : 0.0f) + (vmCaptured ? 4.0f : 0.0f), cloudSky ? 1.0f : 0.0f, cloudBrightness, Settings.WeaponMetal);	// w: WeaponMetal (2026-10-30)
+	uniforms.material2 = D3DXVECTOR4((matbuf && (Settings.MaterialBufferRoughness || CapturedNormals::V2Compiled) ? 1.0f : 0.0f) +
+		(vmCaptured ? 4.0f : 0.0f), cloudSky ? 1.0f : 0.0f, cloudBrightness, Settings.WeaponMetal);	// w: WeaponMetal (2026-10-30)
 	IDirect3DBaseTexture9* skySlot = cloudSky;
 	// UNOFFICIAL 2026-10-30/2026-11-24 weapon reflections: the Vulkan trace handles the weapon.
 	const bool weaponOn = weaponFrame;
@@ -980,9 +963,8 @@ bool ReflectionsEffect::ExtRender(IDirect3DDevice9* Device, IDirect3DSurface9* R
 		uniforms.mirrorLamp = D3DXVECTOR4(1.0f - Settings.MirrorLampHighlight, 12.0f, TheShaderManager->GameState.isExterior && TheShaderManager->ShaderConst.SunDir.z > 0.0f && TheShaderManager->ShaderConst.SunAmount.x > 0.0f ? 1.0f : 0.0f, clearcoat);
 		uniforms.sunDirection = D3DXVECTOR4(toSun.x, toSun.y, toSun.z, pearlescence);
 	}
-	// 2026-11-08 Puddles: the puddles' field, so the reflections mirror them (zero: off).
-	if (PuddlesShaders* puddles = TheShaderManager->Shaders.Puddles) puddles->ReflectionData(uniforms.puddle, uniforms.puddle2);
-	// 2026-11-19 WetnessEffects consolidation + AlbedoBuffer/GBufferV2 F0 parity
+	// (uniforms.puddle / puddle2: the Puddles field, removed 2026-11-28 with the Weather & water menu: zero, off)
+	// 2026-11-19 AlbedoBuffer/GBufferV2 F0 parity
 	IDirect3DBaseTexture9* albedoTex = CapturedNormals::AlbedoTexture && CapturedNormals::AlbedoData.x > 0.5f ?
 		(IDirect3DBaseTexture9*)CapturedNormals::AlbedoTexture : nullptr;
 	IDirect3DBaseTexture9* capNormTex = CapturedNormals::V2Compiled && CapturedNormals::Texture && CapturedNormals::Data.x > 0.5f ?

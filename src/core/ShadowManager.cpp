@@ -1,9 +1,7 @@
 #include "ClothWind.h"	// UNOFFICIAL 2026-11-21: sync c248 tracking across constant restores
 #include "PortalVisibility.h"	// UNOFFICIAL 2026-11-24: skip occluded-room refs in interior reflections
-#include "../effects/Puddles/PuddleMap.h"	// 2026-11-12 Puddles map mode
 #include "TestTools.h"	// UNOFFICIAL: NVR_TEST_TOOLS
 #include "OrthoProbe.h"	// UNOFFICIAL 2026-10-17 test tools: ortho map caster dump
-#include "../effects/CoverMap/CoverMap.h"	// UNOFFICIAL 2026-10-27 Persistent wetness and snow: CoverMapOrthoFrame
 #include "FlashlightLamp.h"	// the flashlight's game lamp (left out of the reflection cube's lamps)
 #include "PipboyFit.h"	// UNOFFICIAL 2026-11-04: its object cleared at the start of the frame's maps
 
@@ -619,13 +617,6 @@ void ShadowManager::RenderShadowMaps() {
 				OrthoProbe::Owners.clear(); OrthoProbe::Drawn.clear();
 			}
 #endif
-			// 2026-11-12 Puddles map mode (effects/Puddles/PuddleMap.h): the puddle map from this frame's ortho map (solid casters only:
-			// the map the rain reads)
-			if (!skyOnly && PuddleMap::MapMode) {
-				PuddlesShaders* puddles = TheShaderManager->Shaders.Puddles;
-				if (puddles) PuddleMap::Build(dev, sm->ShadowCameraToLight, fx->Texture, fx->Settings.Resolution,
-					1.0f / puddles->Settings.Size, (float)puddles->Settings.Quality);
-			}
 		}
 		else {
 			D3DXVECTOR3 newCameraTranslation = WorldSceneGraph->camera->m_worldTransform.pos.toD3DXVEC3();
@@ -636,9 +627,6 @@ void ShadowManager::RenderShadowMaps() {
 			sm->CameraTranslation = newCameraTranslation;
 			++skyFramesSinceDraw;
 		}
-		// UNOFFICIAL 2026-10-27 Persistent wetness and snow (CoverMap.h): the map the rain and snow effects read is this frame's (drawn
-		// with solid casters, or moved with the camera), so the cover map may take the top surfaces' heights from it.
-		if (!skyOnly) CoverMapOrthoFrame = TheFrameRateManager->FrameNumber;
 
 		orthoConst->x = fx->Settings.Distance * 2;
 		orthoConst->y = sm->ShadowMapInverseResolution;

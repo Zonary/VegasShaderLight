@@ -181,7 +181,6 @@ void AttachHooks() {
 	// ManyLamps, Cloth, Plants, PipboyFit, HiddenObjectCulling, LampScissor, MaterialRules, LampsDepthFirst, TAA).
 	Redirect({ NVR_REDIRECT(RenderPassStandard), NVR_REDIRECT(RenderPassSkinned) });
 	Redirect({
-		NVR_REDIRECT(GetWaterHeightLOD),
 		NVR_REDIRECT(IsWaterNodeVisible),   // always: water with no child nodes (crash in the reflection pass; ported from Balebandro/Physically-Based-Reloaded 1ce5d62)
 		// in even when ForceReflections is off, so the reflection pass can be profiled (RenderReflectionsHook decides what it changes)
 		NVR_REDIRECT(RenderReflections),
@@ -199,7 +198,6 @@ void AttachHooks() {
 	kSkinPrepareGeometryDetour.ReplaceVirtualFunc(0x10BB980 + 27 * 4, SkinShader__PrepareGeometryForRendering);
 	kSkinPostGeometryDetour.ReplaceVirtualFunc(0x10BB980 + 35 * 4, SkinShader__PostGeometry);
 	InstallFaceGenInteriorPatch();
-	kPipboyPostProcessDetour.ReplaceVirtualFunc(0x10780AC + 20 * 4, FOPipboyManager__RenderPostProcess);	// UNOFFICIAL 2026-11-04: raindrops on the Pip-Boy screen (HudRaindrops)
 
 
 	InstallGrassFirstHooks();	// UNOFFICIAL 2026-10-17 GrassFirst (Render.cpp): pass-through unless [Shaders.Grass.Main] DrawFirst = true

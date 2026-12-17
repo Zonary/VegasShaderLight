@@ -1,5 +1,4 @@
 #include "ShaderRecord.h"	// (also reached through Framework.h; kept for the IDE)
-#include "../effects/Puddles/PuddleMap.h"	// 2026-11-12 Puddles map mode
 #include "FrameWorker.h"	// UNOFFICIAL 2026-11-03 SkyOnWorker (SetCT joins the sky's projection)
 #include "LinearSceneShaders.h"	// UNOFFICIAL 2026-10-28 LinearScene
 #include "CapturedNormals.h"	// UNOFFICIAL 2026-10-28 CapturedNormals
@@ -426,10 +425,6 @@ void ShaderRecord::BuildDefines(ShaderTemplate& Template, const D3DXMACRO* Overr
 	if (ReflMaterial::CompiledIn())
 		AppendDefine("REFL_MATERIAL_ON", "1");
 
-	// UNOFFICIAL rain drops on the first-person arms and weapon, and AllObjects (Includes/HudRain.hlsl; Wetness Effects' HudRaindrops,
-	// effects/WetnessEffects/HudRaindrops.h, 2026-11-04 in place of Wet World's HudDrops): compiled in only when on at startup.
-	AppendDefine("HUD_RAIN_ON", TheSettingManager->GetSettingI("Shaders.WetnessEffects.HudRaindrops", "Enabled") ? "1" : "0");
-
 	// UNOFFICIAL linear lighting (Includes/LinearLight.hlsl: ObjectTemplate, TerrainTemplate): compiled in only when on at
 	// startup, so that otherwise those shaders are exactly what they were. Gamma stays live (PBRShaders::UpdateSettings).
 	AppendDefine("LINEAR_LIGHTING_ON", TheSettingManager->GetSettingI("Shaders.PBR.Linear", "Enabled") ? "1" : "0");
@@ -607,11 +602,6 @@ void ShaderRecord::BuildDefines(ShaderTemplate& Template, const D3DXMACRO* Overr
 	// UNOFFICIAL 2026-11-04 ForwardCloudShadows ([Shaders.VolumetricClouds.Main] ForwardShadows; Includes/Shadow.hlsl, core/ForwardCloudShadows.h): the
 	// volumetric clouds' shadow in the surface shaders. (2026-11-16 fast-restart, docs/next/FAST-RESTART.md) No define any more: Shadow.hlsl
 	// compiles it into every outdoor record and the setting switches it live, so neither it nor the clouds' own switch changes a shader's text.
-	// UNOFFICIAL 2026-11-04 Wetness Effects ([Shaders.WetnessEffects.Status] Enabled at startup; Includes/Wetness.hlsl): the water layer in the
-	// object, parallax and land pixel shaders. Defined only when on, and last, as above.
-	// (2026-11-12 ShaderFallback: left out of every family when the land cannot carry it; WetnessEffectsShaders::UpdateConstants then
-	// switches the collection off for the session, so Wet World's screen pass draws the wetness.)
-	if (TheSettingManager->GetSettingI("Shaders.WetnessEffects.Status", "Enabled") && !ShaderFallback::Dropped(ShaderFallback::Wetness, fallbackFamily)) AppendDefine("WETNESS_EFFECTS", TheSettingManager->GetSettingI("Shaders.Puddles.Status", "Enabled") ? (PuddleMap::ModeAtStart() ? "3" : "2") : "1");	// (2026-11-13 fork port: 2 = Puddles compiled in, Includes/Wetness.hlsl PUDDLES_COMPILED; 3 = its map mode, effects/Puddles/PuddleMap.h)
 	// UNOFFICIAL 2026-10-24 SmoothObjectNormals ([Shaders.PBR.Main], restart): the object and skin shaders' shadow lookups and sky ambient take
 	// the vertex normal instead of the per-triangle one (Includes/Shadow.hlsl ShadowFacingNormal). 0: the shaders exactly as before.
 	AppendDefine("OBJECT_SMOOTH_NORMALS", TheSettingManager->GetSettingI("Shaders.PBR.Main", "SmoothObjectNormals") ? "1" : "0");
@@ -859,7 +849,6 @@ ShaderRecord* ShaderRecord::LoadShader(const char* Name, const char* SubPath, Sh
 					record->CreateCT(source, table);
 					// UNOFFICIAL 2026-10-27 displacement shadows (core/DisplaceShadows.h): the land pixel shaders and their layer counts, so the
 					// land's own draws can be told apart (their per-layer height flags are taken there for the land's shadow draws).
-					if (pixelProfile && Template.Name && !strcmp(Template.Name, "TerrainTemplate")) static_cast<ShaderRecordPixel*>(record)->IsLand = true;	// 2026-11-12 Puddles ObjectPuddles
 					if (pixelProfile && Template.Name && !strcmp(Template.Name, "TerrainTemplate"))
 						DxvkCompute::NoteLandPixelShader(static_cast<ShaderRecordPixel*>(record)->ShaderHandle, Template.Defines);
 					// UNOFFICIAL 2026-10-28 LinearScene (core/LinearScene.h): the pixel shaders that can give linear light (LinearSceneOut).
@@ -1338,7 +1327,7 @@ void __fastcall NiD3DVertexShaderEx::Free(NiD3DVertexShaderEx* Shader) {
 * Hook: picks the shader record whose handle this pass uses, and makes it current.
 */
 void NiD3DPixelShaderEx::SetupShader(IDirect3DPixelShader9* BoundHandle) {
-	ShaderRecordPixel::Current = nullptr;	// 2026-11-12 (Puddles first-person fix) set below when one of ours is bound
+	ShaderRecordPixel::Current = nullptr;	// set below when one of ours is bound
 	auto useGameShader = [this] { ShaderHandle = (IDirect3DPixelShader9*)ShaderHandleBackup; };
 
 	// UNOFFICIAL 2026-10-17 grass study, diagnostic (only while the F10 GPU profile is on, a few lines a run): the device's
@@ -1471,15 +1460,6 @@ ShaderRecordVertex::ShaderRecordVertex(const char* RecordName) : ShaderHandle(nu
 ShaderRecordPixel::ShaderRecordPixel(const char* RecordName) : ShaderHandle(nullptr) { Name = RecordName; ClearSamplers = true; }
 
 ShaderRecordPixel* ShaderRecordPixel::Current = nullptr;
-
-int ShaderRecordPixel::PuddleDataRegister() {
-	if (PuddleDataReg == -2) {
-		PuddleDataReg = -1;
-		for (UInt32 i = 0; i < FloatShaderValuesCount; i++)
-			if (FloatShaderValues[i].Name && !strcmp(FloatShaderValues[i].Name, "TESR_PuddleData")) { PuddleDataReg = (int)FloatShaderValues[i].RegisterIndex; break; }
-	}
-	return PuddleDataReg;
-}
 
 // UNOFFICIAL 2026-10-13: no handle when the driver refused the shader (LoadShader deletes the record then): releasing
 // nothing crashed the game at startup instead of falling back to the game's own shader.

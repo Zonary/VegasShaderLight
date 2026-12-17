@@ -7,8 +7,6 @@
 uniform float4 TESR_SunAmbient;
 uniform float4 TESR_SunColor;
 uniform float4 TESR_FogColor;
-uniform float4 TESR_WaterShallowColor;
-uniform float4 TESR_WaterDeepColor;
 uniform float4 TESR_HorizonColor;
 uniform float4 TESR_SkyColor;
 uniform float4 TESR_ViewSpaceLightDir;
@@ -142,8 +140,6 @@ float4 OverlayPass(VSOUT px) : COLOR0
 		if (uv.y >= 0.25f && uv.y < 0.30f) return float4(TESR_FogColor.rgb, 1.0f);
 		if (uv.y >= 0.30f && uv.y < 0.35f) return float4(TESR_HorizonColor.rgb, 1.0f);
 		if (uv.y >= 0.35f && uv.y < 0.40f) return float4(TESR_SkyColor.rgb, 1.0f);
-		if (uv.y >= 0.40f && uv.y < 0.45f) return float4(TESR_WaterShallowColor.rgb, 1.0f);
-		if (uv.y >= 0.45f && uv.y < 0.50f) return float4(TESR_WaterDeepColor.rgb, 1.0f);
 		if (uv.y >= 0.55f && uv.y < 0.60f)
 		{
 			float avg_v = DebugTap(TESR_AvgLumaBuffer, float2(0.5f, 0.5f)).r;

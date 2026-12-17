@@ -68,12 +68,12 @@ every frame ("Reflections RT (exchange)" 0.7-1.1 ms, beside the main "RT exchang
   and keeping `ToLast(pVirt)` camera-only while applying `ObjectMotion` only to surface reprojection `uvSurf`.
 
 ## Pipeline consolidation & physical shading parity (2026-11-19)
-- **Single reflection pipeline for wet surfaces & puddles**: `WetnessReflections` stands down whenever `Reflections` renders; `Reflections`
-  drives wet-film gloss/roughness from `WetnessEffects` (`TESR_MaterialBuffer` + `OpenAbove` fallback) and subtracts the forward
-  `WetSkyReflection` cleanly under both `SkylightingMode = 0` (`TESR_SkyIrradianceObjects[9]` SH) and `SkylightingMode = 1` (directional
-  sky). `WetWorld::ReflectionsOwnPuddles` remains active across falling rain, drying puddles (`Data.z > 0`), and `Persistent` cover-map
-  puddles, feeding drying puddle wetness into `Reflections` so puddles never snap back to `WetWorld`'s 8-step SSR when rain stops.
-  (`WetnessReflections` retains standalone `SkylightingMode = 0` & `1` support when `Reflections` is explicitly disabled.)
+- **Wet surfaces (2026-11-28, native D3D9 fork)**: the Weather & water menu and its effects (Wetness Effects with its wet reflections,
+  Puddles, Wet World and its cover map) were removed. The rain's wetness here is `RainState::Rain()`, outdoors the stronger of it and
+  `RainState::Puddles()` (core/RainState.h; the same amounts Wet World's `ReflectionsOwnPuddles` gave). `TESR_ReflectionsWetFx` is always 0
+  (the wet film, its sky subtraction and the puddle field are gone from Reflections.fx.hlsl; with it 0 they did nothing before either);
+  `TESR_ReflectionsWetFx2.z` still says the albedo buffer is bound for the composite. The Vulkan uniforms keep their layout (the .spv):
+  `puddle`, `puddle2` and `wetFx` are zero. Correct: with Reflections on, wet ground in and after rain as before; without rain, unchanged.
 - **`RtShadeHit` & `MetalBounce` parity**: `RtShadeHit` uses pure analytic ambient (`sunAmbient * LinearScales.y` + `SkyElevationLerp *
   LinearScales.z`) plus bounce-only light-grid irradiance (`GridBounceIrradianceAt`, without `EnvAlong` double-counting sun/lamps), CPU
   gamma-decoded `sunColor * LinearScales.x`, and `RtReflLamps` gamma/scale matching `ManyLamps`. `MetalBounce` packs `h2.normal` +

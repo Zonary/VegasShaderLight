@@ -27,10 +27,7 @@ namespace {
 	const char* const kTextures[] = {
 		"Effects\\bluenoise256.dds",
 		"Effects\\CloudDetail.dds", "Effects\\CloudShape.dds", "Effects\\CloudWeather.dds", "Effects\\noise.dds", "Effects\\NoiseVolume.dds",
-		"Effects\\SMAA_AreaTex.dds", "Effects\\SMAA_SearchTex.dds", "Effects\\Snownoise256.dds", "Effects\\water_NRM_lens.dds",
-		"Precipitations\\puddles.dds", "Precipitations\\ripples.dds", "Precipitations\\snow.dds", "Precipitations\\snow_NRM.dds",
-		"Precipitations\\splash.dds", "Precipitations\\splash_n.dds", "Precipitations\\water-streaks_n.dds",
-		"Water\\caust_001.dds", "Water\\watercalm_NRM.dds", "Water\\water_d.dds", "Water\\water_NRM.dds", "Water\\water_NRM_LOD.dds" };
+		"Effects\\SMAA_AreaTex.dds", "Effects\\SMAA_SearchTex.dds" };	// (2026-11-28: the weather and water textures went with their menu)
 
 	// Plugin names that point at a weather or lighting mod (they change the sky and light colours the effects start from)
 	const char* const kWeatherWords[] = { "weather", "skies", "climate", "hdr", "lighting", "enb" };
@@ -257,7 +254,7 @@ void InstallCheck::OnPluginLoad(unsigned nvseVersion, unsigned gameVersion) {
 		sprintf_s(title, "%zu of the mod's textures missing: ", missing.size());
 		Add(Level::Problem, files, title + list,
 			"Copy the Textures folder from the Vegas Shaders zip into your game's Data folder (or reinstall with your mod manager). "
-			"Missing ones leave rain, snow, water, clouds or noise patterns blank or wrong.");
+			"Missing ones leave clouds, anti-aliasing or noise patterns blank or wrong.");
 	}
 
 	if (_stricmp(Paths::ModuleDir().c_str(), plugins.c_str()))

@@ -7,7 +7,7 @@
 //   a   1 = written by a template, 2 = by an actor's (bone-skinned draws: SKIN, or the skin template; 2026-10-28: snow keeps off actors)
 //       (0 = cleared, or a variant with no smooth normal)
 // The target is bound only inside that list and only for those templates' opaque draws (anything else masks it off, COLORWRITEENABLE3);
-// anywhere else COLOR3 is discarded. Compiled in only with [Shaders.SnowAccumulation.Main] CapturedNormals on at startup
+// anywhere else COLOR3 is discarded. Compiled in only with [Main.Main.Quality] CapturedNormals on at startup
 // (CAPTURED_NORMALS_ON, ShaderRecord::BuildDefines): off, the templates are exactly as before. Needs Includes/Shadow.hlsl first.
 #ifndef NVR_CAPTURED_NORMALS_HLSL
 #define NVR_CAPTURED_NORMALS_HLSL

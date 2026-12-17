@@ -25,7 +25,7 @@ public:
 	static const UInt32 AccumulateScene = 0x00B6BEE0, RenderScene = 0x00B6C0D0;
 	static const UInt32 CreateRenderedTexture = 0x00B6B610;	// BSTextureManager
 	// water, forms, tools
-	static const UInt32 GetWaterHeightLOD = 0x0045CD80, IsWaterNodeVisible = 0x004E62E0, LoadForm = 0x004601D0;
+	static const UInt32 IsWaterNodeVisible = 0x004E62E0, LoadForm = 0x004601D0;
 	static const UInt32 ShowDetectorWindow = 0x004D61B0, UpdateFlyCam = 0x0094A8C0;
 };
 

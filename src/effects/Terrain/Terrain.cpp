@@ -254,11 +254,7 @@ float TerrainShaders::CurrentSkylightSaturation() const {
 
 void TerrainShaders::UpdateConstants() {
 	// the stronger of the rain animator and the puddle animator drives the dry-to-wet blend
-	// UNOFFICIAL 2026-11-12 RainStateGuard ([Shaders.WetWorld.Main] RainStateGuard, core/RainState.h): the same max(rain, puddles), from
-	// the one rain state: 0-1, this frame's, and following the weather whether WetWorld and Precipitations are on or off. It was read
-	// from WetWorld's constants, which nothing updates while that effect is off, and whose puddle amount went to 1 for good when a
-	// rain ended (Increase / Decrease 0): every [Shaders.Terrain.Main] value stayed replaced by the Rain group's. With the guard off
-	// this is the old expression.
+	// (core/RainState.h: the one rain state, 0-1, following the weather)
 	const float rainFactor = RainState::Factor();
 
 	// UNOFFICIAL 2026-10-27 (NVR DXVK 1.7-displace, core\DxvkCompute.h): the land's tessellation displacement settings, once a frame.

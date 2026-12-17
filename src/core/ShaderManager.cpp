@@ -25,7 +25,6 @@
 #include "BackDepth.h"	// UNOFFICIAL 2026-10-31 BackDepth (ROOT-ASSUMPTIONS-PLAN B3)
 #include "EffectPrecompile.h"	// UNOFFICIAL 2026-10-28 the effects compiled in parallel at startup
 #include "EffectSelfTest.h"
-#include "../effects/CoverMap/CoverMap.h"	// UNOFFICIAL 2026-10-27 Persistent wetness and snow
 #include "Upscaler.h"	// UNOFFICIAL 2026-10-30 DLSS Ray Reconstruction (RayReconstructionFrameBegin)
 #include "EffectChain.h"	// UNOFFICIAL 2026-11-02 the post-process chain as step tables
 #include "ScopeOverlay.h"	// UNOFFICIAL 2026-11-12 [Main.Main.Scope] (its settings, read below)
@@ -63,8 +62,6 @@ void ShaderManager::Initialize() {
 	sm->FrameVertex = NULL;
 	sm->EffectReloadQueued = false;
 
-	memset(sm->WaterVertexShaders, NULL, sizeof(WaterVertexShaders));
-	memset(sm->WaterPixelShaders, NULL, sizeof(WaterPixelShaders));
 
 	sm->CreateFrameVertex(TheRenderManager->width, TheRenderManager->height, &sm->FrameVertex);
 
@@ -115,19 +112,10 @@ void ShaderManager::Initialize() {
 	EnrollEffect<LowHFEffect>(sm, sm->Effects.LowHF);
 	EnrollEffect<MotionBlurEffect>(sm, sm->Effects.MotionBlur);
 	EnrollEffect<NormalsEffect>(sm, sm->Effects.Normals);
-	EnrollEffect<RainEffect>(sm, sm->Effects.Rain);
 	EnrollEffect<SharpeningEffect>(sm, sm->Effects.Sharpening);
 	EnrollEffect<BounceLightEffect>(sm, sm->Effects.BounceLight);
 	EnrollEffect<SpecularEffect>(sm, sm->Effects.Specular);
-	EnrollEffect<SnowEffect>(sm, sm->Effects.Snow);
-	// UNOFFICIAL 2026-10-27 Persistent wetness and snow (CoverMap.h): the cover map WetWorld and SnowAccumulation read when their
-	// Persistent setting is on. No settings section of its own: always on when its file loads, does nothing while both are off.
-	EnrollEffect<CoverMapEffect>(sm, TheCoverMap);
-	EnrollEffect<SnowAccumulationEffect>(sm, sm->Effects.SnowAccumulation);
-	EnrollEffect<UnderwaterEffect>(sm, sm->Effects.Underwater);
 	EnrollEffect<VolumetricFogEffect>(sm, sm->Effects.VolumetricFog);
-	EnrollEffect<WaterLensEffect>(sm, sm->Effects.WaterLens);
-	EnrollEffect<WetWorldEffect>(sm, sm->Effects.WetWorld);
 	EnrollEffect<HeatHazeEffect>(sm, sm->Effects.HeatHaze);
 	EnrollEffect<SandstormEffect>(sm, sm->Effects.Sandstorm);
 	EnrollEffect<VolumetricLightEffect>(sm, sm->Effects.VolumetricLight);
@@ -138,8 +126,6 @@ void ShaderManager::Initialize() {
 	EnrollEffect<SkyDitherEffect>(sm, sm->Effects.SkyDither);
 	EnrollEffect<BodycamEffect>(sm, sm->Effects.Bodycam);
 	EnrollEffect<ReflectionsEffect>(sm, sm->Effects.Reflections);
-	EnrollEffect<WetnessReflectionsEffect>(sm, sm->Effects.WetnessReflections);	// UNOFFICIAL 2026-11-04 Wetness Effects
-	EnrollEffect<HudRaindropsEffect>(sm, sm->Effects.HudRaindrops);
 	EnrollEffect<VolumetricCloudsEffect>(sm, sm->Effects.VolumetricClouds);
 	EnrollEffect<DitherBusterEffect>(sm, sm->Effects.DitherBuster);
 	EnrollEffect<SMAAEffect>(sm, sm->Effects.SMAA);
@@ -157,13 +143,10 @@ void ShaderManager::Initialize() {
 	EnrollCollection<TonemappingShaders>(sm, sm->Shaders.Tonemapping);
 	EnrollCollection<POMShaders>(sm, sm->Shaders.POM);
 	EnrollCollection<PBRShaders>(sm, sm->Shaders.PBR);
-	EnrollCollection<WaterShaders>(sm, sm->Shaders.Water);
 	EnrollCollection<SkyShaders>(sm, sm->Shaders.Sky);
 	EnrollCollection<SkinShaders>(sm, sm->Shaders.Skin);
 	EnrollCollection<GrassShaders>(sm, sm->Shaders.Grass);
 	EnrollCollection<TerrainShaders>(sm, sm->Shaders.Terrain);
-	EnrollCollection<WetnessEffectsShaders>(sm, sm->Shaders.Wetness);	// UNOFFICIAL 2026-11-04 Wetness Effects
-	EnrollCollection<PuddlesShaders>(sm, sm->Shaders.Puddles);	// 2026-11-08 Puddles
 	LoadEarlyShaders(sm);	// UNOFFICIAL 2026-10-27: shaders the game made while the sets above did not exist yet
 
 	// setup map of constant names: the bindings are inserted in this order, the terrain erosion's own after the first block
@@ -226,6 +209,11 @@ void ShaderManager::Initialize() {
 	};
 	for (const ConstantBinding& binding : secondBlock) sm->RegisterConstant(binding.Name, binding.Value);
 
+	// (2026-11-28, native D3D9 fork) TESR_WaterSettings was the water family's (x the water height at the player, z 1 underwater); the
+	// family went with the Weather & water menu. Its readers (the fog, the clouds, Specular, Reflections, AmbientLight) test x and z
+	// only, and with the family off it was never filled: zero, as it is now.
+	static D3DXVECTOR4 noWaterSettings(0.0f, 0.0f, 0.0f, 0.0f);
+	sm->RegisterConstant("TESR_WaterSettings", &noWaterSettings);
 	sm->RegisterConstant("TESR_DeferredDepthFrame", DeferredDepth::Frame);	// UNOFFICIAL 2026-11-14 DeferredDepth (Includes/DeferredDepth.hlsl)
 	sm->InitializeConstants();
 	DeferredDepth::LoadShaders();	// UNOFFICIAL 2026-11-14 DeferredDepth: its linear pass and the probe, at startup (nothing when off)
@@ -490,7 +478,7 @@ void ShaderManager::RegisterConstant(const char* constantName, D3DXVECTOR4* valu
 // Everything is saved first and put back as it was by EndExtraCamera (plain copies: the main frame's values are bit-identical). The
 // caller forces the next shader bind to upload again after each call (Render.cpp ForcePixelConstants / ForceVertexConstants): the
 // uploads pass ConstantFilter like any other, which compares them with what the device holds, so nothing stale is skipped.
-// Not handled (they stay the main camera's; small or unused in a scope's picture): TESR_WetnessCamera, TESR_DustOrigin and the
+// Not handled (they stay the main camera's; small or unused in a scope's picture): TESR_DustOrigin and the
 // clouds' shadow origin (patterns anchored to the world, off by the distance between the two cameras), TESR_DepthConstants and
 // every screen-space buffer a shader reads by pixel position (soft particles' depth, terrain blending, the reflection buffer).
 namespace {
@@ -566,7 +554,6 @@ void ShaderManager::EndExtraCamera() {
 
 void ShaderManager::InitializeConstants() {
 	ShaderConst.pWeather = nullptr;	// no weather seen yet
-	if (Effects.WaterLens) Effects.WaterLens->Reset();	// UNOFFICIAL 2026-11-20: clear WaterLens state on save load / init
 
 	// x, y: one pixel in uv; z: the aspect ratio; w: kept for the field of view (0 until set).
 	const float w = (float)TheRenderManager->width, h = (float)TheRenderManager->height;
@@ -738,11 +725,6 @@ void ShaderManager::UpdateConstants() {
 	GameState.isUnderwater = theSky->GetIsUnderWater();
 	GameState.isRainy = weatherIs(TESWeather::WeatherType::kType_Rainy);
 	GameState.isSnow = weatherIs(TESWeather::WeatherType::kType_Snow);
-	// UNOFFICIAL 2026-10-19: [Shaders.Snow.Main] ForceSnow -- the snow effects act as if it snowed (no snow weathers in the game or
-	// most load orders, so macintroll's snow shaders could not be seen otherwise)
-	if (!GameState.isSnow && TheSettingManager->GetSettingI("Shaders.Snow.Main", "ForceSnow")) { GameState.isSnow = true; GameState.isRainy = false; }
-	// UNOFFICIAL 2026-10-25: [Shaders.Precipitations.Main] ForceRain, the same for rain (FalloutNV.esm has no rainy weather at all)
-	else if (!GameState.isRainy && TheSettingManager->GetSettingI("Shaders.Precipitations.Main", "ForceRain")) GameState.isRainy = true;
 	GameState.isCloudy = weatherIs(TESWeather::WeatherType::kType_Cloudy);
 
 	// the hour of the day, kept under 24, and the four sun-phase edges the sky reports
@@ -1029,10 +1011,6 @@ void ShaderManager::UpdateConstants() {
 	// loaded), there is no storm, and they sway exactly as the game's.
 	if (!Effects.Sandstorm->Enabled || !Effects.Sandstorm->Effect) Effects.Sandstorm->ClearWind();
 
-	// Constants other effects borrow while their owner is off: the underwater effect reads the water family's.
-	WaterShaders* const water = Shaders.Water;
-	if (Effects.Underwater->Enabled && !water->Enabled) water->UpdateConstants();
-
 	TheSettingManager->SettingsChanged = false;	// handled for this frame
 	updateClock.LogTime("ShaderManager::UpdateConstants");
 }
@@ -1052,7 +1030,6 @@ static bool ShaderNameBegins(const char* name, const char* prefix, size_t length
 ShaderCollection* ShaderManager::GetShaderCollection(const char* shaderName) {
 
 	// First match wins, so the order of these tests decides which collection a shader belongs to.
-	if (ShaderNameBegins(shaderName, "WATER", 5)) return Shaders.Water;
 	if (ShaderNameBegins(shaderName, "GRASS", 5)) return Shaders.Grass;
 	if (ShaderNameBegins(shaderName, "ISHDR", 5) || ShaderNameBegins(shaderName, "HDR", 3)) return Shaders.Tonemapping; // tonemapping shaders have different names between New vegas and Oblivion
 	if (ShaderNameBegins(shaderName, "PAR", 3)) return Shaders.POM;
@@ -1165,7 +1142,7 @@ void ShaderManager::ReloadShaders() {
 static void ShaderFallbackAfterLoad(ShaderManager* manager) {
 	if (!ShaderFallback::Reload && !ShaderFallback::Mask[ShaderFallback::Land]) return;
 	// The C++ side follows what the land shaders hold: no depth copy and no shadow drop for a blend that is not compiled in
-	// (TerrainShaders::UpdateSettings keeps it so afterwards; Wetness Effects: WetnessEffectsShaders::UpdateConstants).
+	// (TerrainShaders::UpdateSettings keeps it so afterwards).
 	if (manager->Shaders.Terrain && ShaderFallback::Dropped(ShaderFallback::TerrainBlend, ShaderFallback::Land))
 		manager->Shaders.Terrain->BlendingSettings.Enabled = false;
 	static bool busy = false;
@@ -1239,31 +1216,6 @@ bool ShaderManager::LoadShader(NiD3DVertexShader* Shader) {
 }
 
 
-// 2026-11-12 (Puddles room): a "failed last time" note in the shader cache (a fallback copy newer than the full one) counts only while
-// it is also newer than the sources it was built from (the template and the include named): after a shader change the full version
-// is tried again. (A stale dry copy kept 20 land records dry after their water layer was made to fit.)
-static bool FallbackNewerThanSources(const FILETIME& t, const char* templateName, const char* include) {
-	const std::string dir = std::string(ShadersPath);
-	const std::string sources[2] = { dir + (templateName ? templateName : "") + ".hlsl", dir + include };
-	for (const std::string& src : sources) {
-		WIN32_FILE_ATTRIBUTE_DATA a = {};
-		if (GetFileAttributesExA(src.c_str(), GetFileExInfoStandard, &a) && CompareFileTime(&t, &a.ftLastWriteTime) <= 0) return false;
-	}
-	return true;
-}
-
-// 2026-11-12: a fallback copy used after the fuller version failed is often loaded from the cache unchanged, so its file time stays old
-// (older than an edited source: FallbackNewerThanSources then says "try the full one again" at every start). Stamped now instead.
-static void TouchCacheCopy(const char* sub, const char* name) {
-	const std::string path = std::string(ShadersPath) + "Cache\\" + sub + name;
-	HANDLE f = CreateFileA(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (f == INVALID_HANDLE_VALUE) return;
-	FILETIME now;
-	GetSystemTimeAsFileTime(&now);
-	SetFileTime(f, NULL, NULL, &now);
-	CloseHandle(f);
-}
-
 /*
 * The pixel-shader version of the above.
 */
@@ -1284,45 +1236,9 @@ bool ShaderManager::LoadShader(NiD3DPixelShader* Shader) {
 
 	// generic, exterior, interior: each where its file exists
 	static const char* const variantFolders[3] = { NULL, "Exteriors\\", "Interiors\\" };
-	// 2026-11-12 Puddles (combined puddles + sun-GI test): with puddles AND the albedo buffer compiled in, SLS2027's main record ran out of
-	// temp registers in game (it fits offline) and did not load at all: its objects fell back to the game's shader. A main record that
-	// does not load with puddles compiled in is made again with the lean puddle path (PUDDLES_LEAN, Cache\PuddlesLean); its copy, newer than
-	// the full one and than the sources, says the full one failed last time (the failed compile is not cached): straight to it then.
-	static D3DXMACRO puddlesLean[3] = { { "PUDDLES_LEAN", "1" }, { "PUDDLES_NOMAP", "1" }, { NULL, NULL } };	// (map mode: the in-shader lean path for this record)
-	const bool puddlesIn = TheSettingManager->GetSettingI("Shaders.Puddles.Status", "Enabled") && TheSettingManager->GetSettingI("Shaders.WetnessEffects.Status", "Enabled");
-	bool leanFirst = false;
-	if (puddlesIn) {
-		const std::string cache = std::string(ShadersPath) + "Cache\\";
-		WIN32_FILE_ATTRIBUTE_DATA lean = {}, full = {};
-		const bool hasLean = GetFileAttributesExA((cache + "PuddlesLean\\" + pixel->Name).c_str(), GetFileExInfoStandard, &lean) != 0;
-		const bool hasFull = GetFileAttributesExA((cache + pixel->Name).c_str(), GetFileExInfoStandard, &full) != 0;
-		leanFirst = hasLean && (!hasFull || CompareFileTime(&lean.ftLastWriteTime, &full.ftLastWriteTime) > 0) &&
-			FallbackNewerThanSources(lean.ftLastWriteTime, tmpl.Name, "Includes\\Wetness.hlsl");
-	}
 	for (int variant = ShaderRecordType::Default; variant <= ShaderRecordType::Interior; variant++)
-		pixel->ShaderProg[variant] = variant == ShaderRecordType::Default && leanFirst ? nullptr :
-			(ShaderRecordPixel*)ShaderRecord::LoadShader(pixel->Name, variantFolders[variant], tmpl);
-	if (!pixel->ShaderProg[ShaderRecordType::Default] && puddlesIn) {
-		pixel->ShaderProg[ShaderRecordType::Default] = (ShaderRecordPixel*)ShaderRecord::LoadShader(pixel->Name, NULL, tmpl, "PuddlesLean\\", puddlesLean);
-		if (pixel->ShaderProg[ShaderRecordType::Default]) {
-			if (!leanFirst) TouchCacheCopy("PuddlesLean\\", pixel->Name);
-			Logger::Log("UNOFFICIAL Puddles: %s's main record did not fit with the full puddles: made with the lean path (PUDDLES_LEAN).", pixel->Name);
-		}
-	}
-	{	// UNOFFICIAL 2026-11-14 full deferred renderer phase 0 (mode 2's lighting-free records)
-		// (2026-11-18 DeferredStandalone) with no forward record and puddles in, the lean copy newer than the full one and the sources says the
-		// full one failed last time (as the forward record's leanFirst above): straight to it, and its copy stamped when it was made again
-		bool lightFreeLeanFirst = false;
-		if (puddlesIn && !HasAnyRecord(pixel)) {
-			const std::string cache = std::string(ShadersPath) + "Cache\\";
-			WIN32_FILE_ATTRIBUTE_DATA lean = {}, full = {};
-			const bool hasLean = GetFileAttributesExA((cache + LightFreeRecords::kLeanCache + pixel->Name).c_str(), GetFileExInfoStandard, &lean) != 0;
-			const bool hasFull = GetFileAttributesExA((cache + LightFreeRecords::kCache + pixel->Name).c_str(), GetFileExInfoStandard, &full) != 0;
-			lightFreeLeanFirst = hasLean && (!hasFull || CompareFileTime(&lean.ftLastWriteTime, &full.ftLastWriteTime) > 0) &&
-				FallbackNewerThanSources(lean.ftLastWriteTime, tmpl.Name, "Includes\\Wetness.hlsl");
-		}
-		if (LightFreeRecords::Load(pixel, pixel->Name, tmpl, lightFreeLeanFirst) && !lightFreeLeanFirst) TouchCacheCopy(LightFreeRecords::kLeanCache, pixel->Name);
-	}
+		pixel->ShaderProg[variant] = (ShaderRecordPixel*)ShaderRecord::LoadShader(pixel->Name, variantFolders[variant], tmpl);
+	LightFreeRecords::Load(pixel, pixel->Name, tmpl);	// UNOFFICIAL 2026-11-14 full deferred renderer phase 0 (mode 2's lighting-free records)
 	// (2026-11-15) the lamp pass may be compiled at the first record, before any Interior record handed DeferredLamps its lamp shape: take it here
 	if (DeferredRenderer::On() && !DeferredLamps::LampFalloffOverride) DeferredLamps::LampFalloffOverride = PBRShaders::LampFalloffInteriorDefine();
 	DeferredRenderer::Load(pixel, pixel->Name, tmpl);	// UNOFFICIAL 2026-11-14 full deferred renderer phase 2 ([Main.Main.Quality] DeferredRenderer; off: nothing)
@@ -1415,23 +1331,18 @@ void ShaderManager::RenderEffectToRT(IDirect3DSurface9* renderTarget, EffectReco
 // size after its upscale. In a rect frame (RenderRect::On) both draw into the rect (EffectRecord / ApplyViewport).
 bool ShaderManager::PostTonemapNeedsNormals() {
 	auto renders = [](EffectRecord* e) { return e && e->Enabled && e->Effect && e->ShouldRender(); };
-	if (renders(Effects.Debug)) return true;
-	if (renders(Effects.Snow) && Effects.Snow->Technique() == 2) return true;
-	return false;
+	return renders(Effects.Debug);
 }
 
 bool ShaderManager::PostTonemapNeedsViewModelDepth() {
-	auto renders = [](EffectRecord* e) { return e && e->Enabled && e->Effect && e->ShouldRender(); };
-	if (renders(Effects.Snow) && Effects.Snow->Technique() == 2) return true;
-	return false;
+	return false;	// (2026-11-28, native D3D9 fork: its only reader, the world-space snow, was removed)
 }
 
 bool ShaderManager::PostUpscaleNeedsDepth(bool beforeLuma) {
 	if (beforeLuma && avglumaRequired) return true;
 	if (PostTonemapNeedsNormals() || PostTonemapNeedsViewModelDepth()) return true;
 	auto renders = [](EffectRecord* e) { return e && e->Enabled && e->Effect && e->ShouldRender(); };
-	if (renders(Effects.Rain) || renders(Effects.Snow) ||
-		renders(Effects.HeatHaze) || renders(Effects.DepthOfField) ||
+	if (renders(Effects.HeatHaze) || renders(Effects.DepthOfField) ||
 		renders(Effects.Bodycam))
 		return true;
 	if (renders(Effects.Sharpening) && Effects.Sharpening->Constants.Data.z > 0.0f) return true;

@@ -104,8 +104,7 @@ Keys present only in [Shaders.Bloom.Main] (read for all times of day):
 - LinearLight (bool, default false; UNOFFICIAL): the chain blurs linear light instead of display-encoded values.
 - AntiFlicker (bool, default false; UNOFFICIAL): the first downsample weighs each of its five boxes by 1 / (1 + luma of the box).
 
-Settings that look similar but belong to other effects: [Shaders.Lens.*] BloomExponent (dirt lens) and
-[Shaders.Precipitations.Main] Bloom (rain strength).
+Settings that look similar but belong to other effects: [Shaders.Lens.*] BloomExponent (dirt lens).
 
 ## 5. Passes and outputs
 

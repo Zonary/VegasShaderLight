@@ -5,7 +5,6 @@
 //     smooth vertex normal and the skin's edge softness and reach: SHADOW_SKIN_SOFTNESS),
 //   - the lamps' shadows indoors from Includes/PointShadowForward.hlsl (INTERIOR_SHADOWS records),
 //   - the lamps' falloff from Includes/LampFalloff.hlsl, linear lighting from Includes/LinearLight.hlsl,
-//   - rain drops on the first-person arms (and, AllObjects, on anyone out in the rain) from Includes/HudRain.hlsl (Wetness Effects HudRaindrops),
 //   - and the screen-space skin blur's inputs (Effects/SkinScattering.fx.hlsl): COLOR1 / COLOR2 below.
 //
 // The engine's side, read off the vanilla shaders (shaderpackage010.sdp); only this has to match them:
@@ -272,10 +271,6 @@ VS_OUTPUT main(VS_INPUT vin) {
 #define POINT_SHADOW_SCALAR
 #include "includes/PointShadowForward.hlsl"
 // Rain on the first-person arms (Wet World HudDrops), compiled in only when on at startup.
-#if defined(HUD_RAIN_ON) && HUD_RAIN_ON
-    #define HUD_RAIN 1
-#endif
-#include "includes/HudRain.hlsl"
 
 // The draw's light index of lamp 0-3 (literal numbers: PointShadowForward.hlsl pastes them into names).
 #ifdef DIFFUSE	// extra-lamp pass
@@ -435,9 +430,7 @@ struct PS_OUTPUT {	// render targets
 PS_OUTPUT main(PS_INPUT pin) {
     const float3 worldPos = pin.worldPos.xyz;
 
-    // Rain on the first-person arms (Includes/HudRain.hlsl): the textures are read under the drops.
-    HudRain(pin.uv.xy, worldPos, true);
-    const float2 uv = HudRainUV(pin.uv.xy);
+    const float2 uv = pin.uv.xy;
 
     // --- the lamps' shadows first, while little else is held (nothing without INTERIOR_SHADOWS; nothing in a deferred record: its lamps are DeferredLamps')
     #if INTERIOR_SHADOWS && POINTS > 0 && !SKIN_DEFERRED
@@ -466,7 +459,7 @@ PS_OUTPUT main(PS_INPUT pin) {
         float4 texColor = 1.0f;
         const float3 adAlbedo = 1.0f;   // no texture to divide by
     #elif defined(ONLY_LIGHT)	// light-only pass
-        float4 texColor = HUD_RAIN_TEX(BaseMap, pin.uv.xy);
+        float4 texColor = tex2D(BaseMap, pin.uv.xy);
         // What the engine multiplies this pass by afterwards: the base texture, or on faces the FaceGen blend its texture
         // pass applies, the same as the full pass's (the maps are bound on faces only; derivatives taken out here: none are
         // allowed inside the branch).
@@ -477,28 +470,24 @@ PS_OUTPUT main(PS_INPUT pin) {
             adAlbedo = 2.0f * ((expand(tex2Dgrad(FaceGenMap0, uv, uvDx, uvDy).rgb) + texColor.rgb) * (2.0f * tex2Dgrad(FaceGenMap1, uv, uvDx, uvDy).rgb));
         texColor.rgb = 1.0f;
     #else
-        const float4 baseTexture = HUD_RAIN_TEX(BaseMap, pin.uv.xy);
+        const float4 baseTexture = tex2D(BaseMap, pin.uv.xy);
         clip(AmbientColor.a >= 1 ? 0 : (baseTexture.a - Toggles.w));
 
-        const float3 faceGenVar = HUD_RAIN_TEX(FaceGenMap0, pin.uv.xy).rgb;
-        const float3 faceGenBlend = HUD_RAIN_TEX(FaceGenMap1, pin.uv.xy).rgb;
+        const float3 faceGenVar = tex2D(FaceGenMap0, pin.uv.xy).rgb;
+        const float3 faceGenBlend = tex2D(FaceGenMap1, pin.uv.xy).rgb;
         float4 texColor = float4(2.0f * ((expand(faceGenVar) + baseTexture.rgb) * (2.0f * faceGenBlend)), baseTexture.a);
         texColor.rgb = Toggles.x <= 0.0f ? texColor.rgb : texColor.rgb * pin.color.rgb;
         const float3 adAlbedo = 1.0f;
     #endif
 
     // --- normals: tangent space for the direct light, world for the sky
-    const float4 normalTexel = HUD_RAIN_TEX(NormalMap, pin.uv.xy);
-    const float3 N = HudRainNormal(normalize(expand(normalTexel.xyz)));
+    const float4 normalTexel = tex2D(NormalMap, pin.uv.xy);
+    const float3 N = normalize(expand(normalTexel.xyz));
     const float3 Nsoft = normalize(expand(tex2Dbias(NormalMap, float4(uv, 0.0f, SKIN_SOFT_NORMAL_BIAS)).xyz));
     const float3 V = normalize(float3(pin.binormal.w, pin.normal.w, pin.worldPos.w));
 
     SkinSetup(N, pin.normal.xyz, worldPos, normalTexel.a, NVR_SkinDraw.x);
-    skinRoughness = HudRainRoughness(skinRoughness);   // wet: smooth, and shining at least as a full mask would
-    #if HUD_RAIN
-        skinSpecScale = lerp(skinSpecScale, max(skinSpecScale, 1.0f), hudRainGloss);
-    #endif
-    const float3 albedo = LinColor(HudRainAlbedo(texColor.rgb));   // darker under the rain drops
+    const float3 albedo = LinColor(texColor.rgb);
 
     // --- the sun's shadow (top level: derivatives), and vanilla's projected actor shadow (not in a lighting-free record: DeferredSun's)
     #if !defined(DIFFUSE) && SKIN_DEFERRED != 2
@@ -634,7 +623,7 @@ PS_OUTPUT main(PS_INPUT pin) {
             const float skinKeep = 1.0f;	// (the AD family: no fog in this pass)
         #endif
         #ifdef ONLY_LIGHT
-            const float3 gbAlbedo = LinColor(HudRainAlbedo(adAlbedo));	// (AD: what the game's TEXTURE pass multiplies in; this pass's albedo is 1)
+            const float3 gbAlbedo = LinColor(adAlbedo);	// (AD: what the game's TEXTURE pass multiplies in; this pass's albedo is 1)
         #else
             const float3 gbAlbedo = albedo;
         #endif

@@ -228,7 +228,7 @@ int EffectRecord::BuildMacros(D3DXMACRO* EffectMacros) {
 	if (ReflMaterial::AddCompiledIn()) define("REFL_ADD_ON", "1");	// UNOFFICIAL 2026-10-21 ReflectAdd (Reflections.fx.hlsl), likewise
 	if (ReflMaterial::OccCompiledIn()) define("REFL_SPECOCC_ON", "1");	// UNOFFICIAL 2026-10-21 SpecularOcclusion (Reflections.fx.hlsl), likewise
 	// UNOFFICIAL 2026-11-14 GBufferV2 (core/CapturedNormals.h; the MaterialBuffer's layout v2): the effects that read TESR_MaterialBuffer
-	// (WetWorld, BloodFlow's surface) read it the v2 way. Only when on at startup: off, the preprocessed sources are exactly as before.
+	// read it the v2 way (WetWorld and BloodFlow's surface did; both removed). Only when on at startup: off, the preprocessed sources are exactly as before.
 	if (CapturedNormals::V2CompiledIn()) define("GBUFFER_V2", "1");
 
 	EffectMacros[count] = { nullptr, nullptr };	// terminator, not counted

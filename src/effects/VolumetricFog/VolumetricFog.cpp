@@ -59,11 +59,11 @@ IDirect3DTexture9* VolumetricFogEffect::SunFarFor(bool shadow) {
 }
 
 void VolumetricFogEffect::UpdateConstants() {
-	// live weather-driven sky-filter disable, smoothly animated the same way RainEffect
+	// live weather-driven sky-filter disable, smoothly animated the same way the rain was (core/RainState.h)
 	// animates rain onset/offset (Animator started once on the true/false edge, sampled every frame).
 	// Animator's clock runs in GAME HOURS, not real seconds (Animator.cpp derives currenttime from
 	// GameDaysPassed) -- 0.1f here is a few game-minutes, a few real seconds at typical time scale,
-	// matching the same order of magnitude RainEffect uses (0.05f/0.07f) rather than the ~6-real-minute
+	// matching the same order of magnitude the rain uses (0.05f/0.07f) rather than the ~6-real-minute
 	// transition an unadjusted "3.0f meaning 3 seconds" mistake would have produced.
 	const auto& game = TheShaderManager->GameState;
 	const bool weatherHidesFilter = (game.isRainy && rainyDisablesSkyFilter) || (game.isCloudy && cloudyDisablesSkyFilter);

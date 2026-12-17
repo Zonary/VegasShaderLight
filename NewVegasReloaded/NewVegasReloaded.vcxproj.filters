@@ -115,9 +115,6 @@
     <ClInclude Include="..\src\effects\POM\POM.h">
       <Filter>Effects</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\effects\Precipitations\Rain.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
     <ClInclude Include="..\src\effects\Grass\GpuGrass.h">
       <Filter>Effects</Filter>
     </ClInclude>
@@ -157,12 +154,6 @@
     <ClInclude Include="..\src\effects\Sky\Sky.h">
       <Filter>Effects</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\effects\Snow\Snow.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\SnowAccumulation\SnowAccumulation.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
     <ClInclude Include="..\src\effects\Specular\Specular.h">
       <Filter>Effects</Filter>
     </ClInclude>
@@ -172,22 +163,7 @@
     <ClInclude Include="..\src\effects\Tonemapping\Tonemapping.h">
       <Filter>Effects</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\effects\Underwater\Underwater.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
     <ClInclude Include="..\src\effects\VolumetricFog\VolumetricFog.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\Water\Water.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\WaterLens\WaterLens.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\WetWorld\WetWorld.h">
-      <Filter>Effects</Filter>
-    </ClInclude>
-    <ClInclude Include="..\src\effects\CoverMap\CoverMap.h">
       <Filter>Effects</Filter>
     </ClInclude>
     <ClInclude Include="..\src\base\Logger.h">
@@ -453,9 +429,6 @@
     <ClCompile Include="..\src\effects\POM\POM.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\effects\Precipitations\Rain.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
     <ClCompile Include="..\src\effects\Grass\GpuGrass.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
@@ -495,12 +468,6 @@
     <ClCompile Include="..\src\effects\Sky\Sky.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\effects\Snow\Snow.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\SnowAccumulation\SnowAccumulation.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
     <ClCompile Include="..\src\effects\Specular\Specular.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
@@ -511,18 +478,6 @@
       <Filter>Effects</Filter>
     </ClCompile>
     <ClCompile Include="..\src\effects\VolumetricFog\VolumetricFog.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\Water\Water.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\WaterLens\WaterLens.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\WetWorld\WetWorld.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\CoverMap\CoverMap.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
     <ClCompile Include="..\src\base\Logger.cpp">
@@ -643,9 +598,6 @@
       <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="..\src\effects\Grass\Grass.cpp">
-      <Filter>Effects</Filter>
-    </ClCompile>
-    <ClCompile Include="..\src\effects\Underwater\Underwater.cpp">
       <Filter>Effects</Filter>
     </ClCompile>
     <ClCompile Include="..\src\NewVegas\nvse\GameNi.cpp">

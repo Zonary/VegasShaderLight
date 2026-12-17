@@ -106,8 +106,8 @@ public:
 		if (!name) return false;
 		static const char* const kEligible[] = {
 			"BloomLegacy", "Coloring", "LUT", "Cinema", "DepthOfField", "Debug", "GodRays",
-			"ImageAdjust", "Lens", "SunGlare", "LowHF", "MotionBlur", "Precipitations",
-			"Sharpening", "BounceLight", "Specular", "Snow", "WaterLens",
+			"ImageAdjust", "Lens", "SunGlare", "LowHF", "MotionBlur",
+			"Sharpening", "BounceLight", "Specular",
 			"HeatHaze", "Sandstorm", "VolumetricLight", "SkyDither", "Bodycam",
 			"DitherBuster", "SMAA", "FXAA", "DustMotes"
 		};

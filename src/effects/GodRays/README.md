@@ -263,8 +263,8 @@ Pipelines and files (C++ names = SPIR-V file names in src\hlsl\NewVegas\Compute,
   1/1000; storeAttenuation 0, 0, 1).
 - Reduction: one shader, one 8 x 8 step per draw. The point sampler is the one for the maximum read in the blur.
 - The skip, ray-size and reduction vectors are the same as the D3D9 technique's.
-- UnderwaterGodrays.frag / .spv, and the Underwater effect's own pipelines (effects/Underwater.cpp), are NOT used by GodRays. The
-  volumetric light, volumetric fog and volumetric smoke files are NOT used by GodRays.
+- The volumetric light, volumetric fog and volumetric smoke files are NOT used by GodRays. (The Underwater effect, whose
+  UnderwaterGodrays pass was easy to mistake for this one, was removed 2026-11-28 with the Weather & water menu.)
 
 Uniform block (set 2, binding 0, std140 "Constants"), 320 bytes, filled once per frame by the C++ (one uniform buffer per frame via the
 extension's uniform-buffer call), in this order:

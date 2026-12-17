@@ -39,7 +39,7 @@ struct ChainContext {
 	VolumetricFogEffect*	Fog = nullptr;				// CompositePlan (Effects.VolumetricFog) -> AmbientOcclusion, VolumetricLightGrid, VolumetricFog, VolumetricLight
 	bool					aoApplies = false;			// CompositePlan -> AmbientOcclusion, VolumetricFog
 	bool					composite = false;			// CompositePlan; AmbientOcclusion clears it when the AO cannot defer -> VolumetricFog
-	bool					specularRenders = false;	// SpecularBouncePlan -> WetFlashlightSpecularUnderwater
+	bool					specularRenders = false;	// SpecularBouncePlan -> Specular
 	bool					bounceIntoSpecular = false;	// SpecularBouncePlan -> BounceLight
 	bool					lightGrid = false;			// VolumetricLightGrid -> VolumetricFog, VolumetricLight
 

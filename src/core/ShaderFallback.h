@@ -8,7 +8,7 @@
 //
 // WHY. Native Direct3D 9 takes a shader model 3 shader only up to the driver's instruction slot cap (D3DCAPS9
 // MaxPixelShader30InstructionSlots; 4096 on the GTX 1070 and on every NVIDIA / AMD driver seen so far; DXVK has no such limit).
-// A tester's settings (Wetness Effects + Terrain Blending on) made 19 of the 28 land pixel shaders longer than that (4140 to 4971
+// A tester's settings (Wetness Effects, removed 2026-11-28, + Terrain Blending on) made 19 of the 28 land pixel shaders longer than that (4140 to 4971
 // slots). CreatePixelShader refused them, and the mod left those land pieces to the GAME's own shader, which knows none of the
 // [Shaders.Terrain.*] settings: ground that reacted to the menu next to ground that did not, with one "ERROR:" line per shader that
 // no tool counted. Reproduced without the game on the same GPU (d3dx9_43's compiler and a bare Direct3D 9 device from a script: the
@@ -28,22 +28,19 @@
 //
 // THE ORDER (slots saved on the 6-layer / 7-layer land shader with the tester's settings, runtime count; most saved per visible
 // loss first):
-//   1. Wetness Effects      -1422 / -676   visible only in and after rain, and Wet World's screen pass draws the wetness instead
+//   (Wetness Effects came first, -1422 / -676: removed 2026-11-28 with the Weather & water menu.)
 //   2. Terrain Macro         -160 / -162   a subtle tint over hundreds of metres
 //   3. Terrain Variation     -191 / -193   (2 layers; up to -439 at 7) the ground textures repeat again
 //   4. Terrain Blending      -533 / -508   objects meet the ground in a hard line again
 //   5. Contact Hardening     -492 / -493   on the ground only: its sun shadows keep one edge softness (objects keep theirs)
 // Nothing else on the land is worth a drop: CharacterShadowMap, SpecularFade, SmoothObjectNormals, LandAllLamps, SmithCorrelated 0
 // slots, ForwardCloudShadows 4, CapturedNormals 27, linear lighting 77 (a look change everywhere). Objects / parallax objects:
-// Wetness Effects, then Micro Shadow (a short generic list: no refusal of theirs is known that the lamp-shadow FIT levels do not
+// Micro Shadow (a short generic list: no refusal of theirs is known that the lamp-shadow FIT levels do not
 // already handle). Skin: nothing optional, so a refused skin shader is the game's, as before, but said loudly.
 //
 // CONSISTENCY. A feature is dropped for every template of the family (the land: TerrainTemplate, TerrainLODTemplate and
-// TerrainFadeTemplate, so near and far ground agree), and the members made before the drop are loaded again. Wetness Effects is
-// dropped for EVERY family and for the session: with it on, Wet World's screen pass does not draw (EffectChain.cpp), so land
-// without it next to objects with it would be dry ground under wet rocks. Its collection is switched off instead
-// (WetnessEffectsShaders::UpdateConstants: TESR_WetnessFlags.x 0, so shaders already built with it skip it, and the chain's
-// existing "Shaders.Wetness->Enabled" test lets Wet World draw). Terrain Blending's own switch follows too (Terrain.cpp).
+// TerrainFadeTemplate, so near and far ground agree), and the members made before the drop are loaded again. Terrain Blending's own
+// switch follows too (Terrain.cpp).
 //
 // MEMORY. The drops are written to <shaders>\Cache\ShaderFallback.txt with a key made of the settings' whole define list, the
 // device caps and this build. The next start reads it before the first shader is built, so nothing is compiled, refused and
@@ -52,7 +49,7 @@
 namespace ShaderFallback {
 
 	enum Family : unsigned { Other = 0, Land, Objects, Skin, FamilyCount };
-	enum Feature : unsigned { Wetness = 0, TerrainMacro, TerrainVariation, TerrainBlend, LandContactHardening, MicroShadow, FeatureCount };
+	enum Feature : unsigned { TerrainMacro = 0, TerrainVariation, TerrainBlend, LandContactHardening, MicroShadow, FeatureCount };
 
 	struct FeatureInfo {
 		const char* Section;	// the setting that asks for the feature (on at startup = compiled in)
@@ -63,7 +60,6 @@ namespace ShaderFallback {
 		const char* Loss;		// what is different without it
 	};
 	inline const FeatureInfo Features[FeatureCount] = {
-		{ "Shaders.WetnessEffects.Status", "Enabled", true, "Wetness Effects", "Wetness Effects", "off on every surface for this session; Wet World's screen pass draws the rain wetness instead" },
 		{ "Shaders.Terrain.Macro", "Enabled", false, "Terrain Macro", "Terrain Macro", "no large-scale colour variation on the ground" },
 		{ "Shaders.Terrain.Variation", "Enabled", false, "Terrain Variation", "Terrain Variation", "the ground textures repeat as they do without it" },
 		{ "Shaders.Terrain.Blending", "Enabled", false, "Terrain Blending", "Terrain Blending", "objects meet the ground in a hard line" },
@@ -74,10 +70,10 @@ namespace ShaderFallback {
 
 	// The removal order of a family (see THE ORDER); count 0: nothing optional.
 	inline const Feature* Order(Family family, int& count) {
-		static const Feature land[] = { Wetness, TerrainMacro, TerrainVariation, TerrainBlend, LandContactHardening };
-		static const Feature objects[] = { Wetness, MicroShadow };
-		if (family == Land) { count = 5; return land; }
-		if (family == Objects) { count = 2; return objects; }
+		static const Feature land[] = { TerrainMacro, TerrainVariation, TerrainBlend, LandContactHardening };
+		static const Feature objects[] = { MicroShadow };
+		if (family == Land) { count = 4; return land; }
+		if (family == Objects) { count = 1; return objects; }
 		count = 0;
 		return nullptr;
 	}
@@ -270,11 +266,8 @@ namespace ShaderFallback {
 	// UNOFFICIAL 2026-11-18 (a co-developer: terrain blending + Puddles on DXVK, the land drawn by the game's own shader): a default record that
 	// did not compile (X4505, out of ps_3_0's 32 temp registers; also with PREFER_FLOW_CONTROL and without the clouds' lookup) is handled as a
 	// refused one: its family loses the next optional feature, in the same order. Until then only the device's refusal (native, too many
-	// instruction slots) did that, so the settings that lose Wetness Effects on native D3D9 left whole land pieces to the game on DXVK.
-	// The land only, for now: some object shaders X4505 on DXVK with the deferred set even without terrain blending (offline 2026-11-18:
-	// SLS2024 / SLS2026 / SLS2027 with Wetness Effects + Puddles, SLS2024 / SLS2027 with SkylightingMode 1). Handled here they would take
-	// Wetness Effects away from every DXVK player with Puddles on, who until now keep it with those few objects drawn by the game's shader.
-	// That trade is the owner's to make (docs/next/TERRAIN-BLEND-FIT.md).
+	// instruction slots) did that. The land only, for now: some object shaders X4505 on DXVK with the deferred set even without terrain
+	// blending (offline 2026-11-18, SkylightingMode 1; docs/next/TERRAIN-BLEND-FIT.md).
 	inline bool OnCompileFailed(const char* templateName) {
 		const Family family = FamilyOf(templateName);
 		if (family != Land) return false;

@@ -59,15 +59,6 @@ namespace LightFreeRecords {
 		if (StandaloneWanted < 0) StandaloneWanted = TheSettingManager->GetSettingI("Main.Main.Quality", "DeferredStandalone") != 0;
 		return StandaloneWanted != 0;
 	}
-	// The lean puddle path for a standalone record that does not fit with the full one (as ShaderManager::LoadShader does for the forward record).
-	inline const char* kLeanCache = "LightFreeLean\\";
-	inline const D3DXMACRO* LeanOverrides() {
-		static const D3DXMACRO overrides[4] = { { "LAMPS_DEFERRED", "2" }, { "PUDDLES_LEAN", "1" }, { "PUDDLES_NOMAP", "1" }, { NULL, NULL } };
-		return overrides;
-	}
-	inline bool PuddlesIn() {
-		return TheSettingManager->GetSettingI("Shaders.Puddles.Status", "Enabled") && TheSettingManager->GetSettingI("Shaders.WetnessEffects.Status", "Enabled");
-	}
 	inline unsigned StandaloneLoaded = 0;
 
 	// Which pixel shaders get one: the lit records of the three G-buffer-writing templates, not the game's added-light passes (the DIFFUSE lamp
@@ -88,21 +79,12 @@ namespace LightFreeRecords {
 
 	// ShaderManager::LoadShader (pixel), after the shader's own records: its lighting-free record, compiled now (at load, never on the render
 	// thread). The template as the family gives it (before BuildDefines fills it: LoadShader takes it by value).
-	// Returns true when the record is the lean puddle one (DeferredStandalone; ShaderManager stamps its cache copy then). leanFirst: that copy
-	// is newer than the full one and the sources, so the full one failed last time (a failed compile is not cached): straight to the lean one.
-	inline bool Load(NiD3DPixelShaderEx* shader, const char* name, ShaderTemplate tmpl, bool leanFirst = false) {
+	inline void Load(NiD3DPixelShaderEx* shader, const char* name, ShaderTemplate tmpl) {
 		const bool forwardLoaded = shader->ShaderProg[ShaderRecordType::Default] || shader->ShaderProg[ShaderRecordType::Exterior] ||
 			shader->ShaderProg[ShaderRecordType::Interior];
 		// (2026-11-18 DeferredStandalone) without a forward record only with the switch, and only with the game's own shader to fall back on
-		if (!WantedAtStartup() || !Eligible(name, tmpl) || (!forwardLoaded && (!Standalone() || !shader->ShaderHandleBackup))) return false;
-		const bool tryLean = !forwardLoaded && PuddlesIn();
-		ShaderRecordPixel* record = tryLean && leanFirst ? nullptr : (ShaderRecordPixel*)ShaderRecord::LoadShader(name, NULL, tmpl, kCache, Overrides());
-		bool usedLean = false;
-		if (!record && tryLean) {
-			record = (ShaderRecordPixel*)ShaderRecord::LoadShader(name, NULL, tmpl, kLeanCache, LeanOverrides());
-			usedLean = record != nullptr;
-			if (record) Logger::Log("UNOFFICIAL DeferredStandalone: %s's lighting-free record did not fit with the full puddles: made with the lean path (PUDDLES_LEAN).", name);
-		}
+		if (!WantedAtStartup() || !Eligible(name, tmpl) || (!forwardLoaded && (!Standalone() || !shader->ShaderHandleBackup))) return;
+		ShaderRecordPixel* record = (ShaderRecordPixel*)ShaderRecord::LoadShader(name, NULL, tmpl, kCache, Overrides());
 		if (record && !forwardLoaded) {
 			StandaloneLoaded++;
 			Logger::Log("UNOFFICIAL DeferredStandalone: %s has no forward record (it did not load) but its lighting-free record loaded: the main view draws it "
@@ -111,7 +93,7 @@ namespace LightFreeRecords {
 		if (!record) {
 			Refused++;
 			Logger::Log("[WARNING] LIGHT-FREE RECORD %s: did not load (see the device's line above); %u loaded, %u not so far", name, Loaded, Refused);
-			return false;
+			return;
 		}
 		Records[shader] = record;
 		if (!strcmp(tmpl.Name, "TerrainLODTemplate")) FarLand.insert(shader);
@@ -125,6 +107,5 @@ namespace LightFreeRecords {
 		}
 		Loaded++;
 		Logger::Log("LIGHT-FREE RECORD %s: loaded (%u loaded, %u not so far)", name, Loaded, Refused);
-		return usedLean;
 	}
 }

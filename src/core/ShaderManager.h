@@ -159,14 +159,13 @@ public:
 	void					PreStep_VolumetricClouds(ChainContext& ctx);
 	void					PreStep_AmbientLightTakeover(ChainContext& ctx);
 	void					PreStep_CompositePlan(ChainContext& ctx);
-	void					PreStep_CoverMapUpdate(ChainContext& ctx);
-	void					PreStep_SnowAccumulation(ChainContext& ctx);
+	void					PreStep_CapturedNormalsGate(ChainContext& ctx);
 	void					PreStep_AmbientOcclusion(ChainContext& ctx);
 	void					PreStep_SpecularBouncePlan(ChainContext& ctx);
 	void					PreStep_AmbientLight(ChainContext& ctx);
 	void					PreStep_LitProbes(ChainContext& ctx);
 	void					PreStep_BounceLight(ChainContext& ctx);
-	void					PreStep_WetFlashlightSpecularUnderwater(ChainContext& ctx);
+	void					PreStep_Specular(ChainContext& ctx);
 	void					PreStep_SpillSelfTest(ChainContext& ctx);
 	void					PreStep_Reflections(ChainContext& ctx);
 	void					PreStep_VolumetricLightGrid(ChainContext& ctx);
@@ -185,7 +184,7 @@ public:
 	void					PostStep_FusedPassPlan(ChainContext& ctx);
 	void					PostStep_FinalEffect(ChainContext& ctx);
 	void					PostStep_TAA(ChainContext& ctx);
-	void					PostStep_WeatherAndLegacyBloom(ChainContext& ctx);
+	void					PostStep_LegacyBloom(ChainContext& ctx);
 	void					PostStep_HeatHaze(ChainContext& ctx);
 	void					PostStep_ColoringLUT(ChainContext& ctx);
 	void					PostStep_DepthOfField(ChainContext& ctx);
@@ -201,7 +200,6 @@ public:
 	void					PostStep_SkyDither(ChainContext& ctx);
 	void					PostStep_GBufferView(ChainContext& ctx);
 	void					PostStep_Debug(ChainContext& ctx);
-	void					PostStep_CoverMapDebug(ChainContext& ctx);
 	void					PostStep_FlickerWatch(ChainContext& ctx);
 		
 	struct	EffectsStruct {
@@ -227,24 +225,16 @@ public:
 		LowHFEffect*			LowHF;
 		MotionBlurEffect*		MotionBlur;
 		NormalsEffect*			Normals;
-		RainEffect*				Rain;
 		SharpeningEffect*		Sharpening;
 		BounceLightEffect*		BounceLight; // UNOFFICIAL, optional, off by default
 		SpecularEffect*			Specular;
-		SnowEffect*				Snow;
-		SnowAccumulationEffect*	SnowAccumulation;
-		UnderwaterEffect*		Underwater;
 		VolumetricFogEffect*	VolumetricFog;
-		WaterLensEffect*		WaterLens;
-		WetWorldEffect*			WetWorld;
 		HeatHazeEffect*			HeatHaze;	// UNOFFICIAL: from Physically-Based-Reloaded
 		SandstormEffect*		Sandstorm;	// UNOFFICIAL: from Physically-Based-Reloaded (Balebandro / Alejandro Martinez), GPL-3.0
 		VolumetricLightEffect*	VolumetricLight;	// UNOFFICIAL: sun shafts from the shadow maps
 		DustMotesEffect*		DustMotes;			// UNOFFICIAL 2026-11-03: dust specks in lit air
 		LocalExposureEffect*	LocalExposure;		// 2026-11-04: each neighbourhood's brightness, for the tone mapper
 		ReflectionsEffect*		Reflections;		// UNOFFICIAL: screen-space reflections on the ground
-		WetnessReflectionsEffect*	WetnessReflections;	// UNOFFICIAL 2026-11-04 Wetness Effects: screen-space reflections on what is wet
-		HudRaindropsEffect*		HudRaindrops;	// UNOFFICIAL 2026-11-04 Wetness Effects: rain drops on the first-person arms and weapon (and AllObjects)
 		BodycamEffect*			Bodycam;			// UNOFFICIAL, testbed: police body-camera look
 		SkyDitherEffect*		SkyDither;			// UNOFFICIAL: breaks up the sky's banding before the 8-bit screen
 		VolumetricCloudsEffect*	VolumetricClouds;	// UNOFFICIAL: 3D clouds in place of the game's cloud layers
@@ -255,7 +245,6 @@ public:
 	};
 
 	struct ShadersStruct {
-		WaterShaders*			Water;
 		TonemappingShaders*		Tonemapping;
 		POMShaders*				POM;
 		PBRShaders*				PBR;
@@ -263,8 +252,6 @@ public:
 		SkinShaders*			Skin;
 		GrassShaders*			Grass;
 		TerrainShaders*			Terrain;
-		WetnessEffectsShaders*	Wetness;	// UNOFFICIAL 2026-11-04 Wetness Effects (Includes/Wetness.hlsl)
-		PuddlesShaders*			Puddles;	// 2026-11-08 Puddles (effects/Puddles, Includes/Wetness.hlsl PUDDLES_COMPILED)
 	};
 
 	// What UpdateConstants worked out about the game this frame.
@@ -292,8 +279,6 @@ public:
 	IDirect3DVertexBuffer9*	FrameVertexRect = nullptr;	// UNOFFICIAL 2026-10-27 RenderScale v2: uv 0..Scale (RenderRect::ApplyViewport)
 	float					FrameVertexRectScale[2] = { 0.0f, 0.0f };
 	FrameChain				Chain;
-	NiD3DVertexShader*		WaterVertexShaders[51];	// [0]/[1]: the noise shaders renamed WATERHEIGHTMAP0/1 (ShaderIO.cpp)
-	NiD3DPixelShader*		WaterPixelShaders[51];	// (likewise for the pixel shaders)
 	TESObjectCELL*			PreviousCell;	// for GameState.isCellChanged
 	bool					IsMenuSwitch, orthoRequired;
     bool                    orthoSkyRequired = false;	// UNOFFICIAL 2026-10-17 Skylighting v2: the ortho map, amortised and clean (ShadowManager)

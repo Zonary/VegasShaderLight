@@ -82,7 +82,6 @@ namespace StalePresetValues {
 		{ "Main.Main.Quality", "DeferredSkin", 0.0f, 88 }, { "Main.Main.Quality", "DeferredHair", 0.0f, 88 },
 		{ "Main.Main.Quality", "DeferredTransparents", 0.0f, 89 },
 		{ "Shaders.Reflections.Main", "ReplaceForward", 0.0f, 92 },
-		{ "Shaders.WetWorld.Main", "ReflectionsOwnPuddles", 0.0f, 92 },
 		{ "Shaders.PBR.Main", "VanillaBridgeDielectricMax", 0.08f, 94 },
 		{ "Shaders.ShadowsExteriors.Main", "NightMinDarkness", 0.35f, 97 },
 		{ "Shaders.ShadowsExteriors.Main", "UsePointShadowsNight", 0.0f, 97 },

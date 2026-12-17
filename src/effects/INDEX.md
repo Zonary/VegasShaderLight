@@ -14,7 +14,6 @@ One folder per effect: its C++, `README.md` (what it does, inputs, settings, pas
 | [Cinema](Cinema/) | true | yes | 3 | 2 | Cinema.cpp, Cinema.h | Cinema gives the picture a film look. It adds black letterbox bars at the top and bottom of the screen for a wide aspect ratio, a faint lens colour split (red a |
 | [Coloring](Coloring/) | false | yes | 3 | 2 | Coloring.cpp, Coloring.h | Coloring is the colour grade of the picture: the overall look of a place (saturation, contrast, gamma, a bleach-bypass style overlay, colour curves and a split  |
 | [CombineDepth](CombineDepth/) | - | yes | 3 | 0 | CombineDepth.cpp, CombineDepth.h | CombineDepth makes the picture's depth buffer that almost every Vegas Shaders effect reads. The game's own depth (the world, and the first-person weapon and han |
-| [CoverMap](CoverMap/) | - | - | 1 | 0 | CoverMap.cpp, CoverMap.h |  |
 | [Debug](Debug/) | false | yes | 1 | 2 | Debug.cpp, Debug.h | Debug is a developer and fault-finding tool. With the overlay on, the player (or tester) sees a row of small panels across the top and a column of colour swatch |
 | [DepthOfField](DepthOfField/) | true | yes | 18 | 5 | DepthOfField.cpp, DepthOfField.h | The effect blurs parts of the picture that are out of focus, the way a camera lens does. Near objects that are closer than the focus range blur into the foregro |
 | [DitherBuster](DitherBuster/) | false | yes | 5 | 2 | DitherBuster.cpp, DitherBuster.h | DitherBuster removes the "dither" artefact that alpha-tested geometry (grass, foliage, fences and similar) produces under DXVK: single pixels that flicker betwe |
@@ -34,8 +33,6 @@ One folder per effect: its C++, `README.md` (what it does, inputs, settings, pas
 | [Normals](Normals/) | - | yes | 6 | 0 | Normals.cpp, Normals.h | Normals builds a per-pixel surface normal for the whole picture, in view space, from the CombineDepth buffer, and stores it in a full-frame texture that most Ve |
 | [PBR](PBR/) | true | yes | 0 | 14 | PBR.cpp, PBR.h |  |
 | [POM](POM/) | true | - | 0 | 3 | POM.cpp, POM.h |  |
-| [Precipitations](Precipitations/) | true | yes | 3 | 2 | Rain.cpp, Rain.h | While it rains outdoors, the picture gets falling rain streaks laid over the view. Drops are drawn in layers at increasing distance from the camera, so near str |
-| [Puddles](Puddles/) | false | yes | 6 | 3 | PuddleMap.h, Puddles.cpp, Puddles.h | Puddles that behave like a modern engine's: they sit where water would gather (dips in the noise field, the land's crevices, flat open ground), grow while it ra |
 | [Reflections](Reflections/) | false | yes | 44 | 3 | Reflections.cpp, Reflections.h |  |
 | [SMAA](SMAA/) | false | - | 12 | 2 | SMAA.cpp, SMAA.h |  |
 | [Sandstorm](Sandstorm/) | false | - | 16 | 2 | Sandstorm.cpp, Sandstorm.h |  |
@@ -45,18 +42,11 @@ One folder per effect: its C++, `README.md` (what it does, inputs, settings, pas
 | [Sky](Sky/) | true | - | 16 | 4 | PhysSkyModel.h, Sky.cpp, Sky.h |  |
 | [SkyDither](SkyDither/) | true | - | 3 | 2 | SkyDither.cpp, SkyDither.h |  |
 | [SkyView](SkyView/) | - | - | 7 | 0 | SkyView.cpp, SkyView.h |  |
-| [Snow](Snow/) | false | yes | 6 | 2 | Snow.cpp, Snow.h | While it snows outdoors, the picture gets drifting snowflakes laid over the whole view. Flakes are drawn in layers at increasing distance from the camera, so ne |
-| [SnowAccumulation](SnowAccumulation/) | false | yes | 3 | 2 | SnowAccumulation.cpp, SnowAccumulation.h | While it snows outdoors, snow builds up on the ground, on the tops of rocks, walls and cars, and stays for a while after the flakes stop, then melts over game h |
 | [Specular](Specular/) | false | - | 10 | 3 | Specular.cpp, Specular.h |  |
 | [SunGlare](SunGlare/) | false | yes | 1 | 2 | SunGlare.cpp, SunGlare.h | The sun's lens glare: what a camera lens (or the eye, through its lashes) makes of a small, very bright source. Round the sun's place on screen it adds - a tigh |
 | [TAA](TAA/) | true | - | 8 | 5 | TAA.cpp, TAA.h, TAAFSR.cpp, TAAUpscale.cpp |  |
 | [Terrain](Terrain/) | true | - | 0 | 13 | LandHeights.cpp, LandHeights.h, LodNifScanner.h, Terrain.cpp, Terrain.h |  |
 | [Tonemapping](Tonemapping/) | true | - | 0 | 4 | Tonemapping.cpp, Tonemapping.h |  |
-| [Underwater](Underwater/) | true | yes | 10 | 1 | Underwater.cpp, Underwater.h | When the camera is under water, or the player is in water, the picture is turned into what water looks like from inside. The colour drains toward the water's de |
 | [VolumetricClouds](VolumetricClouds/) | false | yes | 13 | 2 | VolumetricClouds.cpp, VolumetricClouds.h |  |
 | [VolumetricFog](VolumetricFog/) | true | yes | 48 | 4 | VolumetricFog.cpp, VolumetricFog.h | The fog is the atmospheric haze over the whole picture. It blends each pixel toward a fog colour according to how far away it is, how high it sits and how high  |
 | [VolumetricLight](VolumetricLight/) | true | yes | 20 | 3 | VolumetricLight.cpp, VolumetricLight.h |  |
-| [Water](Water/) | true | - | 3 | 4 | Water.cpp, Water.h |  |
-| [WaterLens](WaterLens/) | true | yes | 3 | 2 | WaterLens.cpp, WaterLens.h | When the player leaves water, the screen briefly looks as if seen through the surface of a lens: the whole picture wobbles and is refracted by a drifting ripple |
-| [WetWorld](WetWorld/) | true | yes | 6 | 2 | WetWorld.cpp, WetWorld.h | While it rains outdoors, the ground, roads and rock go wet and darker where the rain reaches them, with glossy highlights. Puddles form in hollows and on flat g |
-| [WetnessEffects](WetnessEffects/) | false | - | 0 | 6 | HudRaindrops.cpp, HudRaindrops.h, WetnessEffects.cpp, WetnessEffects.h, WetnessReflections.cpp, WetnessReflections.h |  |

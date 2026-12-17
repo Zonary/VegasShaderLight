@@ -437,8 +437,8 @@
     #undef METAL
     // UNOFFICIAL 2026-11-19: eyes now keep forward sun shadows (offset EYE_SHADOW_OFFSET units toward the sun to clear eyelids/brow
     // sockets while still catching hats, roofs, walls, and clouds). Skip screen-space RT sun lookup (s15 stays free for FlashBeam and
-    // RT eyelids cannot be offset), dust, wetness, and HUD rain on eyeballs; FlashBeam moves from c108-c116 (now sun cascades) to
-    // c146-c154 (free because SUN_CROSSFADE = 0, OBJECT_WETNESS off, HUD_RAIN off on NVR_EYE).
+    // RT eyelids cannot be offset), and dust on eyeballs; FlashBeam moves from c108-c116 (now sun cascades) to
+    // c146-c154 (free because SUN_CROSSFADE = 0 on NVR_EYE).
     #define RT_SUN_FORWARD_OFF 1
     #undef DUST_ON
     #define DUST_ON 0
@@ -467,7 +467,7 @@
     // the eyeball's records as a glossy object's (the full PBR lamp term with its highlight, which the eye above never gets from a lamp).
     // The eye takes the beam itself instead, by the same wrapped diffuse as its lamps, on the vertex normal in world space, with the beam's
     // cone, reach, falloff and shadow map (no lens pattern: no sampler stage is free in every variant), and records itself as far away
-    // (see the outputs) so the light pass leaves it alone. c146-c154: SUN_CROSSFADE / Wetness / HudRain range, all off on NVR_EYE, and
+    // (see the outputs) so the light pass leaves it alone. c146-c154: SUN_CROSSFADE range, off on NVR_EYE, and
     // restored by GameEyes::After() via own->SetCT(). s15: unused here (INTERIOR_SHADOWS = 0 and RT_SUN_FORWARD_OFF).
     #define FLASH_BEAM_REG c146
     #define FLASH_BEAM_MATRIX_REG c151
@@ -525,77 +525,6 @@
 #endif
 #if defined(PS) && DUST_ON
 #include "includes/ObjectDust.hlsl"
-#endif
-// UNOFFICIAL 2026-11-04 Wetness Effects (Includes/Wetness.hlsl, from Physically-Based-Reloaded; in place of WetWorld's screen pass): the
-// passes that light the material's own albedo with the sun get the water layer; lamp-only, highlight-only and lamp-first passes do not,
-// nor the interior records (no rain indoors). Its constants are the sun cross-fade's (c146-c159), so not with SUN_CROSSFADE; s12 is free
-// in every outdoor variant, for the rain cover map.
-#if defined(PS) && defined(WETNESS_EFFECTS) && !defined(WETNESS_OFF) && FORWARD_SHADOWS && !SUN_CROSSFADE && !defined(NVR_EYE) && !(defined(INTERIOR_SHADOWS) && INTERIOR_SHADOWS && !(defined(POINT_SHADOW_RT_ONLY) && POINT_SHADOW_RT_ONLY && WETNESS_EFFECTS >= 2)) && \
-    !defined(DIFFUSE) && !defined(POINT) && !defined(ONLY_SPECULAR) && !defined(OBJ_LAMP_FIRST)
-    #define OBJECT_WETNESS
-    #if defined(POINT_SHADOW_RT_ONLY) && POINT_SHADOW_RT_ONLY
-        // 2026-11-09 the outdoor RT lamp-shadow record (INTERIOR_SHADOWS + POINT_SHADOW_RT_ONLY, ShaderManager ExteriorForward) gets the water
-        // layer too; PointShadowForward writes c174-c189 raw on every draw there (NVR_PointShadowLight + params), so the puddles' two take
-        // c160 / c161 (in none of those records' tables: Bend's c160-c164 is not compiled into them; no raw write)
-        #define PR_DATA c160
-        #define PR_LOOK c161
-        // 2026-11-12 these records are full (32 temps): the puddles' lean path here (Wetness.hlsl PUDDLES_LEAN: no shoreline noise, no
-        // texture-detail height); with the full one 20 SLS records no longer fit with the water layer and lost it near lamps. Not in map
-        // mode (WETNESS_EFFECTS 3): the heavy terms come from the puddle map there and the full path fits.
-        #if WETNESS_EFFECTS < 3
-            #define PUDDLES_LEAN
-        #endif
-    #elif defined(SPECULAR) && defined(LIGHTS) && LIGHTS == 2 && WETNESS_EFFECTS < 3
-        // P6A fix: keep 2-lamp specular variants (SLS2023/2024/2026/2027) cleanly under ps_3_0's 32-temp register limit.
-        #define PUDDLES_LEAN
-    #endif
-    #define WETNESS_ORTHO_REG s12
-    #include "includes/Wetness.hlsl"
-    #if defined(PUDDLES_COMPILED) && !defined(PUDDLES_LEAN)	// 2026-11-12 Puddles: the colour texture's detail as the puddles' height (Wetness.hlsl ObjectPuddleHeight)
-        #define OBJ_PUDDLE_HEIGHT(uv, p) , ObjectPuddleHeight(BaseMap, (uv), (p))
-    #else
-        #define OBJ_PUDDLE_HEIGHT(uv, p)
-    #endif
-    // The wet albedo (linear). In a light-only pass the albedo is 1 here and the texture pass multiplies the real one (dryTexture, stored)
-    // in afterwards, so the light is scaled by how much darker the wet albedo is instead.
-    float3 ObjectWetAlbedo(float3 albedo, float3 dryTexture, Wetness wet, float porosity) {
-        #ifdef PUDDLES_COMPILED	// 2026-11-12 standing water darker than the ground round it (WetAlbedo blends only half way)
-            #define PUDDLE_UNDER_MUL * lerp(1.0f, 0.4f, wet.flatten)
-        #else
-            #define PUDDLE_UNDER_MUL
-        #endif
-        #ifdef ONLY_LIGHT
-            float3 dry = max(LinColor(dryTexture), 1.0f / 256.0f);
-            return albedo * WetAlbedo(dry, wet.darkening, porosity) / dry PUDDLE_UNDER_MUL;
-        #else
-            return WetAlbedo(albedo, wet.darkening, porosity) PUDDLE_UNDER_MUL;
-        #endif
-    }
-    // The water film over the material: the sun's highlight on it (sunRadiance: the sun as getSunLighting takes it, shadowed and scaled)
-    // and its reflection of the sky. Undone by the texture a light-only pass's light is later multiplied by.
-    #if defined(PUDDLES_COMPILED) && !defined(PUDDLES_LEAN)
-    // 2026-11-12 Puddles: a lamp's highlight on the wet film, stretched toward the eye (wet-road streaks; Wetness.hlsl WetLampFilm), in
-    // the space the lamp vectors are in (tangent space: N the flattened normal, V the view vector, L the lamp vector). Undone by the
-    // texture a light-only pass's light is later multiplied by, as the sun's film.
-    float3 ObjectLampFilm(Wetness wet, float3 N, float3 V, float3 L, float3 radiance, float3 dryTexture) {
-        float3 film = WetLampFilm(N, V, normalize(L), radiance, wet.roughness, lerp(1.0f, 0.3f, wet.gloss)) * smoothstep(0.0f, 0.2f, wet.gloss);
-        #ifdef ONLY_LIGHT
-            film /= max(LinColor(dryTexture), 1.0f / 256.0f);
-        #endif
-        return film;
-    }
-    #endif
-    float3 ObjectWetFilm(Wetness wet, float3 position, float3 geometricNormal, float3 sunRadiance, float3 dryTexture) {
-        float3 wetV = -normalize(position);
-        float3 film = WetSpecular(wet.normal, wetV, TESR_WetnessSun.xyz, sunRadiance, wet.roughness) * smoothstep(0.0f, 0.2f, wet.gloss);
-        float3 r = reflect(-wetV, wet.normal);
-        float horizon = saturate(1.0f + 1.2f * dot(r, geometricNormal));
-        film += WetSkyReflection(r) * WetReflectance(saturate(dot(wet.normal, wetV)), wet.roughness, wet.gloss) * horizon * horizon;
-        #ifdef ONLY_LIGHT
-            film /= max(LinColor(dryTexture), 1.0f / 256.0f);
-        #endif
-        return film;
-    }
 #endif
 #include "includes/CapturedNormals.hlsl"	// UNOFFICIAL 2026-10-28 CapturedNormals (COLOR3, see there)
 // (2026-11-16 fd-merged-1116) the smooth normal's COLOR3 writer: faced by the triangle's side (fd-roofedge, CapturedNormalOutTri), except
@@ -691,12 +620,6 @@ float ShadowContrastKeep(float3 lit, float3 lost) {
 
     // UNOFFICIAL 2026-10-13: blood on the first-person weapon and gloves (c218-c219, set per draw; off for every other draw).
     #include "includes/HandBlood.hlsl"
-    // UNOFFICIAL 2026-10-14, 2026-11-04: rain drops on the first-person weapon and (AllObjects) the world's objects (Wetness Effects'
-    // HudRaindrops, includes/HudRain.hlsl, c221, c222, c170 set per draw; compiled in only when on at startup: HUD_RAIN_ON, ShaderRecord).
-    #if defined(HUD_RAIN_ON) && HUD_RAIN_ON && !defined(NVR_EYE)
-        #define HUD_RAIN 1
-    #endif
-    #include "includes/HudRain.hlsl"
 
     // UNOFFICIAL 2026-10-17 UnlitShadowSkip ([Shaders.PBR.Main], restart: UNLIT_SHADOW_SKIP from ShaderRecord::BuildDefines): the
     // forward sun-shadow lookups (contact hardening's blocker search + 3 x 3 PCF, 14+ shadow-map reads) only where the sun can
@@ -1515,7 +1438,7 @@ PS_OUTPUT main(PS_INPUT IN) {
 #endif
 #ifdef NVR_LIGHT_DEFERRED
     // UNOFFICIAL 2026-11-14 the lighting-free record (see NVR_LIGHT_DEFERRED at the top): every light colour of the draw (the sun's slot and
-    // the lamps') is a compile-time 0 from here on, so each direct term (diffuse, highlight, fold, wet film's sun) and the shadow lookups
+    // the lamps') is a compile-time 0 from here on, so each direct term (diffuse, highlight, fold) and the shadow lookups
     // that only scale them leave the compiled shader. The .a channels (lamp count, gloss) stay the game's.
     float4 nvrNoDirect[10];
     [unroll] for (int nvrLight = 0; nvrLight < 10; nvrLight++) nvrNoDirect[nvrLight] = float4(0.0f, 0.0f, 0.0f, PSLightColor[nvrLight].a);
@@ -1528,15 +1451,12 @@ PS_OUTPUT main(PS_INPUT IN) {
     #define PSLightColor nvrNoLamps
 #endif
 
-    // UNOFFICIAL: rain drops on the first-person weapon (includes/HudRain.hlsl), before the textures are read: they are read
-    // through the drops (HUD_RAIN_TEX).
-    HudRain(IN.uv.xy, IN.shadowWorldPos.xyz, SHADOW_VS_PRESENT(IN.shadowWorldPos.w));
 
 #ifdef OBJ_AD_PASS
     float3 heatMaterialFactor = 1.0f;
 #endif
     #ifdef OBJ_AMBIENT
-        float4 surface = HUD_RAIN_TEX(BaseMap, IN.uv.xy);
+        float4 surface = tex2D(BaseMap, IN.uv.xy);
     
         #ifdef ONLY_LIGHT
             // Keep the sampled albedo before the lighting-only path discards it.
@@ -1568,7 +1488,7 @@ PS_OUTPUT main(PS_INPUT IN) {
         #define OBJ_CUT_ALPHA OBJ_CUT_OUT(surface.a)
     #endif
     
-    float4 normal = HUD_RAIN_TEX(NormalMap, IN.uv.xy);
+    float4 normal = tex2D(NormalMap, IN.uv.xy);
     normal.xyz = OBJ_UNIT_NORMAL(normal.xyz);
     
     #ifdef RMAOS
@@ -1599,8 +1519,6 @@ PS_OUTPUT main(PS_INPUT IN) {
     HandBlood(IN.uv.xy, IN.shadowWorldPos.xyz, SHADOW_VS_PRESENT(IN.shadowWorldPos.w));
     rough = HandBloodRoughness(rough);
     normal.xyz = HandBloodNormal(normal.xyz);
-    rough = HudRainRoughness(rough);	// UNOFFICIAL: the rain drops, wet and rounded
-    normal.xyz = HudRainNormal(normal.xyz);
     SetDiffuseEnergyKeep(normal.xyz, IN.viewDir.xyz, rough);	// UNOFFICIAL 2026-10-16 EnergySplit (Includes/PBR.hlsl): once per pixel, every lamp reuses it
     #ifdef NVR_FOLD
         // UNOFFICIAL FoldHighlights: at top level (ddx/ddy): the metal finish, and the base texture's gradients for the extra-lamp passes.
@@ -1644,7 +1562,7 @@ PS_OUTPUT main(PS_INPUT IN) {
     // UNOFFICIAL linear lighting: the albedo decoded for the lighting (where the texture is multiplied in by a later pass,
     // the factor above is, which comes out the same). The metal guess and the debug views keep the stored colour.
     const float3 albedoStored = surface.rgb;
-    surface.rgb = LinColor(HudRainAlbedo(surface.rgb));	// UNOFFICIAL: darker under the rain drops (includes/HudRain.hlsl)
+    surface.rgb = LinColor(surface.rgb);
 
     #ifdef METAL
         // UNOFFICIAL: metal (Object.hlsl), only while [Shaders.PBR.Metal] is on for this pass; see the lighting below.
@@ -1856,20 +1774,6 @@ PS_OUTPUT main(PS_INPUT IN) {
 #endif
         #endif
         float3 lighting;
-        #ifdef OBJECT_WETNESS	// UNOFFICIAL 2026-11-04 Wetness Effects: the water layer, the albedo darkened before any light sees it
-            #ifdef OBJ_AD_PASS
-                const float3 wetDryTexture = heatMaterialFactor;
-            #else
-                const float3 wetDryTexture = 1.0f;
-            #endif
-            Wetness wet = (Wetness)0;
-            wet.roughness = 1.0f;
-            wet.normal = faceNormal;
-            [branch] if (skyValid > 0.0f) wet = GetWetness(IN.shadowWorldPos.xyz, faceNormal, faceNormal OBJ_PUDDLE_HEIGHT(IN.uv.xy, IN.shadowWorldPos.xyz));
-            #ifdef PUDDLES_COMPILED	// 2026-11-08 Puddles: standing water hides the normal map (the sun, lamps and ambient see a flat surface)
-                normal.xyz = normalize(lerp(normal.xyz, float3(0.0f, 0.0f, 1.0f), wet.flatten));
-            #endif
-        #endif
         // P6A fix: share the sun/ambient/lamp lighting calls across metal and dielectric paths so 2-lamp specular variants don't double live temp registers.
         metallic = 0.0f;
         [branch] if (getMetalStrength() > 0.0f) {
@@ -1883,16 +1787,13 @@ PS_OUTPUT main(PS_INPUT IN) {
                     #ifdef OBJ_VCOLOR
                         subCol = OBJ_WITH_VCOLOR(subCol, IN.vertexColor.rgb);
                     #endif
-                    subCol = LinColor(HudRainAlbedo(HandBloodAlbedo(subCol)));
+                    subCol = LinColor(HandBloodAlbedo(subCol));
                     float subW = smoothstep(0.55f, 0.90f, metallic) * saturate(TESR_SharpSky.y) * 0.72f;
                     surface.rgb = lerp(surface.rgb, subCol, subW);
                 }
             #endif
         }
         metalRoughness = lerp(rough, metalRoughness, metallic);
-        #ifdef OBJECT_WETNESS
-            surface.rgb = ObjectWetAlbedo(surface.rgb, wetDryTexture, wet, 1.0f - saturate(sqrt(metallic)));	// metals darken less (CS's porosity)
-        #endif
         lighting = getSunLighting(IN.lightDir.xyz, PSLightColor[0].rgb * sunAndProj, IN.viewDir.xyz, normal.xyz, surface.rgb, metalRoughness, metallic);
         lighting += getAmbientLighting(AmbientColor.rgb, surface.rgb * (1.0f - metallic), faceNormal, skyValid);
         [branch] if (metallic > 0.0f) {
@@ -1933,46 +1834,8 @@ PS_OUTPUT main(PS_INPUT IN) {
                 lighting += getPointLightLightingAtt(IN.light3Dir.xyz, att3, light3Color, IN.viewDir.xyz, normal.xyz, surface.rgb, metalRoughness, metallic);
 #endif
         #endif
-        #ifdef OBJECT_WETNESS	// the water film: the sun's highlight on it and its reflection, over the material
-            [branch] if (wet.gloss > 0.001f)
-                lighting += ObjectWetFilm(wet, IN.shadowWorldPos.xyz, faceNormal, PSLightColor[0].rgb * sunAndProj * LIN_SCALE_LIGHT, wetDryTexture);
-            #if defined(PUDDLES_COMPILED) && !defined(PUDDLES_LEAN) && (defined(OBJ_LAMP2) || defined(OBJ_LAMP3))
-            // 2026-11-12 Puddles: the draw's lamps on the wet film (wet roads and slabs that are objects shine under street lamps)
-            [branch] if (wet.gloss > 0.05f) {
-                const float3 filmV = normalize(IN.viewDir.xyz);
-                #if SHADOW_CONTRAST_ON	// (there the colours are unshadowed and the shadow comes separately)
-                    #define OBJ_FILM_SHADOW2 * scShadow2
-                    #define OBJ_FILM_SHADOW3 * scShadow3
-                #else
-                    #define OBJ_FILM_SHADOW2
-                    #define OBJ_FILM_SHADOW3
-                #endif
-                #ifdef OBJ_LAMP2
-                    lighting += ObjectLampFilm(wet, normal.xyz, filmV, IN.light2Dir.xyz, light2Color * (att2 * LIN_SCALE_LIGHT) OBJ_FILM_SHADOW2, wetDryTexture);
-                #endif
-                #ifdef OBJ_LAMP3
-                    lighting += ObjectLampFilm(wet, normal.xyz, filmV, IN.light3Dir.xyz, light3Color * (att3 * LIN_SCALE_LIGHT) OBJ_FILM_SHADOW3, wetDryTexture);
-                #endif
-            }
-            #endif
-        #endif
     #else
     #ifndef OBJ_LAMP_FIRST
-        #ifdef OBJECT_WETNESS	// UNOFFICIAL 2026-11-04 Wetness Effects (as in the METAL path above)
-            #ifdef OBJ_AD_PASS
-                const float3 wetDryTexture = heatMaterialFactor;
-            #else
-                const float3 wetDryTexture = 1.0f;
-            #endif
-            Wetness wet = (Wetness)0;
-            wet.roughness = 1.0f;
-            wet.normal = faceNormal;
-            [branch] if (SHADOW_VS_PRESENT(IN.shadowWorldPos.w)) wet = GetWetness(IN.shadowWorldPos.xyz, faceNormal, faceNormal OBJ_PUDDLE_HEIGHT(IN.uv.xy, IN.shadowWorldPos.xyz));
-            #ifdef PUDDLES_COMPILED	// 2026-11-08 Puddles: standing water hides the normal map (the sun, lamps and ambient see a flat surface)
-                normal.xyz = normalize(lerp(normal.xyz, float3(0.0f, 0.0f, 1.0f), wet.flatten));
-            #endif
-            surface.rgb = ObjectWetAlbedo(surface.rgb, wetDryTexture, wet, 1.0f);
-        #endif
         FOLD_DECL lighting = getSunLighting(IN.lightDir.xyz, PSLightColor[0].rgb * sunAndProj, IN.viewDir.xyz, normal.xyz, surface.rgb, rough);
     #else
         // Pointlights only. Attenuate from the object-space lightDistSq.x carried from the VS,
@@ -2002,10 +1865,6 @@ PS_OUTPUT main(PS_INPUT IN) {
         // here: POINT implies ONLY_SPECULAR, so !ONLY_SPECULAR implies !POINT.
         lighting += getAmbientLighting(AmbientColor.rgb, surface.rgb, faceNormal,
                                        SHADOW_VS_PRESENT(IN.shadowWorldPos.w) ? 1.0f : 0.0f);
-    #endif
-    #if defined(OBJECT_WETNESS) && !defined(METAL)	// UNOFFICIAL 2026-11-04 Wetness Effects: the water film (the METAL path adds its own above)
-        [branch] if (wet.gloss > 0.001f)
-            lighting += ObjectWetFilm(wet, IN.shadowWorldPos.xyz, faceNormal, PSLightColor[0].rgb * sunAndProj * LIN_SCALE_LIGHT, wetDryTexture);
     #endif
 
     // Other light sources. Same object-space attenuation fix as light0 above.
@@ -2208,8 +2067,8 @@ PS_OUTPUT main(PS_INPUT IN) {
             #endif
             #ifdef OBJ_AD_GBUFFER
                 // UNOFFICIAL 2026-11-16 fd-batchE (audit item 26): the factor this pass scaled its own light by (surface.rgb is 1 in a light-only
-                // pass, times the wet darkening's ratio, hand blood's and the rain drops'), so the light the deferred passes add is what this
-                // pass's light would have been on the wet surface (it was the dry texture's)
+                // pass, times hand blood's), so the light the deferred passes add is what this
+                // pass's light would have been
                 capBase *= surface.rgb;
             #endif
             #ifdef SI
@@ -2240,9 +2099,6 @@ PS_OUTPUT main(PS_INPUT IN) {
         pout.capturedPad2 = CapturedMaterialOutMetalNoHighlight(metallic > 0.0f ? metalRoughness : rough, metallic);
     #else
         pout.capturedPad2 = CapturedMaterialOutNoHighlight(rough);	// UNOFFICIAL 2026-10-29 MaterialBuffer (0 without it)
-    #endif
-    #if defined(OBJECT_WETNESS) && defined(PUDDLES_COMPILED) && CAPTURED_NORMALS_ON >= 2
-        pout.capturedPad2.a += PuddleStandingOut;	// 2026-11-12 Puddles: the standing water drawn here, for the SSR/RT pass (Reflections.glsl)
     #endif
     #if SHADOW_CONTRAST_ON && defined(DIFFUSE)
         // UNOFFICIAL ShadowContrast: an added lamp pass gives the light its shadows took (alpha only: core/CapturedNormals.h masks rgb off)
@@ -2350,9 +2206,6 @@ PS_OUTPUT main(PS_INPUT IN) {
     }
     #endif
 #endif
-    #if defined(OBJECT_WETNESS) && defined(PUDDLES_COMPILED)
-        [branch] if (PuddleDebugColor.x >= 0.0f) pout.color.rgb = PuddleDebugColor;	// 2026-11-08 [Shaders.Puddles.Debug] DebugView
-    #endif
     pout.color.rgb = LinearSceneOut(pout.color.rgb);	// UNOFFICIAL 2026-10-28 LinearScene (includes/LinearLight.hlsl)
 
     return pout;
@@ -2511,8 +2364,7 @@ PS_OUTPUT main(PS_INPUT IN) {
     #define PSLightColor nvrNoLamps
 #endif
 
-    HudRain(IN.uv.xy, SHADOW_WP_LOAD(IN), SHADOW_WP_VALID(IN));	// UNOFFICIAL: rain drops, before the textures are read
-    float4 baseColor = HUD_RAIN_TEX(BaseMap, IN.uv.xy);
+    float4 baseColor = tex2D(BaseMap, IN.uv.xy);
     
     #ifdef OBJ_TOGGLES
         OBJ_ALPHA_TEST(baseColor.a);
@@ -2520,7 +2372,7 @@ PS_OUTPUT main(PS_INPUT IN) {
     
     baseColor.rgb = OBJ_WITH_VCOLOR(baseColor.rgb, IN.vertexColor.rgb);
     
-    float4 normal = HUD_RAIN_TEX(NormalMap, IN.uv.xy);
+    float4 normal = tex2D(NormalMap, IN.uv.xy);
     normal.xyz = OBJ_UNIT_NORMAL(normal.xyz);
     
     #ifdef RMAOS
@@ -2540,12 +2392,10 @@ PS_OUTPUT main(PS_INPUT IN) {
     HandBlood(IN.uv.xy, SHADOW_WP_LOAD(IN), SHADOW_WP_VALID(IN));
     roughness = HandBloodRoughness(roughness);
     normal.xyz = HandBloodNormal(normal.xyz);
-    roughness = HudRainRoughness(roughness);	// UNOFFICIAL: the rain drops, wet and rounded
-    normal.xyz = HudRainNormal(normal.xyz);
     SetDiffuseEnergyKeep(normal.xyz, float3(IN.lightDir.w, IN.light2.w, IN.light3.w), roughness);	// UNOFFICIAL 2026-10-16 EnergySplit (Includes/PBR.hlsl): once per pixel, every lamp reuses it (view packed in .w)
     baseColor.rgb = HandBloodAlbedo(baseColor.rgb);
     const float3 albedoStored = baseColor.rgb;	// UNOFFICIAL linear lighting: as in the LIGHTS < 4 variant
-    baseColor.rgb = LinColor(HudRainAlbedo(baseColor.rgb));	// UNOFFICIAL: darker under the rain drops (includes/HudRain.hlsl)
+    baseColor.rgb = LinColor(baseColor.rgb);
 
     // Lighting.
     float3 viewDir = { IN.lightDir.w, IN.light2.w, IN.light3.w };
@@ -2566,7 +2416,7 @@ PS_OUTPUT main(PS_INPUT IN) {
             [branch] if (TESR_SharpSky.y > 0.001f && RMAOS_ACTIVE && metallic > 0.55f) {
                 float3 vTan4 = normalize(viewDir);
                 float2 coatUvOff4 = -(vTan4.xy / max(vTan4.z, 0.35f)) * (0.0018f * saturate(TESR_SharpSky.y));
-                float3 subCol4 = LinColor(HudRainAlbedo(HandBloodAlbedo(OBJ_WITH_VCOLOR(tex2Dgrad(BaseMap, IN.uv.xy + coatUvOff4, coatUvDx4, coatUvDy4).rgb, IN.vertexColor.rgb))));
+                float3 subCol4 = LinColor(HandBloodAlbedo(OBJ_WITH_VCOLOR(tex2Dgrad(BaseMap, IN.uv.xy + coatUvOff4, coatUvDx4, coatUvDy4).rgb, IN.vertexColor.rgb)));
                 float subW4 = smoothstep(0.55f, 0.90f, metallic) * saturate(TESR_SharpSky.y) * 0.72f;
                 baseColor.rgb = lerp(baseColor.rgb, subCol4, subW4);
             }
@@ -2681,23 +2531,6 @@ PS_OUTPUT main(PS_INPUT IN) {
         baseColor.rgb = DustCover(baseColor.rgb, skyNormal, SHADOW_WP_LOAD(IN), SHADOW_WP_VALID(IN));
     #endif
 
-    // UNOFFICIAL 2026-11-04 Wetness Effects (as the LIGHTS < 4 variant): the albedo darkened before any light sees it. Only the sun's
-    // path (OBJ_TOGGLES) has the position and the sun.
-    #if defined(OBJECT_WETNESS) && defined(OBJ_TOGGLES)
-        Wetness wet = (Wetness)0;
-        wet.roughness = 1.0f;
-        wet.normal = sunFaceN;
-        [branch] if (SHADOW_WP_VALID(IN)) wet = GetWetness(sunWP, sunFaceN, sunFaceN OBJ_PUDDLE_HEIGHT(IN.uv.xy, sunWP));
-        #ifdef PUDDLES_COMPILED	// 2026-11-08 Puddles: standing water hides the normal map (the sun, lamps and ambient see a flat surface)
-            normal.xyz = normalize(lerp(normal.xyz, float3(0.0f, 0.0f, 1.0f), wet.flatten));
-        #endif
-        #ifdef METAL
-            baseColor.rgb = ObjectWetAlbedo(baseColor.rgb, 1.0f, wet, 1.0f - saturate(sqrt(metallic)));
-        #else
-            baseColor.rgb = ObjectWetAlbedo(baseColor.rgb, 1.0f, wet, 1.0f);
-        #endif
-    #endif
-
     // The sun's and the lamps' light (includes/ManyLightsDirect.hlsl), then the ambient.
     float3 lighting;
     #if SHADOW_CONTRAST_ON
@@ -2741,10 +2574,6 @@ PS_OUTPUT main(PS_INPUT IN) {
         lighting += getAmbientLighting(AmbientColor.rgb, baseColor.rgb, skyNormal,
                                        SHADOW_WP_VALID(IN) ? 1.0f : 0.0f);
     }
-    #if defined(OBJECT_WETNESS) && defined(OBJ_TOGGLES)	// the water film over the material
-        [branch] if (wet.gloss > 0.001f)
-            lighting += ObjectWetFilm(wet, sunWP, sunFaceN, PSLightColor[0].rgb * sunShadow * LIN_SCALE_LIGHT, 1.0f);
-    #endif
     #ifdef NVR_FORWARD_PLUS
         // UNOFFICIAL 2026-11-15 DeferredTransparents (Includes/ForwardPlus.hlsl), as in the LIGHTS < 4 variant: the froxel's lamps from the table
         #if CAPTURED_NORMALS_ON >= 4
@@ -2844,9 +2673,6 @@ PS_OUTPUT main(PS_INPUT IN) {
         pout.capturedPad2 = CapturedShadingNormal(pout.capturedPad2, gbShadingNormal);	// UNOFFICIAL 2026-11-14 GBufferV2: g / a (the deferred records too)
     #endif
     // (test-after-110 merge) only with the MaterialBuffer's first layout: 3 / 4 (AlbedoBuffer, GBufferV2, the deferred renderer) use a for the normal
-    #if defined(OBJECT_WETNESS) && defined(PUDDLES_COMPILED) && CAPTURED_NORMALS_ON == 2
-        pout.capturedPad2.a += PuddleStandingOut;	// 2026-11-12 Puddles: the standing water drawn here, for the SSR/RT pass (Reflections.glsl)
-    #endif
     #if LAMPS_DEFERRED && defined(MANY_LAMPS) && MANY_LAMPS_ON >= 2
     {
         // UNOFFICIAL 2026-10-31 DeferredLamps (docs/next/DEFERRED-C1-SPEC.md): what the DeferredLamps pass needs to light this pixel.
@@ -2975,9 +2801,6 @@ PS_OUTPUT main(PS_INPUT IN) {
             const float skew = max(max(abs(dot(tT, tB)) / max(lT * lB, 1.0e-6f), abs(dot(tT, tN)) / max(lT * lN, 1.0e-6f)), abs(dot(tB, tN)) / max(lB * lN, 1.0e-6f));
             pout.color.rgb = saturate(float3(skew, abs(lT / lN - 1.0f), abs(lB / lN - 1.0f)) * 4.0f);
         }
-    #endif
-    #if defined(OBJECT_WETNESS) && defined(PUDDLES_COMPILED)
-        [branch] if (PuddleDebugColor.x >= 0.0f) pout.color.rgb = PuddleDebugColor;	// 2026-11-08 [Shaders.Puddles.Debug] DebugView
     #endif
     pout.color.rgb = LinearSceneOut(pout.color.rgb);	// UNOFFICIAL 2026-10-28 LinearScene (includes/LinearLight.hlsl)
 

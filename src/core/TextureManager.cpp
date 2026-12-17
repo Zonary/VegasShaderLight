@@ -429,12 +429,12 @@ IDirect3DBaseTexture9* TextureManager::GetFileTexture(std::string TexturePath, T
 		if (!nvrOwn) Logger::Log("Texture file %s is not there as a loose file (optional; the effect that names it does without)", TexturePath.c_str());
 		else {
 			Logger::Log("[ERROR] : Couldn't load texture file %s", TexturePath.c_str());
-			// NVR's own textures (Effects, Water, Precipitations) ship with the mod; when they are missing, effects still
+			// NVR's own textures (Effects; Water and Precipitations were the removed weather effects') ship with the mod; when they are missing, effects still
 			// run but read black instead (ambient occlusion loses its noise pattern and bands, SMAA stops smoothing).
 			static bool hinted = false;
 			if (!hinted) {
 				hinted = true;
-				Logger::Log("[ERROR] : Vegas Shaders' texture files are missing or incomplete (Data\\Textures\\Effects, Water, Precipitations). "
+				Logger::Log("[ERROR] : Vegas Shaders' texture files are missing or incomplete (Data\\Textures\\Effects). "
 					"Effects that use them will look wrong. Install the complete Vegas Shaders package, including its Textures folder.");
 			}
 		}

@@ -628,7 +628,6 @@ static bool ShouldHideKey(const char* key) {
 // The section of an effect's own on/off switch (its key is "Enabled"), as SettingManager::SetMenuShaderEnabled writes it; empty
 // for an effect with no switch.
 static std::string EffectSwitchSection(const std::string& effect) {
-	if (effect == "HudRaindrops") return "Shaders.WetnessEffects.HudRaindrops";
 	const SettingManager::MenuSwitch kind = TheSettingManager->GetMenuShaderSwitch(effect.c_str());
 	if (kind == SettingManager::MenuSwitch::None) return std::string();
 	return "Shaders." + effect + (kind == SettingManager::MenuSwitch::MainEnabled ? ".Main" : ".Status");
@@ -683,7 +682,7 @@ static bool ScopeMarked(const char* scope) {
 // The scopes of the rows that pick a mode or switch several keys at once (the pickers are further down; the Quick settings,
 // AO & bounce light and category pages share them, and the sidebar marks those pages' entries from them too).
 // ---- Unsaved marks: controls that write more than they show (2026-11-26) ----------------------------------------------------
-// A mode picker (AO / sky occlusion / bounce light, anti-aliasing, reflections, sun / cloud / lamp shadows, fog, wetness, exposure)
+// A mode picker (AO / sky occlusion / bounce light, anti-aliasing, reflections, sun / cloud / lamp shadows, fog, exposure)
 // or a switch that turns another one off (FSR / DLSS) writes more settings than the one it shows. The user's report: Ambient
 // occlusion on turned Bounce light on with it, and with both off again Bounce light kept its "*" (ComputeGI and the two grid
 // values were left changed underneath). So:
@@ -812,9 +811,6 @@ static const RestartSetting kRestartSettings[] = {
 	{ "Shaders.PBR.Main",                     "VanillaBridgeDielectricMax", RestartRule::Changed },	// VANILLA_BRIDGE_DIELECTRIC_MAX (2026-11-06)
 	{ "Shaders.HandBlood.Status",             "Enabled",            RestartRule::Changed },
 	{ "Shaders.Cloth.Main",                   "Enabled",            RestartRule::TurnOn },
-	{ "Shaders.Puddles.Status",               "Enabled",            RestartRule::Changed },	// WETNESS_EFFECTS 2 (2026-11-08)
-	{ "Shaders.Puddles.Main",                 "MapMode",            RestartRule::Changed },	// WETNESS_EFFECTS 3 (2026-11-12)
-	{ "Shaders.WetnessEffects.HudRaindrops",  "Enabled",            RestartRule::TurnOn },	// HUD_RAIN_ON: on at start
 	{ "Shaders.VolumetricClouds.Main",        "Resolution",         RestartRule::Changed },	// textures made at start
 	{ "Shaders.VolumetricClouds.Main",        "HalfResolution",     RestartRule::Changed },
 	{ "Shaders.VolumetricClouds.Main",        "ShadowResolution",   RestartRule::Changed },
@@ -833,12 +829,10 @@ static const RestartSetting kRestartSettings[] = {
 	{ "Main.Main.Misc",                       "ForceMSAA",          RestartRule::Changed },
 	{ "Main.Main.Misc",                       "PresetOldDefaults",  RestartRule::Changed },
 	{ "Main.Main.Misc",                       "ReplaceIntro",       RestartRule::Changed },
-	{ "Shaders.WetnessEffects.Status",        "Enabled",            RestartRule::Changed },
 	{ "Shaders.TAA.Cutouts",                  "Enabled",            RestartRule::TurnOn },
 	{ "Shaders.TAA.Cutouts",                  "FarCoverage",        RestartRule::Changed },
 	{ "Shaders.Flashlight.Deferred",          "ShadowMapSize",      RestartRule::Changed },
 	{ "Shaders.PipboyFit.Main",               "Enabled",            RestartRule::Changed },
-	{ "Shaders.SnowAccumulation.Main",        "CapturedNormals",    RestartRule::Changed },
 	{ "Shaders.PBR.EnvMaps",                  "FromGameData",       RestartRule::Changed },
 	{ "Shaders.VolumetricFog.Interiors",      "LampHazeShadowCell", RestartRule::Changed },
 };
@@ -943,11 +937,9 @@ static int PendingRestartCount() {
 
 // 2. Settings the current mode does not read: the reason, or nullptr when it is in use. Each rule follows the code that reads it.
 static bool IsDeadSetting(const char* section, const char* key) {
-	// Nothing in this build reads these (kept in the file for old settings files).
-	static const char* const dead[][2] = {
-		{ "Shaders.Snow.Main", "Flakes" },
-	};
-	for (const auto& d : dead) if (!strcmp(d[0], section) && !strcmp(d[1], key)) return true;
+	// Nothing in this build reads these (kept in the file for old settings files). (2026-11-28: the last one, [Shaders.Snow.Main] Flakes,
+	// went with the Weather & water menu; the check stays for the next.)
+	(void)section; (void)key;
 	return false;
 }
 
@@ -1058,13 +1050,6 @@ static const char* InactiveReason(const char* section, const char* key) {
 		(!DxvkCompute::Available() || NumericSetting("Main.Main.Performance", "NvrDxvkClouds") == 0.0f))
 		return "Only used when the DXVK fork is loaded and NvrDxvkClouds (Main > Performance > DXVK) is on.";
 
-	// WetWorld vs WetnessEffects & Puddles
-	if (sec == "Shaders.WetWorld.Main" && TheSettingManager->GetMenuShaderEnabled("WetnessEffects"))
-		return "Replaced while WetnessEffects is on (turn WetnessEffects off to use the legacy WetWorld effect).";
-	if (sec == "Shaders.Puddles.Main" && !TheSettingManager->GetMenuShaderEnabled("WetnessEffects"))
-		return "Requires WetnessEffects to be enabled (Weather and water > WetnessEffects).";
-
-
 	// VolumetricClouds PhysicalShadows overrides Shadows darkness/strength (thick clouds block all direct sunlight)
 	if (sec == "Shaders.VolumetricClouds.Main" && is({ "Shadows" }) && NumericSetting(section, "PhysicalShadows") != 0.0f)
 		return "Not used while PhysicalShadows is on: thick clouds block all direct sunlight physically instead of using a fixed shadow darkness.";
@@ -1103,7 +1088,7 @@ static bool IsOnOffInteger(const SettingManager::Configuration::ConfigNode& node
 		{ "Main.Main.Performance", "CubeFaceViewCullCheck" },
 		{ "Shaders.Grass.Wind", "Log" }, { "Shaders.Plants.Wind", "Log" },
 		{ "Shaders.DitherBuster.Main", "DebugView" }, { "Shaders.PBR.Metal", "DebugView" },
-		{ "Shaders.HandBlood.Main", "DebugView" }, { "Shaders.WetWorld.Main", "HudDebug" },
+		{ "Shaders.HandBlood.Main", "DebugView" },
 	};
 	for (const auto& o : onOff) if (!strcmp(o[0], node.Section) && !strcmp(o[1], node.Key)) return true;
 	return node.Description.compare(0, 5, "[0-1]") == 0;
@@ -1873,64 +1858,6 @@ static const SimpleRow kSimpleRows[] = {
 	{ "Shaders.HeatHaze.Main", "Speed", "Ripple speed", nullptr, "How fast the ripples rise." },
 	{ "Shaders.HeatHaze.Main", "PeakHour", "Hottest hour of the day", nullptr, "The hottest hour of the day, when the haze is strongest." },
 	{ "Shaders.HeatHaze.Main", "CloudyScale", "Haze in cloudy weather", nullptr, "How much haze is left in cloudy weather compared with a clear day." },
-	// Precipitations (Main)
-	{ "Shaders.Precipitations.Main", "Opacity", "Rain visibility", nullptr, "How solid and visible the raindrops are." },
-	{ "Shaders.Precipitations.Main", "Speed", "Rain speed", nullptr, "How fast the rain falls." },
-	{ "Shaders.Precipitations.Main", "VerticalScale", "Rain streak length", nullptr, "Longer values draw rain as longer streaks." },
-	{ "Shaders.Precipitations.Main", "Refraction", "Drop distortion", nullptr, "How much raindrops bend and distort the view behind them." },
-	{ "Shaders.Precipitations.Main", "Coloring", "Rain brightness", nullptr, "Makes the rain brighter and more visible." },
-	// Snow (Main)
-	{ "Shaders.Snow.Main", "Speed", "Snowfall speed", nullptr, "How fast the snow falls." },
-	{ "Shaders.Snow.Main", "WorldSpace", "World-space snow", nullptr, "Flakes have a place in the world: the snow stays put when you turn. Off is the old snow." },
-	{ "Shaders.Snow.Main", "WorldFlakeSize", "Flake size", nullptr, "How big each flake is." },
-	{ "Shaders.Snow.Main", "WorldDensity", "Flake density", nullptr, "How thick the snowfall is." },
-	{ "Shaders.Snow.Main", "WorldDistance", "Snow distance", nullptr, "How far away flakes are drawn. Shorter is cheaper." },
-	{ "Shaders.Snow.Main", "WorldOpacity", "Flake opacity", nullptr, "How solid each flake is." },
-	{ "Shaders.Snow.Main", "WorldSurfaceMarks", "Flakes landing on surfaces", nullptr, "Short-lived marks where flakes land on open ground and roofs." },
-	{ "Shaders.Snow.Main", "WorldCloudWind", "Drift with the cloud wind", nullptr, "How strongly the snow drifts sideways with the clouds." },
-	{ "Shaders.Snow.Main", "WorldPlantWind", "Sway with the plant wind", nullptr, "How much flakes sway with the gusts that move grass and leaves." },
-	// SnowAccumulation (Main)
-	{ "Shaders.SnowAccumulation.Main", "SnowColorR", "Snow colour", nullptr, "The colour of the snow lying on the ground." },
-	{ "Shaders.SnowAccumulation.Main", "SunPower", "Snow brightness in sunlight", nullptr, "How brightly the sun lights the snow." },
-	{ "Shaders.SnowAccumulation.Main", "Increase", "Hours for snow to build up", nullptr, "Game hours of snowfall before the ground is covered. Lower is faster." },
-	{ "Shaders.SnowAccumulation.Main", "Decrease", "Hours for snow to melt", nullptr, "Game hours before the snow melts away. Higher keeps it longer." },
-	{ "Shaders.SnowAccumulation.Main", "Persistent", "Snow stays where it fell (spot by spot)", nullptr, "Snow builds up and melts spot by spot, so sheltered ground stays clear. Needs snowfall." },
-	{ "Shaders.SnowAccumulation.Main", "PersistentFootprints", "Footprints in snow", nullptr, "Your steps leave footprints in the snow." },
-	{ "Shaders.SnowAccumulation.Main", "PersistentDrifts", "Snow drifts in hollows", nullptr, "More snow gathers in hollows and against walls, less on ridges." },
-	// WetWorld (Main)
-	{ "Shaders.WetWorld.Main", "Persistent", "Ground stays wet where rain fell", nullptr, "Rain wets only the ground it reaches, so covered spots stay dry and puddles form in the open." },
-	{ "Shaders.WetWorld.Main", "PersistentWetTime", "Hours of rain to wet the ground", nullptr, "Game hours of rain before open ground is fully wet." },
-	{ "Shaders.WetWorld.Main", "PersistentDryTime", "Hours for wet ground to dry", nullptr, "Game hours for wet ground to dry in full sun. Shade takes longer." },
-	// Water (Default)
-	{ "Shaders.Water.Default", "reflectivity", "Reflections", nullptr, "How strongly the water mirrors its surroundings." },
-	{ "Shaders.Water.Default", "choppiness", "Wave sharpness", nullptr, "Higher gives sharper, more defined wave crests." },
-	{ "Shaders.Water.Default", "waveSpeed", "Wave speed", nullptr, "How fast the waves move." },
-	{ "Shaders.Water.Default", "waveWidth", "Wave size", nullptr, "Bigger values make larger waves; smaller values make fine ripples." },
-	{ "Shaders.Water.Default", "turbidity", "Water murkiness", nullptr, "Higher makes the water murkier." },
-	{ "Shaders.Water.Default", "refractionPower", "Refraction", nullptr, "How much the water bends the view of what lies beneath." },
-	{ "Shaders.Water.Default", "causticsStrength", "Underwater light patterns", nullptr, "Rippling bright patterns of light seen when you are underwater." },
-	{ "Shaders.Water.Default", "depthDarkness", "Darkness with depth", nullptr, "How dark the water gets as it gets deeper." },
-	// Water (Interiors)
-	{ "Shaders.Water.Interiors", "reflectivity", "Reflections", nullptr, "How strongly the water mirrors its surroundings." },
-	{ "Shaders.Water.Interiors", "choppiness", "Wave sharpness", nullptr, "Higher gives sharper, more defined wave crests." },
-	{ "Shaders.Water.Interiors", "waveSpeed", "Wave speed", nullptr, "How fast the waves move." },
-	{ "Shaders.Water.Interiors", "waveWidth", "Wave size", nullptr, "Bigger values make larger waves; smaller values make fine ripples." },
-	{ "Shaders.Water.Interiors", "turbidity", "Water murkiness", nullptr, "Higher makes the water murkier." },
-	{ "Shaders.Water.Interiors", "refractionPower", "Refraction", nullptr, "How much the water bends the view of what lies beneath." },
-	{ "Shaders.Water.Interiors", "depthDarkness", "Darkness with depth", nullptr, "How dark the water gets as it gets deeper." },
-	{ "Shaders.Water.Interiors", "shoreFactor", "Shore fade width", nullptr, "How wide the soft fade is where the water meets a shallow shore." },
-	// Water (Placed)
-	{ "Shaders.Water.Placed", "reflectivity", "Reflections", nullptr, "How strongly the water mirrors its surroundings." },
-	{ "Shaders.Water.Placed", "choppiness", "Wave sharpness", nullptr, "Higher gives sharper, more defined wave crests." },
-	{ "Shaders.Water.Placed", "waveSpeed", "Wave speed", nullptr, "How fast the waves move." },
-	{ "Shaders.Water.Placed", "waveWidth", "Wave size", nullptr, "Bigger values make larger waves; smaller values make fine ripples." },
-	{ "Shaders.Water.Placed", "turbidity", "Water murkiness", nullptr, "Higher makes the water murkier." },
-	{ "Shaders.Water.Placed", "refractionPower", "Refraction", nullptr, "How much the water bends the view of what lies beneath." },
-	{ "Shaders.Water.Placed", "depthDarkness", "Darkness with depth", nullptr, "How dark the water gets as it gets deeper." },
-	{ "Shaders.Water.Placed", "shoreFactor", "Shore fade width", nullptr, "How wide the soft fade is where the water meets a shallow shore." },
-	// WaterLens (Main)
-	{ "Shaders.WaterLens.Main", "Amount", "Water on the lens", nullptr, "How much water clings to the camera after you leave the water." },
-	{ "Shaders.WaterLens.Main", "Viscosity", "Droplet thickness", nullptr, "Higher makes the droplets thicker and slower to run." },
 	// Terrain (Main)
 	{ "Shaders.Terrain.Main", "UsePBR", "Realistic ground lighting", nullptr, "Realistic lighting on the ground. Off gives the game's own ground lighting." },
 	{ "Shaders.Terrain.Main", "Roughness", "Ground roughness (less shine)", nullptr, "Higher makes the ground duller with less shine; lower makes it shinier." },
@@ -2323,34 +2250,6 @@ static const SimpleRow kSimpleRows[] = {
 	{ "Shaders.Grass.NormalMaps", "EnableSpecular", "Sun shine on grass", nullptr, "Adds a sun highlight on grass and grass-placed rocks." },
 	{ "Shaders.Grass.NormalMaps", "SpecularStrength", "Shine strength", nullptr, "How bright the sun highlight is." },
 	{ "Shaders.Grass.NormalMaps", "Glossiness", "Shine sharpness", nullptr, "Low gives a broad soft sheen, high gives small sharp glints." },
-	// Wetness (Main)
-	{ "Shaders.WetnessEffects.Main", "MaxRainWetness", "Rain wetness", nullptr, "How wet and glossy surfaces under the open sky get in the rain." },
-	{ "Shaders.WetnessEffects.Main", "MaxPuddleWetness", "Puddle amount", nullptr, "How much puddles fill up on flat ground." },
-	{ "Shaders.WetnessEffects.Main", "PuddleRadius", "Puddle size", nullptr, "How big the puddles are." },
-	{ "Shaders.WetnessEffects.Main", "MinRainWetness", "Wetness in sheltered spots", nullptr, "How wet walls and undersides get, where rain does not fall straight on." },
-	{ "Shaders.WetnessEffects.Main", "WeatherTransitionSpeed", "Wet and dry speed", nullptr, "How fast things get wet when rain starts and dry when it stops." },
-	{ "Shaders.WetnessEffects.Main", "CreviceFill", "Ground flooding", nullptr, "Terrain only. Higher lets standing water rise further in the cracks and flood more ground." },
-	// Wetness (Raindrops)
-	{ "Shaders.WetnessEffects.Raindrops", "EnableRaindropFx", "Raindrops on the ground", nullptr, "Drops land on open ground near you while it rains. Terrain only." },
-	{ "Shaders.WetnessEffects.Raindrops", "EnableRipples", "Rain ripples", nullptr, "Rings spread out where drops land on puddles and wet flat ground." },
-	{ "Shaders.WetnessEffects.Raindrops", "RippleStrength", "Ripple strength", nullptr, "How strongly the ripples distort the water." },
-	{ "Shaders.WetnessEffects.Raindrops", "RaindropChance", "Raindrop amount", nullptr, "How many drops land in heavy rain. Lower looks lighter." },
-	{ "Shaders.WetnessEffects.Raindrops", "RaindropFxRange", "Raindrop distance", nullptr, "How far from you the drops and ripples are drawn." },
-	{ "Shaders.WetnessEffects.Raindrops", "RippleLifetime", "Ripple time", nullptr, "How long each ripple lasts, in seconds." },
-	// Wetness (HudRaindrops)
-	{ "Shaders.WetnessEffects.HudRaindrops", "Enabled", "Rain drops on arms and weapon", nullptr, "Water drops gather on your hands and weapon in the rain. They catch the light and bend what is under them." },
-	{ "Shaders.WetnessEffects.HudRaindrops", "AllObjects", "Rain drops on everything", nullptr, "Drops also appear on buildings, props and people out in the rain. Sheltered things stay dry." },
-	{ "Shaders.WetnessEffects.HudRaindrops", "Density", "Drop amount", nullptr, "How many drops gather once the surface is fully wet." },
-	{ "Shaders.WetnessEffects.HudRaindrops", "DropSize", "Drop size", nullptr, "Bigger gives larger drops." },
-	{ "Shaders.WetnessEffects.HudRaindrops", "Darkness", "Wet darkening", nullptr, "How much each drop darkens the surface under it, as if soaking in." },
-	{ "Shaders.WetnessEffects.HudRaindrops", "WetTime", "Time to get wet or dry", nullptr, "Seconds of heavy rain for a surface to wet through, and to dry off again." },
-	// Wetness (Reflections)
-	{ "Shaders.WetnessEffects.Reflections", "Enabled", "Wet reflections", nullptr, "Wet ground and objects reflect what is on screen, not just the sky. Needs Wetness Effects on." },
-	{ "Shaders.WetnessEffects.Reflections", "Strength", "Reflection strength", nullptr, "How much of the reflection shows the scene instead of the sky." },
-	{ "Shaders.WetnessEffects.Reflections", nullptr, "Reflection quality",
-		"Low: Steps=12 MaxDistance=800.0 | Medium: Steps=24 MaxDistance=1500.0 | High: Steps=40 MaxDistance=2500.0",
-		"Higher finds more distant things and looks finer, but costs more frame rate." },
-	{ "Shaders.WetnessEffects.Reflections", "MaxCameraDistance", "Reflection range", nullptr, "Wet surfaces farther away than this show no scene reflections." },
 	// First-person gear weather (Main.Main.Quality)
 	{ "Main.Main.Quality", "DeferredFirstPerson", "Deferred 1st-person viewmodel", nullptr, "Routes 1st-person hands and weapons through the deferred renderer (required for First-person gear weather; restart)." },
 };
@@ -3754,14 +3653,6 @@ static const MenuGroup kMenuGroups[] = {
 		"ComputeGI, ComputeGIStrength, ComputeGIThickness, ComputeGIThinOcclusion, ComputeGIQuality, ComputeGITest",
 		FogType::None, false, "Light bounced from what is on screen (needs the DXVK fork).", nullptr },
 
-	// Shaders.WetWorld.Main
-	{ "Shaders.WetWorld.Main", "Wet ground that lasts",
-		"Persistent, PersistentWetTime, PersistentDryTime, PersistentPuddleFill, PersistentPuddleDry, PersistentShade, PersistentMapSize, "
-		"PersistentMapResolution, PersistentDebugView",
-		FogType::None, false, "Wet ground and puddles are kept spot by spot round you and dry slowly, faster in the sun.", nullptr },
-	{ "Shaders.WetWorld.Main", "Not used", "PuddleCoeff_R, PuddleCoeff_G, PuddleCoeff_B, PuddleSpecularMultiplier",
-		FogType::None, false, "These settings do nothing.", nullptr },
-
 	// Shaders.Grass.GPUGrass
 	{ "Shaders.Grass.GPUGrass", "Distance and detail",
 		"BladeDistance, Blades, BladesFar, LodNear, LodFar, DetailDistance, MinPixelWidth, MaxBlades",
@@ -4461,20 +4352,14 @@ static const DebugViewKey kDebugViews[] = {
 	{ "Shaders.VolumetricClouds.Main", "ReflectionDebug", "Cloud reflections" },
 	{ "Shaders.HandBlood.Main", "DebugView", "Hand blood" },
 	{ "Shaders.Skin.Debug", "DebugView", "Skin" },
-	{ "Shaders.SnowAccumulation.Main", "CapturedNormalsDebugView", "Snow normals" },
 	{ "Shaders.Terrain.Blending", "DebugView", "Terrain blending" },
 	{ "Shaders.Terrain.Blending", "Debug", "Terrain blending (debug)" },
 	{ "Shaders.Terrain.Displacement", "DebugView", "Terrain displacement" },
-	{ "Shaders.WetWorld.Main", "PersistentDebugView", "Wet world" },
-	{ "Shaders.WetnessEffects.HudRaindrops", "DebugView", "Raindrops on screen" },
-	{ "Shaders.WetnessEffects.Reflections", "DebugView", "Wet reflections" },
 	{ "Main.Main.Quality", "MsaaEdgeDebugView", "MSAA edge fix" },
 	{ "Main.Main.Quality", "GBufferView", "G-buffer" },
 	{ "Main.Main.Quality", "FirstPersonNativeDebug", "First-person native scale" },
 	{ "Shaders.ShadowsExteriors.Deferred", "DebugView", "Deferred sun" },
 	{ "Shaders.Skin.SSS", "DebugView", "Skin SSS" },
-	{ "Shaders.Puddles.Debug", "DebugView", "Puddles" },
-	{ "Shaders.WetnessEffects.Debug", "ShowCover", "Wetness cover" },
 	{ "Shaders.Debug.Main", "ClipView", "Clip view" },
 	{ "Shaders.HDR.Main", "ShowHudMask", "HDR HUD mask" },
 };
@@ -4966,15 +4851,6 @@ static void RenderDebugSettingsPage() {
 		{ "Shaders.Terrain.Displacement", "DebugView", "Terrain displacement (DebugView)", DbgKind::IntZero },
 		{ "Shaders.Grass.GPUGrass", "DebugView", "GPU grass (DebugView)", DbgKind::IntZero },
 		{ "Shaders.Grass.Interaction", "Debug", "Grass interaction (Debug)", DbgKind::BoolFalse },
-		{ "Shaders.SnowAccumulation.Main", "CapturedNormalsDebugView", "Snow normals (CapturedNormalsDebugView)", DbgKind::IntZero },
-		{ "Shaders.WetWorld.Main", "PersistentDebugView", "Wet world persistent (PersistentDebugView)", DbgKind::IntZero },
-		{ "Shaders.WetnessEffects.Debug", "ShowCover", "Wetness cover (ShowCover)", DbgKind::BoolFalse },
-		{ "Shaders.WetnessEffects.Debug", "WetnessOverride", "Wetness override", DbgKind::FloatNegOne },
-		{ "Shaders.WetnessEffects.Debug", "PuddleOverride", "Puddle override", DbgKind::FloatNegOne },
-		{ "Shaders.WetnessEffects.Debug", "RainOverride", "Rain override", DbgKind::FloatNegOne },
-		{ "Shaders.WetnessEffects.HudRaindrops", "DebugView", "HUD raindrops (DebugView)", DbgKind::IntZero },
-		{ "Shaders.WetnessEffects.Reflections", "DebugView", "Wetness reflections (DebugView)", DbgKind::BoolFalse },
-		{ "Shaders.Puddles.Debug", "DebugView", "Puddles (DebugView)", DbgKind::IntZero },
 	};
 	static const DbgItem kDbgMisc[] = {
 		{ "Shaders.Skin.Debug", "DebugView", "Skin (DebugView)", DbgKind::IntZero },
@@ -4992,7 +4868,7 @@ static void RenderDebugSettingsPage() {
 		{ "Shadows (Sun, Lamps & Clouds)", kDbgShadows, _countof(kDbgShadows) },
 		{ "Reflections, PBR & Materials", kDbgReflPbr, _countof(kDbgReflPbr) },
 		{ "Ray Tracing & Path Tracing", kDbgRt, _countof(kDbgRt) },
-		{ "Terrain, Grass & Weather", kDbgTerrain, _countof(kDbgTerrain) },
+		{ "Terrain & Grass", kDbgTerrain, _countof(kDbgTerrain) },
 		{ "Characters, AA, HDR & Misc", kDbgMisc, _countof(kDbgMisc) },
 	};
 
@@ -5297,7 +5173,7 @@ static void DrawSimpleEffectCard(const char* shader, const char* title, std::ini
 				const std::string subTitle = SimplePageTitle(sub) + "###cat_" + shader + "_" + sub;
 				const bool defOpen = !strcmp(sub, "Main") || !strcmp(sub, "Default") || !strcmp(sub, "Exterior") || !strcmp(sub, "Exteriors") ||
 					!strcmp(sub, "Interiors") || !strcmp(sub, "Scattering") || !strcmp(sub, "Forward") || !strcmp(sub, "GPUGrass") ||
-					!strcmp(sub, "Physical") || !strcmp(sub, "Blending") || !strcmp(sub, "FirstPersonView") || !strcmp(sub, "HudRaindrops");
+					!strcmp(sub, "Physical") || !strcmp(sub, "Blending") || !strcmp(sub, "FirstPersonView");
 				if (!MenuWidgets::SubHeader(subTitle.c_str(), defOpen, UnsavedSettings::Section(sec.c_str()))) continue;	// 2026-11-25 (unsaved marks)
 			}
 			if (sec == "Shaders.Terrain.Displacement" || sec == "Shaders.POM.Displacement") TessellationStatus();
@@ -5458,55 +5334,7 @@ static void RenderCatSky() {
 	CategoryFooter();
 }
 
-// 4. Weather & water
-static int WetnessMode() { return EffectOn("WetnessEffects") ? 1 : EffectOn("WetWorld") ? 2 : 0; }	// 2026-11-26 (unsaved marks): the picker's mode
-
-static void RenderCatWeather() {
-	PageTitle("Weather & water", "Rain, snow, surface wetness, puddles, and water shaders.");
-
-	// Competing wetness picker
-	if (MenuWidgets::SubHeader("Wetness system###cat_wet_mode", true, ModeMarked("wet", WetnessMode))) {	// 2026-11-25 (unsaved marks)
-		static const char* const kWetModes[] = { "Off", "WetnessEffects + Puddles (recommended)", "Legacy WetWorld" };
-		const int wetMode = WetnessMode();	// 2026-11-26 (unsaved marks)
-		ImGui::PushID("cat_wet");
-		const float ww = MenuWidgets::RowBegin("Rain wetness", MenuWidgets::ResetSlotWidth(), ModeMarked("wet", WetnessMode));
-		ImGui::SetNextItemWidth(ww);
-		const int picked = NamePicker("##wet", kWetModes[wetMode], kWetModes, 3, wetMode);
-		ImGui::PopID();
-		if (picked >= 0 && picked != wetMode) {
-			PickerWrites writes("wet", WetnessMode);	// 2026-11-26 (unsaved marks)
-			SetShaderEnabled("WetnessEffects", picked == 1);
-			SetShaderEnabled("WetWorld", picked == 2);
-			TheSettingManager->LoadSettings();
-		}
-		RestartBadge("Shaders.WetnessEffects.Status", "Enabled");
-		ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f));
-	}
-
-	if (BeginCategoryColumns()) {
-		ImGui::TableNextColumn();
-		DrawSimpleEffectCard("Precipitations", "Rain", { "Main" }, "Rain streak visibility, speed and refraction.");
-		DrawSimpleEffectCard("Snow", "Snowfall", { "Main" }, "Falling snow (world-space and classic).");
-		DrawSimpleEffectCard("SnowAccumulation", "Snow on ground", { "Main" }, "Snow build-up, melting and footprints.");
-		if (EffectOn("WetnessEffects")) {
-			DrawSimpleEffectCard("WetnessEffects", "Wetness & raindrops", { "Main", "Raindrops", "HudRaindrops" });
-			DrawSimpleEffectCard("Puddles", "Puddles", { "Main" }, "Dynamic rain puddles with ripples (needs restart to toggle).");
-		}
-		else if (EffectOn("WetWorld")) {
-			DrawSimpleEffectCard("WetWorld", "Legacy WetWorld", { "Main" });
-		}
-
-		ImGui::TableNextColumn();
-		DrawSimpleEffectCard("Water", "Water", { "Default", "Interiors", "Placed" }, "Water clarity, waves, caustics and reflections.");
-		DrawSimpleEffectCard("Underwater", "Underwater", {}, "Underwater depth tint and distortion.");
-		DrawSimpleEffectCard("WaterLens", "Water drops on screen", { "Main" }, "Dripping water on the camera when leaving water.");
-
-		ImGui::EndTable();
-	}
-	CategoryFooter();
-}
-
-// 5. Ground & plants
+// 4. Ground & plants
 static void RenderCatGround() {
 	PageTitle("Ground & plants", "Terrain blending, tessellation, parallax occlusion, strand grass, and wind in plants.");
 	if (BeginCategoryColumns()) {
@@ -5523,7 +5351,7 @@ static void RenderCatGround() {
 	CategoryFooter();
 }
 
-// 6. Characters
+// 5. Characters
 static void RenderCatCharacters() {
 	PageTitle("Characters", "Skin shading (outdoors and indoors), moving cloth, Pip-Boy sleeve fitting, and blood on hands/weapons.");
 	if (BeginCategoryColumns()) {
@@ -5539,7 +5367,7 @@ static void RenderCatCharacters() {
 	CategoryFooter();
 }
 
-// 7. Camera & colour
+// 6. Camera & colour
 static int ExposureMode() { return !EffectOn("Exposure") ? 0 : TheSettingManager->GetSettingI("Shaders.Exposure.Main", "Mode") == 1 ? 2 : 1; }	// 2026-11-26 (unsaved marks): the picker's mode
 
 static void RenderCatCamera() {
@@ -5590,7 +5418,7 @@ static void RenderCatCamera() {
 	CategoryFooter();
 }
 
-// 8. Anti-aliasing & sharpening
+// 7. Anti-aliasing & sharpening
 static void RenderCatAA() {
 	PageTitle("Anti-aliasing & sharpening", "Pick one anti-aliasing or upscaling method (FSR / DLSS / TAA / SMAA / FXAA), plus sharpening and de-banding.");
 
@@ -5673,7 +5501,6 @@ struct SimpleCategory {
 static const SimpleCategory kSimpleCategories[] = {
 	{ "@Cat.Lighting",   "Lighting & AO",              "AO, sky occlusion, bounce light (GI), PBR, specular, reflections, flashlight.", RenderCatLighting,  "AmbientLight, Specular, PBR, Reflections, Flashlight" },
 	{ "@Cat.Sky",        "Sky & atmosphere",           "Sky, volumetric clouds, fog, light shafts, god rays, sandstorms, heat haze.",   RenderCatSky,       "Sky, VolumetricClouds, VolumetricFog, VolumetricLight, GodRays, SunGlare, Sandstorm, HeatHaze" },
-	{ "@Cat.Weather",    "Weather & water",            "Rain, snow, wetness, puddles, and water.",                                      RenderCatWeather,   "Precipitations, Snow, SnowAccumulation, WetnessEffects, Puddles, Water, Underwater, WaterLens" },
 	{ "@Cat.Ground",     "Ground & plants",            "Terrain blending, tessellation, POM, strand grass, plants.",                    RenderCatGround,    "Terrain, POM, Grass, Plants" },
 	{ "@Cat.Characters", "Characters",                 "Skin shading, moving cloth, Pip-Boy sleeve fit, hand blood.",                   RenderCatCharacters,"Skin, Cloth, PipboyFit, HandBlood" },
 	{ "@Cat.Camera",     "Camera & colour",            "Tonemapping, exposure, HDR, bloom, LUTs, grading, DoF, motion blur, looks.",    RenderCatCamera,    "Tonemapping, Exposure, HDR, Bloom, Lens, LUT, Coloring, ImageAdjust, Cinema, Bodycam, DepthOfField, MotionBlur, LowHF" },
@@ -5943,7 +5770,6 @@ struct EffectGroup { const char* Name; const char* Entries; };
 static const EffectGroup kEffectGroups[] = {
 	{ "Lighting", "@IndirectLighting, AmbientLight, AmbientOcclusion, BounceLight, Specular, PBR, Reflections, Flashlight" },
 	{ "Sky and atmosphere", "Sky, VolumetricClouds, VolumetricFog, VolumetricLight, GodRays, SunGlare, Sandstorm, HeatHaze" },
-	{ "Weather and water", "Precipitations, Snow, SnowAccumulation, WetnessEffects, Puddles, WetWorld, Water, Underwater, WaterLens" },
 	{ "Ground and plants", "Terrain, POM, Grass, Plants" },
 	{ "Characters", "Skin, Cloth, PipboyFit, HandBlood" },
 	{ "Camera and colour", "Tonemapping, Exposure, HDR, Bloom, BloomLegacy, Lens, LUT, Coloring, ImageAdjust, Cinema, Bodycam, DepthOfField, MotionBlur, LowHF" },
@@ -6266,10 +6092,6 @@ static const CategoryScope kCategoryScopes[] = {
 		"Shaders.Sky.Main, Shaders.Sky.Physical, Shaders.Sky.Clouds, Shaders.VolumetricClouds.Main, Shaders.VolumetricFog.Main, Shaders.VolumetricFog.Night, "
 		"Shaders.VolumetricFog.Interiors, Shaders.VolumetricLight.Main, Shaders.VolumetricLight.Night, Shaders.GodRays.Main, Shaders.GodRays.Coloring, "
 		"Shaders.SunGlare.Main, Shaders.Sandstorm.Main, Shaders.HeatHaze.Main, Shaders.DustMotes.Main" },
-	{ "@Cat.Weather", "@Precipitations, @Snow, @SnowAccumulation, @WetnessEffects, @Puddles, @WetWorld, @Water, @Underwater, @WaterLens, "
-		"Shaders.Precipitations.Main, Shaders.Snow.Main, Shaders.SnowAccumulation.Main, Shaders.WetnessEffects.Main, Shaders.WetnessEffects.Raindrops, "
-		"Shaders.WetnessEffects.HudRaindrops, Shaders.Puddles.Main, Shaders.WetWorld.Main, Shaders.Water.Default, Shaders.Water.Interiors, "
-		"Shaders.Water.Placed, Shaders.WaterLens.Main" },
 	{ "@Cat.Ground", "@Terrain, @POM, @Grass, @Plants, @Foliage, Shaders.Terrain.Blending, Shaders.Terrain.Variation, Shaders.Terrain.Macro, "
 		"Shaders.Terrain.Parallax, Shaders.Terrain.Displacement, Shaders.POM.Main, Shaders.POM.Displacement, Shaders.Grass.Main, Shaders.Grass.GPUGrass, "
 		"Shaders.Grass.Wind, Shaders.Grass.Interaction, Shaders.Plants.Wind, Shaders.Foliage.Main" },
@@ -6315,7 +6137,6 @@ static const std::vector<VisualItem> kDebugPageExtras = {
 	{ "Main.Develop.PixelInspector", "Enabled, X, Y, LogEvery", nullptr },
 	{ "Main.Main.Misc", "PassFamilyView", nullptr },
 	{ "Shaders.AmbientLight.Main", "DebugGIExposure", nullptr },
-	{ "Shaders.WetnessEffects.Debug", "WetnessOverride, PuddleOverride, RainOverride", nullptr },
 };
 
 static bool DebugPageHas(const std::string& section, const std::string& key) {

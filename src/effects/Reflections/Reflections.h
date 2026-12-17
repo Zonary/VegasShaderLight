@@ -72,8 +72,8 @@ public:
 		D3DXVECTOR4	Grid2;		// x: 1 = the grid is in use, y: brightness, z: 1 = it carries colours
 		D3DXVECTOR4	Grid3;		// rgb: the light every surface gets here (AmbientLight's, linear)
 		D3DXVECTOR4	Material;	// UNOFFICIAL 2026-10-20 x: 1 = the material buffer is read, y: MaterialMaxRoughness, z: MaterialReflect
-		D3DXVECTOR4	WetFx;		// 2026-11-19 WetnessEffects consolidation: x 1 = active (+2 = SkylightingMode 1), y rainWetness, z puddleWetness, w MinRainWetness
-		D3DXVECTOR4	WetFx2;		// x MaxPuddleWetness, y PuddleRoughness, z AlbedoBuffer bound on stage 14 for CompositePS, w PuddlesOn
+		D3DXVECTOR4	WetFx;		// 2026-11-19 Wetness Effects' film (x 1 = active); its effect was removed 2026-11-28: always 0
+		D3DXVECTOR4	WetFx2;		// y the wet roughness, z AlbedoBuffer bound on stage 14 for CompositePS (x, w: 0, the removed film's and puddles')
 		D3DXMATRIX	ReplaceReproject;	// (2026-11-24) TESR_ReflReplaceReproject (ReplaceForward, EnvTemplate.hlsl): the same, into the frame Buffer holds
 	};
 	ConstantsStruct	Constants;
@@ -142,7 +142,6 @@ public:
 	bool				WeaponReflectionsActive() const;	// UNOFFICIAL 2026-11-24: the Vulkan weapon reflections run
 private:
 	bool				VulkanWeaponActive() const;
-	bool				PuddlesActive = false;	// 2026-11-08 Puddles: standing water left outdoors (the passes run for it after the rain)
 	float				WeaponFovScale() const;	// UNOFFICIAL 2026-10-30
 	bool				weaponFrame = false;	// UNOFFICIAL 2026-10-30: this frame's trace takes the first-person weapon too ([Shaders.Reflections.RT] Weapon)
 	ExtUniformBuffer	extUniforms;

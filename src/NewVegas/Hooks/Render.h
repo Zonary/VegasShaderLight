@@ -37,7 +37,7 @@ using RenderFirstPersonFn = void(__thiscall*)(Main*, NiDX9Renderer*, NiGeometry*
 extern RenderFirstPersonFn RenderFirstPerson;
 void __fastcall RenderFirstPersonHook(Main*, UInt32, NiDX9Renderer*, NiGeometry*, Sun*, BSRenderedTexture*);
 
-// Water: the reflection render, the LOD water height, the visibility test of a water node.
+// Water: the reflection render, the visibility test of a water node.
 using RenderReflectionsFn = void(__thiscall*)(WaterManager*, NiCamera*, ShadowSceneNode*);
 extern RenderReflectionsFn RenderReflections;
 void __fastcall RenderReflectionsHook(WaterManager*, UInt32, NiCamera*, ShadowSceneNode*);
@@ -45,10 +45,6 @@ void __fastcall RenderReflectionsHook(WaterManager*, UInt32, NiCamera*, ShadowSc
 using RenderPipboyFn = void(__thiscall*)(Main*, NiGeometry*, NiDX9Renderer*);
 extern RenderPipboyFn RenderPipboy;
 void __fastcall RenderPipboyHook(Main*, UInt32, NiGeometry*, NiDX9Renderer*);
-
-using GetWaterHeightLODFn = float(__thiscall*)(TESWorldSpace*);
-extern GetWaterHeightLODFn GetWaterHeightLOD;
-float __fastcall GetWaterHeightLODHook(TESWorldSpace*, UInt32);
 
 extern bool(__thiscall* IsWaterNodeVisible)(void*, void*, void*);
 bool __fastcall IsWaterNodeVisibleHook(void* This, UInt32 edx, void* Ref, void* Camera);

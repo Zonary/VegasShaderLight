@@ -2,7 +2,7 @@
 #include "DxvkLoader.h"
 
 // UNOFFICIAL 2026-10-28 CapturedNormals (docs/next/CAPTURED-NORMALS.md; macintroll's proposal, first reader: SnowAccumulation,
-// [Shaders.SnowAccumulation.Main] CapturedNormals). Every screen-space effect reads TESR_NormalsBuffer, rebuilt from the depth buffer:
+// [Shaders.SnowAccumulation.Main] CapturedNormals; removed 2026-11-28 with the Weather & water menu). Every screen-space effect reads TESR_NormalsBuffer, rebuilt from the depth buffer:
 // one flat normal per triangle, noisy at edges and under MSAA / FSR (triangle-shaped snow on rocks, cloud shadow crust, striped facing
 // terms). Here the surfaces' own smooth normals are written while they draw:
 //   - while the world's main opaque list draws (RenderBatches(1, 0x25B), GrassFirst::MainListHook), a screen-sized fp16 target is bound as
@@ -891,15 +891,13 @@ namespace CapturedNormals {
 	inline bool CompiledIn() {
 		if (!Checked) {
 			Checked = true;
-			Compiled = TheSettingManager->GetSettingI("Shaders.SnowAccumulation.Main", "CapturedNormals") != 0 ||
-				TheSettingManager->GetSettingI("Main.Main.Quality", "CapturedNormals") != 0;
+			Compiled = TheSettingManager->GetSettingI("Main.Main.Quality", "CapturedNormals") != 0;
 		}
 		return Compiled;
 	}
 
 	// UNOFFICIAL 2026-10-28 [Main.Main.Quality] CapturedNormals: the captured normals written INTO TESR_NormalsBuffer (the normal rebuilt
-	// from depth that every effect reads: AmbientOcclusion, AmbientLight, the sun / cloud / far shadows, Specular, point-shadow darkening,
-	// SnowAccumulation...), right after it is drawn and smoothed (ShaderManager::RenderDepthAndNormals). One full-screen pass: where this
+	// from depth that every effect reads: AmbientOcclusion, AmbientLight, the sun / cloud / far shadows, Specular, point-shadow darkening...), right after it is drawn and smoothed (ShaderManager::RenderDepthAndNormals). One full-screen pass: where this
 	// pixel's surface wrote its smooth normal, the distance matches the depth buffer and the normal is within ~60 degrees of the depth
 	// buffer's own facet there (CapturedNormalAgrees' rule), the buffer takes it (view space, as Normals.fx writes it); every other pixel
 	// is clipped and keeps the depth-rebuilt normal. Live (the templates need the switch at startup).
@@ -1836,7 +1834,7 @@ namespace CapturedNormals {
 		}
 	}
 
-	// Render.cpp, once a frame. wanted: a reader will use this frame's normals (SnowAccumulation with CapturedNormals on).
+	// Render.cpp, once a frame. wanted: a reader will use this frame's normals (the merge, the albedo buffer, the deferred flashlight).
 	inline void BeginFrame(IDirect3DDevice9* d, bool wanted) {
 		Data.x = 0.0f;	// nothing captured yet this frame
 		{	// UNOFFICIAL 2026-11-12 foliage records + CapturedCoverage: the keys (live), and whether the path tracer replaces the picture

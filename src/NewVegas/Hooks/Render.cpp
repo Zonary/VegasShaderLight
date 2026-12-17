@@ -889,11 +889,10 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 	DustDraw::BeginFrame();	// 2026-11-04 dust: which object draws may take it (core/DustDraw.h)
 	FoldHighlights::BeginFrame();	// UNOFFICIAL 2026-10-21 FoldHighlights
 	LinearScene::BeginFrame(TheRenderManager->device);	// UNOFFICIAL 2026-10-28 LinearScene
-	{	// UNOFFICIAL 2026-10-28 CapturedNormals: captured while a reader will use them this frame (SnowAccumulation's CapturedNormals, or
-		// [Main.Main.Quality] CapturedNormals: merged into the normals buffer every effect reads)
-		SnowAccumulationEffect* snow = TheShaderManager->Effects.SnowAccumulation;
+	{	// UNOFFICIAL 2026-10-28 CapturedNormals: captured while a reader will use them this frame
+		// ([Main.Main.Quality] CapturedNormals: merged into the normals buffer every effect reads)
 		// UNOFFICIAL 2026-10-31 AlbedoBuffer: its readers (DLSS RR's RRAlbedo 2, AmbientLight's AlbedoBuffer) ask for the capture too (AlbedoWanted)
-		CapturedNormals::BeginFrame(TheRenderManager->device, (snow && snow->Enabled && snow->CapturedNormals && snow->ShouldRender()) || CapturedNormals::MergeWanted() || CapturedNormals::AlbedoWanted() || FlashlightDeferred::Wanted());
+		CapturedNormals::BeginFrame(TheRenderManager->device, CapturedNormals::MergeWanted() || CapturedNormals::AlbedoWanted() || FlashlightDeferred::Wanted());
 		DisplaceHeight::BeginFrame();	// UNOFFICIAL 2026-11-01 SameHeight: it needs the draw hook (pass-through outside the main list)
 		FlashlightLamp::BeginFrame();	// UNOFFICIAL 2026-11-04: the objects the G-buffer holds, this frame and the last
 		if (DisplaceHeight::On) CapturedNormals::Hook(TheRenderManager->device);
@@ -914,7 +913,7 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 	{	// UNOFFICIAL 2026-10-29 ObjectMotion (2026-11-28: only while an effect that reads it is on)
 		const auto& fx = TheShaderManager->Effects;
 		const bool readers = (fx.TAA && fx.TAA->Enabled) || (fx.Reflections && fx.Reflections->Enabled) ||
-			(fx.AmbientLight && fx.AmbientLight->Enabled);	// (WetnessReflections never reads the buffer: Reflections' temporal pass does)
+			(fx.AmbientLight && fx.AmbientLight->Enabled);
 		ObjectMotion::BeginFrame(readers);
 	}
 	ViewModelMotion::BeginFrame();	// UNOFFICIAL 2026-11-21 ViewModelMotion
@@ -3616,8 +3615,6 @@ void __fastcall SetShadersHook(BSShader* This, UInt32 edx, UInt32 PassIndex) {
 	RmaosDraw::AfterBind();	// UNOFFICIAL 2026-11-19: re-bind stage 2 _rmaos / _m texture if the shader bind touched it
 	ReflectionProbe::AfterBind();  // UNOFFICIAL ReflectionClipFix: the clip plane re-issued once the pass's shaders are bound
 	HandBlood::SetForDraw();	// UNOFFICIAL: blood on the first-person weapon and gloves
-	if (TheShaderManager->Effects.HudRaindrops) TheShaderManager->Effects.HudRaindrops->SetDrawConstants(ShaderSplit::CurrentContext == ShaderSplit::FirstPerson);	// UNOFFICIAL 2026-11-04: rain drops (Wetness Effects HudRaindrops)
-	if (TheShaderManager->Shaders.Puddles) TheShaderManager->Shaders.Puddles->SetDrawConstants(ShaderSplit::CurrentContext == ShaderSplit::FirstPerson || (Geometry && Geometry->skinInstance));	// UNOFFICIAL 2026-11-12: no standing water on the first-person model or skinned meshes (actors)
 	LampScissor::OnBind(PixelShader, ShaderSplit::CurrentContext == ShaderSplit::World);	// UNOFFICIAL LampScissor
 	HiddenObjectCulling::OnBind(PixelShader);	// UNOFFICIAL HiddenObjectCulling: only lamp-only passes may be skipped
 	// The pass's shaders, for the per-draw code below and the diagnostics (GamePass.h).
@@ -4031,7 +4028,7 @@ static bool PlantPass(NiGeometry* geometry) {
 	return plant->second.second;
 }
 
-// UNOFFICIAL 2026-11-24: static tree/bush foliage meshes (pine needles, branches, fronds) get plant class 5 for SnowAccumulation exclusion.
+// UNOFFICIAL 2026-11-24: static tree/bush foliage meshes (pine needles, branches, fronds) get plant class 5 (it kept SnowAccumulation off them; that effect was removed 2026-11-28).
 static bool TreeFoliagePass(const NiSourceTexture* diffuse) {
 	if (!diffuse || !diffuse->ddsPath1) return false;
 	static std::unordered_map<const void*, std::pair<std::string, bool>> byTexture;
@@ -5321,16 +5318,6 @@ void __fastcall RenderPipboyHook(Main* This, UInt32 edx, NiGeometry* Geo, NiDX9R
 	WorldSceneGraph->UpdateParticleShaderFoV(fov);
 //	Player->SetFoV(Player->firstPersonFoV);
 	RenderPipboy(This, Geo, Renderer);
-}
-
-using GetWaterHeightLODMethod = float(__thiscall*)(TESWorldSpace*);
-GetWaterHeightLODMethod GetWaterHeightLOD = reinterpret_cast<GetWaterHeightLODMethod>(Hooks::GetWaterHeightLOD);
-float __fastcall GetWaterHeightLODHook(TESWorldSpace* This, UInt32 edx) {
-	
-	if (*(void**)This == reinterpret_cast<void*>(0x0103195C))
-		return TheShaderManager->Shaders.Water->Constants.Default.waterSettings.x;
-	return This->waterHeight;
-
 }
 
 // UNOFFICIAL 2026-10-30, ported from Balebandro/Physically-Based-Reloaded 1ce5d62 (Alejandro Martinez):

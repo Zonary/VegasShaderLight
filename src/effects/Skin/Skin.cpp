@@ -22,8 +22,8 @@ void SkinShaders::UpdateConstants() {
 
 	// Rain wets skin: smoother and shinier. The same rain / puddle factor the object and terrain shaders use.
 	float wetness = 0.0f;
-	if (isExterior && TheShaderManager->Effects.WetWorld) {
-		wetness = std::clamp(RainState::Factor() * RainWetness, 0.0f, 1.0f);	// UNOFFICIAL 2026-11-12 RainStateGuard (core/RainState.h; off: the old max of WetWorld's Data.x and z)
+	if (isExterior) {
+		wetness = std::clamp(RainState::Factor() * RainWetness, 0.0f, 1.0f);	// (core/RainState.h)
 	}
 	// Nothing occludes the sky the reflection samples, so indoors it would light skin from a sky it cannot see.
 	Constants.Look = D3DXVECTOR4(isExterior ? SkyReflection : 0.0f, wetness, Material.ShadowScatter, VanillaMatchedHighlights);
