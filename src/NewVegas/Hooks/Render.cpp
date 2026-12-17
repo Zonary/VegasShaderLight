@@ -117,6 +117,27 @@ namespace ObjectFrameCache {
 		}
 		return s;
 	}
+	static UInt32 GameFrame() { return TheFrameRateManager ? TheFrameRateManager->FrameNumber : 0; }	// UNOFFICIAL 2026-12-03 (perf, native fork)
+}
+
+// UNOFFICIAL 2026-12-03 (perf, native fork): PlantPass's and TreeFoliagePass's answers per texture for this frame. Their caches
+// compare the texture's path with the stored one at every ask (a freed texture's address can be reused); a texture an object is drawn
+// with stays alive for the frame (the rule MaterialRulesDraw::RuleFor's compare follows since 2026-11-04), so the answer found at a
+// texture's first ask of the frame is the one every later ask would find. Direct-mapped by the texture's address, valid for one frame
+// (the same two counts as ObjectFrameCache's slots); a collision just works the answer out again.
+namespace TextureFrameVerdict {
+	struct Slot { const NiSourceTexture* texture; UInt32 gameFrame, frame; SInt8 plant, tree; };	// -1: not worked out this frame
+	constexpr UInt32 kSlots = 4096;
+	static Slot Slots[kSlots] = {};
+	static Slot& For(const NiSourceTexture* texture) {
+		const UInt32 a = (UInt32)texture;
+		Slot& s = Slots[((a >> 4) ^ (a >> 16)) & (kSlots - 1)];
+		const UInt32 gameFrame = ObjectFrameCache::GameFrame();
+		if (s.texture != texture || s.frame != ObjectFrameCache::Frame || s.gameFrame != gameFrame) {
+			s.texture = texture; s.frame = ObjectFrameCache::Frame; s.gameFrame = gameFrame; s.plant = s.tree = -1;
+		}
+		return s;
+	}
 }
 
 // Everything from the start of the game's render call up to the world scene: NVR shadow maps,
@@ -1663,6 +1684,11 @@ namespace MaterialRulesDraw {
 	static unsigned ByTextureCleared = ~0u;
 	static float Current[12] = {};
 	static bool Active = false;		// Current holds a rule's values (sent; resent after each bind)
+	// UNOFFICIAL 2026-12-03 (perf, native fork): what Current was built from. The values are a function of the rule, MetalOn and
+	// MaterialRough.z alone (the table is read once), so a pass with the same three sends nothing, as the compare below found.
+	static int CurrentIndex = -1;
+	static bool CurrentMetalOn = false;
+	static float CurrentRoughZ = 0.0f;
 
 	static void Load() {
 		Loaded = true;
@@ -1728,6 +1754,7 @@ namespace MaterialRulesDraw {
 		}
 		if (!Loaded) Load();
 		const int index = pass && pass->geometry ? RuleForCached(pass->geometry, pbr->MaterialRulesSettings.LogMatches) : 0;
+		if (Active && index == CurrentIndex && pbr->MaterialRulesSettings.MetalOn == CurrentMetalOn && pbr->MaterialRough.z == CurrentRoughZ) return;
 		float values[12] = {
 			0.0f, 0.0f, 0.0f, 1.0f,
 			-1.0f, -1.0f, pbr->MaterialRough.z, 0.0f,
@@ -1746,6 +1773,7 @@ namespace MaterialRulesDraw {
 			values[9] = rule.Tint[1];
 			values[10] = rule.Tint[2];
 		}
+		CurrentIndex = index; CurrentMetalOn = pbr->MaterialRulesSettings.MetalOn; CurrentRoughZ = pbr->MaterialRough.z;	// (perf, above)
 		if (Active && !memcmp(values, Current, sizeof(values))) return;
 		memcpy(Current, values, sizeof(values));
 		Active = true;
@@ -1800,7 +1828,7 @@ namespace RmaosDraw {
 		float ReflRough = -1.0f; unsigned ReflGeneration = 0;	// UNOFFICIAL 2026-10-21 RoughnessOverrides (core/ReflMaterial.h), cached per map
 		unsigned long long Bytes = 0; double LastDrawMs = 0.0, LastSeenMs = 0.0; };
 	static std::unordered_map<std::string, Map> ByPath;			// normalised diffuse path -> its map
-	struct Entry { std::string Path; Map* Found; };
+	struct Entry { std::string Path; Map* Found; UInt32 Frame = 0, GameFrame = 0; };	// Frame, GameFrame: UNOFFICIAL 2026-12-03 (perf, native fork), when its path was last compared
 	static std::unordered_map<const NiSourceTexture*, Entry> ByTexture;
 	static size_t ByTextureCap = 4096;	// UNOFFICIAL 2026-11-12: ByTexture is bounded (CapTextureLookup above; Forget)
 	static unsigned ByTextureCleared = ~0u;
@@ -2227,11 +2255,15 @@ namespace RmaosDraw {
 			const NiSourceTexture* diffuse = lighting->ppTextures[0] ? lighting->ppTextures[0][0] : nullptr;
 			if (diffuse && diffuse->ddsPath1 && diffuse->ddsPath1[0]) {
 				auto known = ByTexture.find(diffuse);
-				if (known != ByTexture.end() && known->second.Path == diffuse->ddsPath1) map = known->second.Found;
+				// UNOFFICIAL 2026-12-03 (perf, native fork): the path compared once per texture per frame, as MaterialRulesDraw::RuleFor's (a texture an
+				// object is drawn with stays alive for the frame); the frame's two counts as ObjectFrameCache's slots
+				const UInt32 frame = ObjectFrameCache::Frame, gameFrame = ObjectFrameCache::GameFrame();
+				if (known != ByTexture.end() && known->second.Frame == frame && known->second.GameFrame == gameFrame) map = known->second.Found;
+				else if (known != ByTexture.end() && known->second.Path == diffuse->ddsPath1) { known->second.Frame = frame; known->second.GameFrame = gameFrame; map = known->second.Found; }
 				else {
 					Forget();	// UNOFFICIAL 2026-11-12: ByTexture was insert-only; bounded now (known is not used past here)
 					map = Find(MaterialRules::Normalize(diffuse->ddsPath1), pbr && pbr->RmaosSettings.LogMatches);
-					ByTexture[diffuse] = { std::string(diffuse->ddsPath1), map };
+					ByTexture[diffuse] = { std::string(diffuse->ddsPath1), map, frame, gameFrame };
 				}
 			}
 		}
@@ -4060,6 +4092,7 @@ namespace LampCountStats {
 // UNOFFICIAL 2026-11-04: whether the draw is a plant (the plant wind's Keywords, by its diffuse texture). With the plant wind off nothing
 // decides the plants (PlantWind::ForGeometry returns first): decided here, by the same lists, into the same cache (MaterialBuffer's plant
 // class).
+static bool PlantVerdict(const NiSourceTexture* diffuse);
 static bool PlantPass(NiGeometry* geometry) {
 	if (!geometry || geometry->skinInstance) return false;
 	BSShaderProperty* property = (BSShaderProperty*)geometry->GetProperty(NiProperty::PropertyType::kType_Shade);
@@ -4067,6 +4100,11 @@ static bool PlantPass(NiGeometry* geometry) {
 	NiSourceTexture** textures = ((BSShaderPPLightingProperty*)property)->ppTextures[0];
 	const NiSourceTexture* diffuse = textures ? *textures : nullptr;
 	if (!diffuse) return false;
+	TextureFrameVerdict::Slot& memo = TextureFrameVerdict::For(diffuse);	// UNOFFICIAL 2026-12-03 (perf, native fork): once per texture per frame
+	if (memo.plant < 0) memo.plant = PlantVerdict(diffuse) ? 1 : 0;
+	return memo.plant != 0;
+}
+static bool PlantVerdict(const NiSourceTexture* diffuse) {
 	auto plant = PlantWind::ByTexture.find(diffuse);
 	// UNOFFICIAL 2026-11-09 (sweep): the verdict is kept by the texture's address; a texture freed on a cell change and another made at the
 	// same address took the old one's (a wall written as a plant). The stored path is compared, as PlantWind's own readers do.
@@ -4080,8 +4118,14 @@ static bool PlantPass(NiGeometry* geometry) {
 }
 
 // UNOFFICIAL 2026-11-24: static tree/bush foliage meshes (pine needles, branches, fronds) get plant class 5 (it kept SnowAccumulation off them; that effect was removed 2026-11-28).
+static bool TreeFoliageVerdict(const NiSourceTexture* diffuse);
 static bool TreeFoliagePass(const NiSourceTexture* diffuse) {
 	if (!diffuse || !diffuse->ddsPath1) return false;
+	TextureFrameVerdict::Slot& memo = TextureFrameVerdict::For(diffuse);	// UNOFFICIAL 2026-12-03 (perf, native fork): once per texture per frame
+	if (memo.tree < 0) memo.tree = TreeFoliageVerdict(diffuse) ? 1 : 0;
+	return memo.tree != 0;
+}
+static bool TreeFoliageVerdict(const NiSourceTexture* diffuse) {
 	static std::unordered_map<const void*, std::pair<std::string, bool>> byTexture;
 	auto it = byTexture.find(diffuse);
 	if (it != byTexture.end() && it->second.first != diffuse->ddsPath1) { byTexture.erase(it); it = byTexture.end(); }

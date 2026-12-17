@@ -51,6 +51,7 @@ namespace ObjectMotion {
 		const void* data = nullptr; const void* skin = nullptr; const void* parent = nullptr;
 	};
 	inline std::unordered_map<NiGeometry*, Entry> Map;
+	inline UInt32 MapEpoch = 1;	// UNOFFICIAL 2026-12-03 (perf, native fork): changes whenever Map loses entries (NotedSlots below)
 	inline std::vector<NiGeometry*> Moving;
 	inline UInt32 NoteFrame = 0;		// the frame the notes are for (Moving is cleared when it changes)
 	inline UInt32 LastPrune = 0;
@@ -86,7 +87,7 @@ namespace ObjectMotion {
 		SkipCameraFollow = TheSettingManager->GetSettingI("Main.Main.Quality", "ObjectMotionSkipCameraFollow") != 0;
 		{ SettingManager::Configuration::ConfigNode node; IdentityCheck = !TheSettingManager->Config.FillNode(&node, "Main.Main.Quality", "ObjectMotionIdentity") || node.BoolValue; }
 		if (!Live) {
-			if (!Map.empty()) { Map.clear(); Moving.clear(); }
+			if (!Map.empty()) { Map.clear(); Moving.clear(); MapEpoch++; }	// (MapEpoch: UNOFFICIAL 2026-12-03, NotedSlots)
 			Data.x = 0.0f;
 			CamPrevKnown = false;
 			return;
@@ -99,7 +100,9 @@ namespace ObjectMotion {
 		// Forget what was not drawn for a second (gone, or out of view: its first frame back counts as still).
 		if (frame - LastPrune > 60) {
 			LastPrune = frame;
+			const size_t before = Map.size();
 			for (auto it = Map.begin(); it != Map.end();) { if (frame - it->second.seen > 60) it = Map.erase(it); else ++it; }
+			if (Map.size() != before) MapEpoch++;	// UNOFFICIAL 2026-12-03 (perf, native fork): entries gone, the addresses NotedSlots kept may be too
 		}
 	}
 
@@ -120,18 +123,29 @@ namespace ObjectMotion {
 	// object with several lamps) only found Map's entry already noted. Those are answered here, without the map: the geometries noted
 	// this frame, by address, in a direct-mapped table (a collision just takes the map's way, as before).
 	constexpr UInt32 kNotedSlots = 8192;
-	inline NiGeometry* NotedGeometry[kNotedSlots] = {};
-	inline UInt32 NotedFrame[kNotedSlots] = {};
 	inline UInt32 NotedSlot(const NiGeometry* geo) { const UInt32 a = (UInt32)geo; return ((a >> 4) ^ (a >> 17)) & (kNotedSlots - 1); }
+	// UNOFFICIAL 2026-12-03 (perf, native fork): one slot holds the geometry, the frame it was noted in and its Map entry's address,
+	// so its first note of the next frame finds the entry without the map's lookup (the sampler had that lookup at ~0.19 ms a frame in a
+	// 6,000-draw interior, mostly waiting for memory). An element of an unordered_map keeps its address until it is erased (a rehash does
+	// not move it); MapEpoch changes whenever Map loses entries, and a slot from another epoch looks the entry up again.
+	struct NoteSlot { NiGeometry* geo; UInt32 frame; Entry* entry; UInt32 epoch; };
+	inline NoteSlot NotedSlots[kNotedSlots] = {};
+	inline Entry& EntryFor(NiGeometry* geo, NoteSlot& n) {
+		if (n.geo == geo && n.entry && n.epoch == MapEpoch) return *n.entry;
+		Entry& e = Map[geo];
+		if (n.geo != geo) n.frame = 0;	// (another geometry's slot: not noted yet)
+		n.geo = geo; n.entry = &e; n.epoch = MapEpoch;
+		return e;
+	}
 
 	// After a world-context RenderPassStandard (rigid geometry).
 	inline void NoteRigid(NiGeometry* geo) {
 		if (!Live || !geo) return;
 		const UInt32 frame = NoteFrame;
-		const UInt32 slot = NotedSlot(geo);
-		if (NotedGeometry[slot] == geo && NotedFrame[slot] == frame) return;	// (Map[geo].seen == frame: the same answer)
-		NotedGeometry[slot] = geo; NotedFrame[slot] = frame;
-		Entry& e = Map[geo];
+		NoteSlot& n = NotedSlots[NotedSlot(geo)];
+		if (n.geo == geo && n.frame == frame) return;	// (Map[geo].seen == frame: the same answer)
+		Entry& e = EntryFor(geo, n);
+		n.frame = frame;
 		if (e.seen == frame) return;
 		const bool reused = Reidentify(e, geo);	// UNOFFICIAL 2026-11-09 ObjectMotionIdentity
 		e.hasPrev = e.seen == frame - 1 && !e.skinned && !reused;
@@ -191,7 +205,7 @@ namespace ObjectMotion {
 		NiSkinInstance* skin = geo->skinInstance;
 		if (!skin || !skin->BoneMatrixes || !skin->Bones || skin->Bones > 512 || !skin->SkinPartition) return;
 		const UInt32 frame = NoteFrame;
-		Entry& e = Map[geo];
+		Entry& e = EntryFor(geo, NotedSlots[NotedSlot(geo)]);	// UNOFFICIAL 2026-12-03 (perf, native fork): the kept address (NotedSlots)
 		if (e.seen == frame) return;
 		const bool reused = Reidentify(e, geo);	// UNOFFICIAL 2026-11-09 ObjectMotionIdentity
 		e.hasPrev = e.seen == frame - 1 && e.skinned && e.bones.size() == skin->Bones * 12u && !reused;
