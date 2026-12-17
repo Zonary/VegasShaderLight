@@ -677,11 +677,22 @@ float CloudShadowAt(float3 world) {
 // pixel by the blue noise), only from points on the same surface (within three radii in 3D: no background past an outline, no sky).
 // A curved mesh then reads as the smooth surface its triangles stand for; a flat wall or the ground reads its own normal, as before.
 // The disc is at most FacingMaxPixels across up close, at least 1.5 pixels far off.
+// UNOFFICIAL 2026-12-17 (native D3D9 fork; user's report: the land checkered under a cloud's shadow with a low sun): the land's triangles
+// are 128 game units across (a cell of 4096 split in 32 squares), far wider than that disc, so the land still read one flat normal per
+// triangle. With a low sun its N.L sits in the 0 .. 0.25 the test turns on, and each triangle, tilted a little differently, took the
+// shadow whole or in part: large light and dark triangles. Ground-like surfaces (the averaged normal under about 60 degrees from up)
+// whose N.L is near that range now average again over a wide disc of WideRadius game units (WideTaps points, at most WideMaxPixels
+// across), counting only points whose normal is within about 25 degrees of it: the next triangles of the land, not a rock, a wall or a
+// roof's other side standing on it. The land then reads as the smooth ground its triangles stand for. Walls, steep rock, characters and
+// a surface well inside or well outside the range are left as before (with a high sun the land's N.L is far above 0.25: nothing to do).
 static const float FacingRadius = 6.0;        // game units (about 9 cm): wider than a character's triangles
 static const float FacingMaxPixels = 256.0;
 static const int FacingTaps = 12;
+static const float WideRadius = 192.0;        // game units: one and a half of the land's squares
+static const float WideMaxPixels = 1024.0;    // pixels: the whole radius from about 3.5 m off (2000 pixels wide); closer, this size
+static const int WideTaps = 8;
 
-float SunFacing(float2 uv, float2 vpos, float depth, float3 eye, float3 centreNormal, float3 sunView) {
+float SunFacing(float2 uv, float2 vpos, float depth, float3 eye, float3 centreNormal, float3 sunView, float3 upView) {
 	float pixel = depth * 2.0 * TESR_ReciprocalResolution.x / TESR_ProjectionTransform[0][0];   // one pixel's width there, game units
 	float radius = clamp(FacingRadius / max(pixel, 1.0e-5), 1.5, FacingMaxPixels);               // pixels
 	float reach = 3.0 * radius * pixel;                                                          // game units: the same surface
@@ -698,7 +709,27 @@ float SunFacing(float2 uv, float2 vpos, float depth, float3 eye, float3 centreNo
 		sum += n * w;   // (stored unit length: no normalize per point, and nothing to turn into NaN where w is 0)
 		dir = mul(dir, golden);
 	}
-	return smoothstep(0.0, 0.25, dot(normalize(sum), sunView));
+	float3 surface = normalize(sum);
+	// 2026-12-17: the wide disc for the land (above). Only where the result can still change: ground-like, and N.L within reach of
+	// 0 .. 0.25 (a point's normal is at most about 32 degrees from the surface's, so the average moves N.L by less than 0.5).
+	float lit = dot(surface, sunView);
+	float ground = smoothstep(0.4, 0.6, dot(surface, upView));   // fades in between about 66 and 53 degrees from up
+	[branch] if (ground > 0.0 && lit > -0.5 && lit < 0.75) {
+		float wideRadius = clamp(WideRadius / max(pixel, 1.0e-5), 1.5, WideMaxPixels);   // pixels
+		float wideReach = 2.0 * wideRadius * pixel;                                       // game units
+		float3 wide = surface;
+		[loop] for (int j = 0; j < WideTaps; j++) {   // (dir goes on turning from the small disc's last point)
+			float2 tuv = uv + dir * (sqrt((j + 0.5) / WideTaps) * wideRadius) * TESR_ReciprocalResolution.xy;
+			float td = readDepthLod(tuv);
+			float3 n = tex2Dlod(TESR_NormalsBuffer, float4(tuv, 0, 0)).xyz * 2.0 - 1.0;
+			float near = 1.0 - saturate(length(toWorld(tuv) * td - centre) / wideReach);
+			float alike = saturate((dot(n, surface) - 0.85) * 10.0);   // 1 within about 18 degrees, 0 past about 32
+			wide += n * (near * alike);
+			dir = mul(dir, golden);
+		}
+		surface = normalize(lerp(surface, normalize(wide), ground));
+	}
+	return smoothstep(0.0, 0.25, dot(surface, sunView));
 }
 
 // ---- 0: Composite, full resolution ----
@@ -799,7 +830,8 @@ float4 CompositePS(VSOUT IN) : COLOR0 {
 			[branch] if (!debug && (shadow >= 1.0 || strength <= 0.0)) return color;
 			// The sun in the normals' (view) space: dot(V n, s) = dot(n, s V).
 			float3 sunView = mul(sunDir, (float3x3)TESR_ViewTransform);
-			float facing = SunFacing(uv, uv / TESR_ReciprocalResolution.xy, depth, eye, normalize(normalView), sunView);
+			float3 upView = mul(float3(0.0, 0.0, 1.0), (float3x3)TESR_ViewTransform);   // the world's up, the same way (2026-12-17)
+			float facing = SunFacing(uv, uv / TESR_ReciprocalResolution.xy, depth, eye, normalize(normalView), sunView, upView);
 			strength *= facing;
 			[branch] if (debug) return float4(shadow.xxx * lerp(0.4, 1.0, facing), 1.0);   // ShadowDebug: white lit, black shaded
 			// UNOFFICIAL 2026-10-13: the colour's trip into linear light and back only where the shadow changes it. With no
