@@ -181,10 +181,32 @@ PixResult main(PixVaryings pa, float2 vpos_s : VPOS) {
     // Dissolve with a screen-space dither instead: the share of pixels that survive follows the fade, so a tuft
     // thins out across the whole fade range. The cut-out alpha itself is unchanged.
     float dither_v = frac(52.9829189f * frac(dot(vpos_s, float2(0.06711056f, 0.00583715f))));
+#ifdef GRASS_ALPHA_TEST
+    // (2026-11-28, the game's MSAA off) The cut first, moved up from after the light with the same maths: a pixel it gives alpha 0 the
+    // alpha test removes (the game's own GRASS23x000.pso writes 1 / 0 for it too), so it skips the light as the TMS build's empty
+    // texels do. fwidth stays at top level, before any branch.
+    float grass_alpha = base_rgb.a > AlphaTestRef.x ? 1.0f : 0.0f;	// the game's cut (its fade is the dither above, as in the TMS build)
+    #ifdef ALPHA_HASH_ON
+    // UNOFFICIAL 2026-11-03 SmoothCutouts (Includes/AlphaHash.hlsl): on a hashed draw the cut takes noise; mode 2 softens the
+    // blade edge around AlphaTestRef while zeroing transparent DXT5 background fringe texels (prevents off-color chroma fireflies).
+    const float grass_style = AlphaHashStyle();
+    const float grass_width = max(fwidth(base_rgb.a) * (TESR_AlphaHash.z - 16.0f * grass_style), 1.0f / 255.0f);
+    if (NVR_AlphaHashDraw) {
+        if (TESR_AlphaHash.x > 0.5f) {
+            const float grass_band = grass_style > 5.5f ? 3.0f : grass_style > 4.5f ? 1.5f : grass_style > 2.5f ? 2.0f : 1.0f;
+            const float grass_soft = saturate((base_rgb.a - AlphaTestRef.x) * grass_band + AlphaTestRef.x);
+            const float coverage = TESR_AlphaHash.x > 1.5f
+                ? (base_rgb.a < AlphaTestRef.x * 0.25f ? 0.0f : grass_soft)
+                : saturate((base_rgb.a - AlphaTestRef.x) / grass_width + 0.5f);
+            grass_alpha = AlphaHashKeep(coverage, vpos_s, 37.0f) > 0.0f ? 1.0f : 0.0f;
+        }
+    }
+    #endif
+#endif
 #if defined(CAPTURED_FOLIAGE)
     const bool grass_seen = true;
 #elif defined(GRASS_ALPHA_TEST)
-    const bool grass_seen = !(pa.f_sun.w - dither_v < 0.0f);
+    const bool grass_seen = !(pa.f_sun.w - dither_v < 0.0f) && grass_alpha > 0.0f;
 #else
     const bool grass_seen = !(pa.f_sun.w - dither_v < 0.0f) && base_rgb.a > 0.0f;
 #endif
@@ -249,23 +271,7 @@ PixResult main(PixVaryings pa, float2 vpos_s : VPOS) {
     }
     clip(pa.f_sun.w - dither_v);
 #ifdef GRASS_ALPHA_TEST
-    pr.f_color.a = base_rgb.a > AlphaTestRef.x ? 1.0f : 0.0f;	// the game's cut (its fade is the dither above, as in the TMS build)
-#ifdef ALPHA_HASH_ON
-    // UNOFFICIAL 2026-11-03 SmoothCutouts (Includes/AlphaHash.hlsl): on a hashed draw the cut takes noise; mode 2 softens the
-    // blade edge around AlphaTestRef while zeroing transparent DXT5 background fringe texels (prevents off-color chroma fireflies).
-    const float grass_style = AlphaHashStyle();
-    const float grass_width = max(fwidth(base_rgb.a) * (TESR_AlphaHash.z - 16.0f * grass_style), 1.0f / 255.0f);
-    if (NVR_AlphaHashDraw) {
-        if (TESR_AlphaHash.x > 0.5f) {
-            const float grass_band = grass_style > 5.5f ? 3.0f : grass_style > 4.5f ? 1.5f : grass_style > 2.5f ? 2.0f : 1.0f;
-            const float grass_soft = saturate((base_rgb.a - AlphaTestRef.x) * grass_band + AlphaTestRef.x);
-            const float coverage = TESR_AlphaHash.x > 1.5f
-                ? (base_rgb.a < AlphaTestRef.x * 0.25f ? 0.0f : grass_soft)
-                : saturate((base_rgb.a - AlphaTestRef.x) / grass_width + 0.5f);
-            pr.f_color.a = AlphaHashKeep(coverage, vpos_s, 37.0f) > 0.0f ? 1.0f : 0.0f;
-        }
-    }
-#endif
+    pr.f_color.a = grass_alpha;	// (2026-11-28: the cut, SmoothCutouts' hash included, is taken above, before the light)
 #else
     pr.f_color.a = saturate(base_rgb.a * 1.75f);
 #endif

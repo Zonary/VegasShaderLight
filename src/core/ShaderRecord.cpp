@@ -448,7 +448,12 @@ void ShaderRecord::BuildDefines(ShaderTemplate& Template, const D3DXMACRO* Overr
 	// span that binds their targets. Their maths ran on every grass pixel for nothing (the colour record's second sky, ambient and sun light
 	// with CapturedGrassTint). Only at the AlbedoBuffer level (3; GBufferV2's deferred foliage is left as it was). The picture is the same:
 	// the records are COLOR1-3 only. Defined only then: every other shader's text, and so its cache entry, is unchanged.
-	if (CapturedNormals::AlbedoCompiledIn() && !CapturedNormals::V2CompiledIn() && NvrGameMultisample.x > 1.0f && !DxvkCompute::Available())
+	// (2026-11-28, the game's MSAA off, TAA alone) Also without the game's MSAA when SunGI ([Shaders.AmbientLight.Main] SunGI) is off at
+	// startup: at this level its bounce is the records' only reader (CapturedNormals::BeginFrame: GrassNow from SunGIWantsAlbedo; SunFar's
+	// GrassForSunFar never runs, this build has no SunFar effect; LeafNow needs DeferredFoliage, which needs GBufferV2). SunGI turned on
+	// later finds no grass writer, as BeginFrame logs, and the grass keeps its depth-rebuilt normal until a restart.
+	if (CapturedNormals::AlbedoCompiledIn() && !CapturedNormals::V2CompiledIn() && !DxvkCompute::Available() &&
+		(NvrGameMultisample.x > 1.0f || !TheSettingManager->GetSettingI("Shaders.AmbientLight.Main", "SunGI")))
 		AppendDefine("FOLIAGE_RECORDS_OFF", "1");
 	// UNOFFICIAL 2026-11-16 fd-batchE ([Main.Main.Quality] DeferredADFog, restart, default off; docs/next/FD-BATCH-E.md item 19): the light-only
 	// base pass (AD) sends the game's fog amount and its deferred records keep 1 - that fog (ObjectTemplate.hlsl / ParallaxTemplate.hlsl

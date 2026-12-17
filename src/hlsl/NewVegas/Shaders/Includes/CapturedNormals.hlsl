@@ -248,7 +248,8 @@
     // texel below half coverage) gives alpha 0 on all three: unwritten on an opaque draw, and under the grass's SRCALPHA / INVSRCALPHA blend
     // the texel is left as it was. The targets are bound for them only while the path tracer replaces the picture.
     // UNOFFICIAL 2026-11-28 (native D3D9 fork, grass optimization): FOLIAGE_RECORDS_OFF (ShaderRecord::BuildDefines: native D3D9 with the
-    // game's MSAA, where CapturedNormals::BeginSpan never binds the records' targets) leaves the records out: nothing could receive them.
+    // game's MSAA, where CapturedNormals::BeginSpan never binds the records' targets; or without it while SunGI, their only reader at this
+    // level, is off at startup) leaves the records out: nothing would read them.
     #if CAPTURED_NORMALS_ON >= 3 && !defined(FOLIAGE_RECORDS_OFF)
         #define CAPTURED_FOLIAGE 1
         #define CAPTURED_FOLIAGE_OUTPUTS float4 capturedPad1 : COLOR1; float4 capturedPad2 : COLOR2; float4 capturedNormal : COLOR3;

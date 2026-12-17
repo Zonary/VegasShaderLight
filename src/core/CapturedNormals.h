@@ -1868,7 +1868,7 @@ namespace CapturedNormals {
 				if (state != GrassState && (state != 0 || GrassState > 0) && GrassStateLogs < 24) {
 					GrassStateLogs++;
 					static const char* const text[] = { "off (the key)",
-						"on, but cannot run: no grass shader was compiled with the records (needs [Main.Main.Quality] CapturedNormals, MaterialBuffer and AlbedoBuffer at startup, and Vegas Shaders' grass shaders)",
+						"on, but cannot run: no grass shader was compiled with the records (needs [Main.Main.Quality] CapturedNormals, MaterialBuffer and AlbedoBuffer at startup, and Vegas Shaders' grass shaders; on native D3D9 they are left out with the game's MSAA on, or with SunGI off at startup: restart with SunGI on)",
 						"(unused)", "WRITTEN for SunGI (the bounce's colour and the normal on grass)",
 						"on, but not written now: the deferred flashlight lights the grass itself (its light pass would light the records too)",
 						"on, but not written now: nothing reads them (no SunGI)",
