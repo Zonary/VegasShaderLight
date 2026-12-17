@@ -1,6 +1,6 @@
 # VolumetricClouds - notes
 
-**Native D3D9 fork (2026-11-28): no shadows.** The shadow effects (ShadowsExteriors, ShadowsInteriors, SunFar, PointShadows, CloudShadows, ContactHardening) are gone from this build. Forward cloud shadows are gone; the Shadows setting only feeds the SunFar path, which this build does not have.
+**Native D3D9 fork (2026-11-28): no shadows.** The shadow effects (ShadowsExteriors, ShadowsInteriors, SunFar, PointShadows, CloudShadows, ContactHardening) are gone from this build. Forward cloud shadows are gone; the cloud shadow is drawn by the composite alone (its strength is the Shadows setting), see "Composite cloud shadow" below.
 
 
 The shader's own header (`src/hlsl/NewVegas/Effects/VolumetricClouds.fx.hlsl`) describes the passes. This file holds what the header does
@@ -65,4 +65,18 @@ their light).
   is left as it is before any normal but its own (the water test) is read.
 - Look: a mesh with triangles larger than the disc (a tent's big panels) can still show a soft edge where two panels straddle the
   line. Cost: up to 24 more reads per pixel, only where a cloud's shadow falls (check "Clouds composite" with F10 under a cloud).
+- 2026-12-17 (user's report: the land checkered under a cloud's shadow, large light and dark triangles): the land's triangles are
+  128 game units across (a 4096-unit cell in 32 squares), far wider than the 6-unit disc, so the land still read one flat normal
+  per triangle. With a low sun the ground's N.L sits in the 0 .. 0.25 the test turns on, and each triangle, tilted a little
+  differently, took the shadow whole or in part. Ground-like surfaces (the averaged normal under about 60 degrees from up, faded
+  in between about 66 and 53) whose N.L is between -0.5 and 0.75 now average again over a wide disc: 8 points over 192 game units
+  (1.5 land squares; at most 1024 pixels, so the whole radius from about 3.5 m off at 2000 pixels wide), each weighted by its 3D
+  distance (nothing past two radii) and by how alike its normal is to the surface's (full within about 18 degrees, none past
+  about 32: the next triangles of the land count, a rock, a wall or a roof's other side standing on it do not).
+  - Right: the land under a cloud's shadow is evenly shaded at any sun height; with `ShadowDebug` the ground shows no triangles.
+  - Unchanged: walls and steep rock (over about 66 degrees from up), and any surface with N.L above 0.75 (the land with a high sun:
+    no extra reads) or below -0.5.
+  - Cost: up to 16 more reads per pixel, only on ground-like pixels under a cloud's shadow with N.L in that range (a low sun, or
+    slopes turned from it). The points are blue-noise turned per pixel, so the average is a little noisy; TAA evens it out.
+  - Not tested in game when written.
 - The Vulkan composite (`Compute/VolumetricCloudsComposite.frag`, the DXVK fork only) is not changed.
