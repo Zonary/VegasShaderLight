@@ -1539,6 +1539,9 @@ void ShaderManager::RenderEffects(IDirect3DSurface9* RenderTarget) {
 	static CpuTimer frameIntervalTimer("Frame interval (CPU)");
 	if (Player->parentCell && !InterfaceManager->IsActive(Menu::kMenuType_Loading) && Global->OnKeyDown(0x44)) {
 		GpuTimer::Enabled = !GpuTimer::Enabled;
+#if NVR_TEST_TOOLS
+		CpuSampler::OnF10(GpuTimer::Enabled);	// UNOFFICIAL 2026-12-03 (perf, native fork): the sampling profiler runs with F10 (CpuSampler.h)
+#endif
 		Logger::Log("GPU PROFILE P78 test (forward quality + culling + lamp trims) %s (F10), effects %s, D3D9 runtime: %s", GpuTimer::Enabled ? "enabled" : "paused",
 			TheSettingManager->SettingsMain.Main.RenderEffects ? "on" : "OFF", TheRenderManager->D3D9RuntimeDescription());
 		LogActiveImageSpaceEffects();

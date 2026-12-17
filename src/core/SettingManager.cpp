@@ -74,6 +74,7 @@ static bool RetiredSetting(const std::string& Name) {
 		"Shaders.Reflections.Main.HiZ", "Shaders.Reflections.Main.HiZSafeCells",
 		"Shaders.Reflections.Main.HiZCheck", "Shaders.Reflections.Main.HiZInteriorsTest",
 		"Shaders.Reflections.RT.DenoiserClip",
+		"Main.Main.Performance.MenuHiddenLean",	// (2026-12-17: the menu is always lean while closed)
 	};
 	for (const char* k : kKeys) if (Name == k) return true;
 	// (2026-11-19: BloodFlow, BloodLens, and dead Blood stub removed; keep old user configs quiet)

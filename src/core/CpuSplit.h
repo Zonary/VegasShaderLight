@@ -279,10 +279,12 @@ namespace CpuSplit {
 	struct Stamp { UInt32 id; LONGLONG t; };
 	static const UInt32 kMainCap = 2048, kAICap = 256;
 	struct StampList { volatile LONG count; Stamp* items; UInt32 cap; };
-	static Stamp MainStamps[kMainCap], AIStamps[3][kAICap];
-	static StampList Lists[kListCount] = { { 0, MainStamps, kMainCap }, { 0, AIStamps[0], kAICap }, { 0, AIStamps[1], kAICap }, { 0, AIStamps[2], kAICap } };
+	// UNOFFICIAL 2026-12-03 (perf): inline, not static -- one copy for the whole DLL. As statics in this header every .cpp had its own,
+	// and the test-only CpuSampler (compiled in ShaderManager.cpp) read an empty one: every sample in "(none)", no AI threads found.
+	inline Stamp MainStamps[kMainCap], AIStamps[3][kAICap];
+	inline StampList Lists[kListCount] = { { 0, MainStamps, kMainCap }, { 0, AIStamps[0], kAICap }, { 0, AIStamps[1], kAICap }, { 0, AIStamps[2], kAICap } };
 
-	static DWORD AIThreadIds[kListCount];	// the thread each AI list was last stamped on (for the test-only CpuSampler)
+	inline DWORD AIThreadIds[kListCount];	// the thread each AI list was last stamped on (for the test-only CpuSampler)
 	static UInt32 Targets[kSiteCount];		// where each patched call goes now (the game's function, or another plugin's hook)
 	static bool Patched[kSiteCount];
 	static UInt8* Code = nullptr;			// the stubs: one common stub, then 16 bytes per site

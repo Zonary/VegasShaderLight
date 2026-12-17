@@ -480,13 +480,15 @@ static void FeedKeyboard() {
 	}
 }
 
-// UNOFFICIAL 2026-10-30 MenuHiddenLean ([Main.Main.Performance], live; ROOTPLAN round 7 step 18): with the menu closed the
+// UNOFFICIAL 2026-10-30 (ROOTPLAN round 7 step 18; was the MenuHiddenLean setting until 2026-12-17): with the menu closed the
 // Win32 backend still asked Windows for the foreground window and the cursor every frame (~0.7-0.9 % of the main thread).
 // Closed, only what a hidden frame needs is set here (the display size and the time step); open, the backend runs as usual.
 static void BackendNewFrame() {
 	static bool backendRan = true;
-	const bool lean = ImGuiManager::IsVisible() == false && TheSettingManager &&
-		TheSettingManager->GetSettingI("Main.Main.Performance", "MenuHiddenLean");
+	// UNOFFICIAL 2026-12-03 (perf, native fork): always lean with the menu closed. The MenuHiddenLean setting that chose it was
+	// off by default (the backend's Windows calls stayed at ~1 % of the main thread) and was looked up by name every frame; it is
+	// gone (an old toml's line is skipped quietly, SettingManager RetiredSetting).
+	const bool lean = ImGuiManager::IsVisible() == false;
 	if (!lean) {
 		ImGui_ImplWin32_NewFrame();	// (the first frame back: its time step spans the closed frames)
 		backendRan = true;
@@ -3687,7 +3689,7 @@ static const MenuGroup kMenuGroups[] = {
 		"ReShadeDepthCompat, ReShadeNVRDepth, ReShadeBeforeHUD, ReShadeUnderNVRMenu, ReShadeDepthNearRemap, ReShadeMenuGuard, "
 		"ReShadeMenuGuardEffects, ReShadeMenuGuardVATS, ReShadeGameValues, ReShadeDepthCheck",
 		FogType::None, false, "For ReShade users: depth for ReShade's effects, ReShade under the HUD and menus, and pausing effects in menus.", nullptr },
-	{ "Main.Main.Performance", "CPU savings", "SkipRedundantConstants, SettingsCache, PreDecodeCache, MenuHiddenLean",
+	{ "Main.Main.Performance", "CPU savings", "SkipRedundantConstants, SettingsCache, PreDecodeCache",
 		FogType::None, false, "Small savings on the processor: work skipped when nothing changed.", nullptr },
 	{ "Main.Main.Performance", "Full-screen effect passes",
 		"FrameChain, CompositeApply, ChainUsesGameTexture, MergedDepthNormals, SkipIdentityExposure, SlimDepthBuffer",

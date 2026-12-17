@@ -19,6 +19,7 @@
 // Hooked on the function bodies (Detours), not in the device's vtable: the native D3D9 runtime rewrites the vtable
 // every frame (measuring build's lesson).
 #include "LinearPreDecode.h"	// UNOFFICIAL 2026-10-17 LinearPreDecode: decodes the lit objects' colour constants here
+#include <emmintrin.h>	// UNOFFICIAL 2026-12-03 (perf): Redundant's SSE2 compare
 #include "DrawState.h"	// UNOFFICIAL 2026-11-04 DrawStateTracking: the pixel shader and lost-state events
 
 namespace ConstantFilter {
@@ -74,13 +75,19 @@ namespace ConstantFilter {
 			for (UINT i = start; i < Registers && i < start + count; i++) copy.known[i] = false;
 			return false;
 		}
-		bool same = true;
-		for (UINT i = 0; i < count; i++) {
-			if (!copy.known[start + i] || memcmp(copy.value[start + i], data + i * 4, sizeof(float) * 4) != 0) { same = false; break; }
+		// UNOFFICIAL 2026-12-03 (perf, native fork): the same bitwise test as memcmp, one SSE2 compare per register (the
+		// sampler had this function at ~3.7 % of the main thread in a 6,000-draw interior); on a difference only the registers
+		// from the first changed one on are copied (the ones before it hold these values already and stay known).
+		UINT i = 0;
+		for (; i < count; i++) {
+			if (!copy.known[start + i]) break;
+			const __m128i held = _mm_loadu_si128((const __m128i*)copy.value[start + i]);
+			const __m128i sent = _mm_loadu_si128((const __m128i*)(data + i * 4));
+			if (_mm_movemask_epi8(_mm_cmpeq_epi32(held, sent)) != 0xFFFF) break;
 		}
-		if (same) return count > 0;
-		memcpy(copy.value[start], data, sizeof(float) * 4 * count);
-		for (UINT i = 0; i < count; i++) copy.known[start + i] = true;
+		if (i == count) return count > 0;
+		memcpy(copy.value[start + i], data + i * 4, sizeof(float) * 4 * (count - i));
+		for (; i < count; i++) copy.known[start + i] = true;
 		return false;
 	}
 

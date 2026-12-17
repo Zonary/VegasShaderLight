@@ -70,7 +70,7 @@ namespace CpuSampler {
 	inline Kind KindOf(const char* name) {
 		char n[64]; strcpy_s(n, name); _strlwr_s(n);
 		if (!strcmp(n, "falloutnv.exe")) return kExe;
-		if (!strcmp(n, "newvegasreloaded.dll")) return kNVR;
+		if (!strcmp(n, "newvegasreloaded.dll") || !strcmp(n, "vegasshaders.dll") || !strcmp(n, "vegasshaderlight.dll")) return kNVR;	// UNOFFICIAL 2026-12-03: the DLL's names
 		if (strstr(n, "d3d9") || strstr(n, "nvd3dum") || strstr(n, "nvwgf") || strstr(n, "nvgpucomp") || strstr(n, "atiumd") || strstr(n, "aticfx") ||
 			strstr(n, "igdumd") || strstr(n, "igd9") || strstr(n, "dxgi") || strstr(n, "dxvk") || strstr(n, "d3dx9")) return kDriver;
 		if (!strcmp(n, "ntdll.dll") || !strcmp(n, "kernel32.dll") || !strcmp(n, "kernelbase.dll") || !strcmp(n, "ucrtbase.dll") || !strcmp(n, "msvcrt.dll") ||
@@ -259,8 +259,8 @@ namespace CpuSampler {
 				fputc('\n', Out);
 			}
 		};
-		dump("L", Leaves, 1500);
-		dump("C", Callers, 600);
+		dump("L", Leaves, 4000);	// UNOFFICIAL 2026-12-03 (perf): 1500 left a long tail out of the per-function sums
+		dump("C", Callers, 1500);
 		fflush(Out);
 		memset(Counts, 0, sizeof(Counts));
 		memset(KernelCounts, 0, sizeof(KernelCounts));
@@ -344,6 +344,22 @@ namespace CpuSampler {
 		if (!th) { Logger::Log("UNOFFICIAL CpuSampler (test build): no thread; off"); Hz = 0; return; }
 		CloseHandle(th);
 		Logger::Log("UNOFFICIAL CpuSampler (test build): sampling the main and AI threads at %d Hz -> %s", Hz, path);
+	}
+
+	// UNOFFICIAL 2026-12-03 (perf, native fork): also started by F10 (ShaderManager::RenderEffects), without a shot list. While F10
+	// profiling is on, the samples are written in 10-second slices (shots 1000, 1001, ...; a slice can be left out offline, e.g. one where
+	// the camera went to vanity mode); F10 off closes the last one. Read by ShotNow / SlugOf (SettingShots.h) on the sampler thread.
+	inline const int kF10FirstShot = 1000;
+	inline LONGLONG F10Start = 0;
+	inline int F10Slice() {
+		const LONGLONG start = F10Start;
+		if (!GpuTimer::Enabled || !start || QpcFreq <= 1) return -1;
+		return kF10FirstShot + (int)((Qpc() - start) / (10 * QpcFreq));
+	}
+	inline void OnF10(bool on) {
+		if (!on) { F10Start = 0; return; }
+		if (!Started) { Hz = 1000; Start(); }
+		if (Hz > 0) F10Start = Qpc();
 	}
 #else
 	inline int Hz = 0;

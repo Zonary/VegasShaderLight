@@ -1094,6 +1094,6 @@ namespace SettingShots {
 
 #if NVR_TEST_TOOLS
 // CpuSampler's view of the run (read on its own thread; the list does not change during a run)
-inline int CpuSampler::ShotNow() { return SettingShots::Running ? (int)SettingShots::Index : -1; }
-inline const char* CpuSampler::SlugOf(int shot) { return shot >= 0 && (size_t)shot < SettingShots::List.size() ? SettingShots::List[shot].slug.c_str() : "?"; }
+inline int CpuSampler::ShotNow() { return SettingShots::Running ? (int)SettingShots::Index : CpuSampler::F10Slice(); }	// UNOFFICIAL 2026-12-03: or F10's slices
+inline const char* CpuSampler::SlugOf(int shot) { return !SettingShots::Running && shot >= CpuSampler::kF10FirstShot ? "f10-slice" : shot >= 0 && (size_t)shot < SettingShots::List.size() ? SettingShots::List[shot].slug.c_str() : "?"; }
 #endif
