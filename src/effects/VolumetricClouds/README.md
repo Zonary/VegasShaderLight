@@ -78,5 +78,5 @@ their light).
     no extra reads) or below -0.5.
   - Cost: up to 16 more reads per pixel, only on ground-like pixels under a cloud's shadow with N.L in that range (a low sun, or
     slopes turned from it). The points are blue-noise turned per pixel, so the average is a little noisy; TAA evens it out.
-  - Not tested in game when written.
+  - Tested in game on 2026-12-17 (user): the land's checkered triangles under a cloud's shadow are gone.
 - The Vulkan composite (`Compute/VolumetricCloudsComposite.frag`, the DXVK fork only) is not changed.
