@@ -287,7 +287,12 @@ float4 MarchRay(float3 dir, float jitter, float stepScale, bool fixedExit = fals
 	float tStart = ShellDistance(dir.z, baseAbove);
 	float tEnd = ShellDistance(dir.z, baseAbove + Thickness);
 	if (dir.z < -0.15 || tStart > MaxDistance) return float4(0.0, 0.0, 0.0, 1.0);
-	tEnd = min(tEnd, tStart + 4.0 * Thickness + 8000.0);      // flat rays near the horizon cross a long slab: cap it
+	float tCap = tStart + 4.0 * Thickness + 8000.0;
+	// UNOFFICIAL 2026-11-28 (native D3D9 fork, performance): how many steps the ordinary techniques' rays take (see the loop below).
+	// A ray that is not capped reaches the top of the layer at step 'steps'; a capped one (near the horizon) ran all 64 steps of the
+	// loop before and still does, so the horizon is drawn as it was.
+	float count = steps + step(tCap, tEnd) * (64.0 - steps);
+	tEnd = min(tEnd, tCap);      // flat rays near the horizon cross a long slab: cap it
 	float dt = (tEnd - tStart) / steps;
 
 	float3 light = normalize(TESR_SunDirection.xyz);
@@ -367,8 +372,12 @@ float4 MarchRay(float3 dir, float jitter, float stepScale, bool fixedExit = fals
 	// fill the loop, so what changes is that a ray stops once the cloud is opaque (what is left to see is under 1 %) instead of
 	// marching, and lighting, the hundreds of metres of storm behind its surface (with Steps 256 on the Vulkan march, most of a
 	// storm's cost). (The water reflection's shorter march also stops at its own steps.) The ordinary techniques: as before.
-	[loop] for (float i = 0.0; i < 64.0 && (!(fixedExit || towers) || !(i >= steps || transmittance < 0.01)); i += 1.0) {
-		if (!(fixedExit || towers) && (i >= steps || transmittance < 0.01)) break;
+	// UNOFFICIAL 2026-11-28 (native D3D9 fork, performance): the ordinary techniques (March, Reflection) now exit too, in the form that
+	// compiles to a real exit (the test in the condition, with the constant 64 bound kept). Each ray stops once the cloud in front is
+	// opaque (under 1 % of the light left to come through) or after 'count' steps: an uncapped ray at the top of the layer (every later
+	// sample was above it, density exactly 0), a capped ray after all 64 as before. Before, every ray ran 64 steps and went on marching
+	// and lighting the cloud behind an opaque one. (Without the constant bound, 'i < count' alone, the compiler ran past 27 minutes.)
+	[loop] for (float i = 0.0; i < 64.0 && !(i >= ((fixedExit || towers) ? steps : count) || transmittance < 0.01); i += 1.0) {
 		float t = tStart + (i + jitter) * dt;
 		float altitude = camera.z + t * dir.z + t * t / (2.0 * EarthRadius);
 		float h = (altitude - Base) / Thickness;
@@ -753,10 +762,15 @@ float4 CompositePS(VSOUT IN) : COLOR0 {
 			// noise, worst on the outline (and on the extra pixel of depth round every outline that the game's MSAA leaves: the nearest
 			// sample's): there it mostly read as facing the sun, full shadow on the rim and part of it inside, a dark outline round every
 			// bush under a cloud. The average makes the rim match what is round it; on solid surfaces it moves an edge by a pixel at most.
+			// UNOFFICIAL 2026-11-28 (native D3D9 fork, performance): the sun is turned into the normals' space once, instead of each of the
+			// eight neighbours' normals into world space: dot(V n, s) = dot(n, s V), the same value. The centre is not read again.
+			float3 sunView = mul(sunDir, (float3x3)TESR_ViewTransform);
 			[unroll] for (int ny = -1; ny <= 1; ny++) {
 				[unroll] for (int nx = -1; nx <= 1; nx++) {
-					float3 n = mul((float3x3)TESR_ViewTransform, normalize(tex2Dlod(TESR_NormalsBuffer, float4(uv + float2(nx, ny) * TESR_ReciprocalResolution.xy, 0, 0)).xyz * 2.0 - 1.0));
-					facing += (nx == 0 && ny == 0) ? 0.0 : smoothstep(0.0, 0.25, dot(n, sunDir));
+					if (nx != 0 || ny != 0) {
+						float3 n = normalize(tex2Dlod(TESR_NormalsBuffer, float4(uv + float2(nx, ny) * TESR_ReciprocalResolution.xy, 0, 0)).xyz * 2.0 - 1.0);
+						facing += smoothstep(0.0, 0.25, dot(n, sunView));
+					}
 				}
 			}
 			facing /= 9.0;

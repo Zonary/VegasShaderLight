@@ -93,6 +93,28 @@ int main(int argc, char** argv) {
 		ComPtr<IDirect3DTexture9> scene, depth;
 		Check(device->CreateTexture(W, H, 1, 0, D3DFMT_A32B32G32R32F, D3DPOOL_MANAGED, &scene, NULL), "scene");
 		Check(device->CreateTexture(W, H, 1, 0, D3DFMT_A32B32G32R32F, D3DPOOL_MANAGED, &depth, NULL), "depth");
+		// 2026-11-28 CLOUD_SHADOWS=<strength>: the composite's cloud shadow on the ground (ShadowStrength, TESR_CloudsExtra.x), with the
+		// ShadowMap technique drawn into a 256 x 256 map (stage 10) and a normals buffer of varied directions (stage 9), so the surface path
+		// of the composite runs as in game. Off (unset): as before (strength 0, the surface path returns at once).
+		const float shadowStrength = getenv("CLOUD_SHADOWS") ? (float)atof(getenv("CLOUD_SHADOWS")) : 0.0f;
+		ComPtr<IDirect3DTexture9> shadowMap, normals;
+		ComPtr<IDirect3DSurface9> shadowMapS;
+		if (shadowStrength > 0.0f) {
+			target(256, 256, D3DFMT_A16B16G16R16F, shadowMap, shadowMapS);
+			Check(device->CreateTexture(W, H, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &normals, NULL), "normals");
+			D3DLOCKED_RECT n;
+			normals->LockRect(0, &n, NULL, 0);
+			for (UINT y = 0; y < H; y++) for (UINT x = 0; x < W; x++) {
+				UINT h = (x * 73856093u) ^ (y * 19349663u) ^ ((x / 7) * 83492791u);   // varied normals, noisy pixel to pixel
+				h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+				const BYTE r = (BYTE)(h & 255), g = (BYTE)((h >> 8) & 255), b = (BYTE)(128 + ((h >> 16) & 127));
+				((DWORD*)((char*)n.pBits + y * n.Pitch))[x] = D3DCOLOR_ARGB(255, r, g, b);
+			}
+			normals->UnlockRect(0);
+		}
+		// 2026-11-28 CLOUD_DUMP=1: also saves the final history (the clouds as the composite reads them, 16-bit float) as <name><tag>.dds,
+		// for a byte-for-byte comparison of two shader versions (the PNG is 8-bit, after the composite).
+		const bool dumpHistory = getenv("CLOUD_DUMP") != NULL;
 
 		struct Vertex { float x, y, z, u, v; };
 		auto quad = [&](UINT w, UINT h) {
@@ -216,12 +238,24 @@ int main(int argc, char** argv) {
 			const int saveAll = getenv("CLOUD_SAVEALL") ? atoi(getenv("CLOUD_SAVEALL")) : 0;
 			auto composite = [&](const std::string& path) {
 				Check(device->BeginScene(), "begin");
+				UINT passes;
+				vec("TESR_CloudsExtra", shadowStrength, 30000.0f, 0.0f, 0.0f);
+				if (shadowStrength > 0.0f) {   // the shadow map first, as VolumetricCloudsEffect::RenderShadowMap
+					device->SetRenderTarget(0, shadowMapS.Get());
+					D3DVIEWPORT9 sm = { 0, 0, 256, 256, 0, 1 }; device->SetViewport(&sm);
+					effect->SetTechnique(effect->GetTechniqueByName("ShadowMap"));
+					effect->Begin(&passes, 0); effect->BeginPass(0);
+					device->SetTexture(2, shape.Get()); device->SetTexture(3, detail.Get()); device->SetTexture(4, weather.Get());
+					device->SetTexture(8, noiseVolume.Get());
+					quad(256, 256);
+					effect->EndPass(); effect->End();
+				}
 				device->SetRenderTarget(0, finalS.Get());
 				D3DVIEWPORT9 full = { 0, 0, W, H, 0, 1 }; device->SetViewport(&full);
-				UINT passes;
 				effect->SetTechnique(effect->GetTechniqueByName("Composite"));
 				effect->Begin(&passes, 0); effect->BeginPass(0);
 				device->SetTexture(0, scene.Get()); device->SetTexture(1, depth.Get()); device->SetTexture(6, NULL); device->SetTexture(7, history[read].Get());
+				if (shadowStrength > 0.0f) { device->SetTexture(9, normals.Get()); device->SetTexture(10, shadowMap.Get()); }
 				quad(W, H);
 				effect->EndPass(); effect->End();
 				device->EndScene();
@@ -267,6 +301,10 @@ int main(int argc, char** argv) {
 			QueryPerformanceCounter(&f1);
 			const std::string path = out + "\\" + v.name + (getenv("CLOUD_TAG") ? getenv("CLOUD_TAG") : "") + ".png";
 			composite(path);
+			if (dumpHistory) {
+				const std::string dds = out + "\\" + v.name + (getenv("CLOUD_TAG") ? getenv("CLOUD_TAG") : "") + ".dds";
+				Check(D3DXSaveSurfaceToFileA(dds.c_str(), D3DXIFF_DDS, historyS[read].Get(), NULL, NULL), "save history");
+			}
 			std::printf("%s  (%d frames, %.2f ms per frame incl. upload)\n", path.c_str(), frames,
 				(f1.QuadPart - f0.QuadPart) * 1000.0 / freq.QuadPart / frames);
 			(void)lin; (void)gam;

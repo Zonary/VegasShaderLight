@@ -164,6 +164,14 @@ float4 ShadeClouds(float4 layer_c, float4 vertex_color, float3 sky_color, SunVal
 VtxVaryings main(VtxAttrs pa) {
     VtxVaryings pr;
 
+    // UNOFFICIAL 2026-11-28 (native D3D9 fork, performance): with the volumetric clouds on, a cloud layer (not the sun or moon) ends
+    // in transparent black below; it now returns that first, before its texture reads and its shading (up to four full-sky layers a
+    // frame, in the world, the water reflection and the first person pass). The texture reads take their gradients from here, so they
+    // sample exactly as tex2D did.
+    float2 uv_dx = ddx(pa.f_tex_uv.xy), uv_dy = ddy(pa.f_tex_uv.xy);
+    float2 blend_dx = ddx(pa.f_tex_blend_uv.xy), blend_dy = ddy(pa.f_tex_blend_uv.xy);
+    [branch] if (!pa.f_color_1.r && TESR_CloudsHide.x > 0.5) { pr.f_color_0 = float4(0.0, 0.0, 0.0, 0.0); return pr; }
+
     float4 loc_vcol = pa.f_color_0;
     loc_vcol = linearize(loc_vcol);
 
@@ -179,8 +187,8 @@ VtxVaryings main(VtxAttrs pa) {
     sun.f_col = GetSunColor(sun.f_height, TESR_SkyData.x, TESR_SunAmount.x, TESR_SunColor.rgb, TESR_SunsetColor.rgb);
 
     float clouds_power = Params.x;
-    float4 layer_a = linearize(tex2D(TexMap, pa.f_tex_uv.xy));
-    float4 layer_b = linearize(tex2D(TexMapBlend, pa.f_tex_blend_uv.xy));
+    float4 layer_a = linearize(tex2Dgrad(TexMap, pa.f_tex_uv.xy, uv_dx, uv_dy));
+    float4 layer_b = linearize(tex2Dgrad(TexMapBlend, pa.f_tex_blend_uv.xy, blend_dx, blend_dy));
     float4 layer_mix = lerp(layer_a, layer_b, clouds_power); // weather transition
 
     float4 loc_picked = (weight(layer_a.xyz) == 0.0 ? layer_b : (weight(layer_b.xyz) == 0.0 ? layer_a : layer_mix)); // select either weather or blend

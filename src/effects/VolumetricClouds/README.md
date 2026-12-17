@@ -36,3 +36,18 @@ the bars under the cloud brightened +56 (fork) / +64 (native) luma with the 2026
 keep their dark lattice instead of turning cream). Without MSAA on vs off differ only by noise (|diff| 0.12).
 
 Left: a mixed pixel takes no cloud shadow on its surface part (as before).
+
+## March exit (native D3D9 fork, 2026-11-28)
+
+In the ordinary techniques (March, Reflection) the loop's `break` compiled as never taken (`break_ne -c, -c`), so every ray ran all
+64 steps. MarchRay now puts the exit in the loop's condition, with the constant 64 bound kept (`i < count` alone took the compiler
+past 27 minutes): a ray stops once the cloud in front is opaque (transmittance under 0.01) or after `count` steps. `count` is
+`steps` for a ray that reaches the top of the layer (every later sample is above it, density 0) and 64 for a ray capped near the
+horizon, so the horizon is drawn as before. The only light left out is what came through an already opaque cloud (under 1 %).
+No setting: FixedMarchExit and the storm techniques are unchanged. Not checked pixel by pixel; measured in game with F10.
+
+## Composite cloud shadow (native D3D9 fork, 2026-11-28)
+
+The facing average over the pixel and its eight neighbours turns the sun into the normals' space once (`dot(V n, s) = dot(n, s V)`)
+instead of each neighbour's normal into world space, and skips the centre's second read. The same values (to float rounding): 24
+fewer arithmetic slots in the compiled Composite.
