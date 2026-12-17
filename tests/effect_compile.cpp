@@ -48,10 +48,10 @@ static bool CompileOne(const char* path, const char* forwardShadows) {
 
 // UNOFFICIAL 2026-10-16: --ps <file> <entry>: one ps_3_0 function compiled with the same D3DX (flags 0) and disassembled, to see
 // where this compiler puts constants (it ran out of registers on PointShadows.fx where a newer fxc did not).
-static int Disassemble(const char* path, const char* entry) {
+static int Disassemble(const char* path, const char* entry, const char* profile = "ps_3_0") {
 	ID3DXBuffer *code = nullptr, *errors = nullptr, *text = nullptr;
 	ID3DXConstantTable* table = nullptr;
-	HRESULT hr = D3DXCompileShaderFromFileA(path, NULL, NULL, entry, "ps_3_0", 0, &code, &errors, &table);
+	HRESULT hr = D3DXCompileShaderFromFileA(path, NULL, NULL, entry, profile, 0, &code, &errors, &table);
 	if (FAILED(hr)) { std::printf("FAIL %s\n", errors ? (const char*)errors->GetBufferPointer() : "?"); return 1; }
 	D3DXDisassembleShader((const DWORD*)code->GetBufferPointer(), FALSE, NULL, &text);
 	if (text) std::printf("%s\n", (const char*)text->GetBufferPointer());
@@ -60,6 +60,7 @@ static int Disassemble(const char* path, const char* entry) {
 
 int main(int argc, char** argv) {
 	if (argc == 4 && !strcmp(argv[1], "--ps")) return Disassemble(argv[2], argv[3]);
+	if (argc == 4 && !strcmp(argv[1], "--vs")) return Disassemble(argv[2], argv[3], "vs_3_0");	// (2026-11-28: the same for one vs_3_0 function)
 	if (argc < 2) { std::puts("usage: effect_compile <effect .fx.hlsl file> [more files...]"); return 2; }
 	int failures = 0;
 	for (int i = 1; i < argc; i++) {

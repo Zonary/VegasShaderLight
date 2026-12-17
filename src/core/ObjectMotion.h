@@ -78,8 +78,11 @@ namespace ObjectMotion {
 	}
 
 	// Render.cpp, once a frame, before the world draws.
-	inline void BeginFrame() {
-		Live = !Failed && Wanted();
+	// readers (UNOFFICIAL 2026-11-28, native D3D9 fork, performance): an effect that reads the buffer is on this frame (TAA and its
+	// upscalers, Reflections, AmbientLight). With none of them the buffer was made every frame (0.18 ms of GPU
+	// at 3440x1440, plus a note per drawn geometry) for nothing; now nothing runs, as with ObjectMotion off.
+	inline void BeginFrame(bool readers = true) {
+		Live = !Failed && Wanted() && readers;
 		SkipCameraFollow = TheSettingManager->GetSettingI("Main.Main.Quality", "ObjectMotionSkipCameraFollow") != 0;
 		{ SettingManager::Configuration::ConfigNode node; IdentityCheck = !TheSettingManager->Config.FillNode(&node, "Main.Main.Quality", "ObjectMotionIdentity") || node.BoolValue; }
 		if (!Live) {

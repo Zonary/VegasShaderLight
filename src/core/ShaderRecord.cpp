@@ -27,6 +27,8 @@
 #include "LandLight.h"	// UNOFFICIAL 2026-10-25
 #include "ShaderFallback.h"	// UNOFFICIAL 2026-11-12 ShaderFallback (a family too long for the driver goes without optional features)
 #include "GameShaderPairs.h"	// UNOFFICIAL 2026-11-13 GameShaderPairs (a freed shader leaves its list of the game's shaders)
+extern D3DXVECTOR4 NvrGameMultisample;	// UNOFFICIAL 2026-11-28 Hooks/Settings.cpp: x = the game's MSAA samples, set when the INIs are read (FOLIAGE_RECORDS_OFF)
+
 // Small helpers for the shader loader: a template's define list is searched by name, and a held interface
 // is released and cleared in one step.
 namespace {
@@ -440,6 +442,14 @@ void ShaderRecord::BuildDefines(ShaderTemplate& Template, const D3DXMACRO* Overr
 	// UNOFFICIAL 2026-10-29: 2 = with MaterialBuffer; 2026-10-31: 3 = with AlbedoBuffer too (COLOR1; docs/next/DEFERRED-RENDERING-PLAN.md rung A)
 	// UNOFFICIAL 2026-11-14: 4 = GBufferV2 too (the MaterialBuffer's layout v2: core/CapturedNormals.h V2CompiledIn; a new value, no new define)
 	if (CapturedNormals::CompiledIn()) AppendDefine("CAPTURED_NORMALS_ON", CapturedNormals::V2CompiledIn() ? "4" : CapturedNormals::AlbedoCompiledIn() ? "3" : CapturedNormals::MaterialCompiledIn() ? "2" : "1");
+	// UNOFFICIAL 2026-11-28 (native D3D9 fork, grass optimization; Shaders/GRASS23x000TMS.pso.hlsl): FOLIAGE_RECORDS_OFF leaves the grass and leaf
+	// shaders' records out (Includes/CapturedNormals.hlsl CAPTURED_FOLIAGE, the grass vertex shaders' f_sun_colour) where nothing could
+	// receive them: native D3D9 (no Vegas Shaders DXVK extension) with the game's MSAA, where CapturedNormals::BeginSpan never opens the
+	// span that binds their targets. Their maths ran on every grass pixel for nothing (the colour record's second sky, ambient and sun light
+	// with CapturedGrassTint). Only at the AlbedoBuffer level (3; GBufferV2's deferred foliage is left as it was). The picture is the same:
+	// the records are COLOR1-3 only. Defined only then: every other shader's text, and so its cache entry, is unchanged.
+	if (CapturedNormals::AlbedoCompiledIn() && !CapturedNormals::V2CompiledIn() && NvrGameMultisample.x > 1.0f && !DxvkCompute::Available())
+		AppendDefine("FOLIAGE_RECORDS_OFF", "1");
 	// UNOFFICIAL 2026-11-16 fd-batchE ([Main.Main.Quality] DeferredADFog, restart, default off; docs/next/FD-BATCH-E.md item 19): the light-only
 	// base pass (AD) sends the game's fog amount and its deferred records keep 1 - that fog (ObjectTemplate.hlsl / ParallaxTemplate.hlsl
 	// AD_FOG_KEEP_ON). Defined only when on, so the define lists (and the shader cache's keys) are as before with it off.
@@ -904,10 +914,13 @@ ShaderRecord* ShaderRecord::LoadShader(const char* Name, const char* SubPath, Sh
 					if (pixelProfile && !Template.Name && CapturedNormals::AlbedoCompiledIn()) {
 						const char* capturedOn = lastDefinition(Template, "CAPTURED_NORMALS_ON");
 						if (capturedOn && (!strcmp(capturedOn, "3") || !strcmp(capturedOn, "4"))) {	// (4: 2026-11-14 GBufferV2)
-							if (!_stricmp(Name, "GRASS23x000.pso") || !_stricmp(Name, "GRASS23x000TMS.pso"))
-								CapturedNormals::NoteGrassWriter(static_cast<ShaderRecordPixel*>(record)->ShaderHandle);
-							else if (!_stricmp(Name, "STLEAF2000.pso") || !_stricmp(Name, "STLEAF2000TMS.pso") || !_stricmp(Name, "STLEAF2001.pso") || !_stricmp(Name, "STLEAF2001TMS.pso"))
-								CapturedNormals::NoteLeafWriter(static_cast<ShaderRecordPixel*>(record)->ShaderHandle);
+							const bool records = !hasDefine(Template, "FOLIAGE_RECORDS_OFF");	// (2026-11-28: built without them, BuildDefines)
+							if (!_stricmp(Name, "GRASS23x000.pso") || !_stricmp(Name, "GRASS23x000TMS.pso")) {
+								if (records) CapturedNormals::NoteGrassWriter(static_cast<ShaderRecordPixel*>(record)->ShaderHandle);
+							}
+							else if (!_stricmp(Name, "STLEAF2000.pso") || !_stricmp(Name, "STLEAF2000TMS.pso") || !_stricmp(Name, "STLEAF2001.pso") || !_stricmp(Name, "STLEAF2001TMS.pso")) {
+								if (records) CapturedNormals::NoteLeafWriter(static_cast<ShaderRecordPixel*>(record)->ShaderHandle);
+							}
 							// UNOFFICIAL 2026-11-12 HairAndEyes (core/CapturedNormals.h BeamMarkers): the hair shaders, built at this level with
 							// the mark for the deferred flashlight (SM3002 / SM3003.pso.hlsl FLASH_BEAM_MARK)
 							else if (!_stricmp(Name, "SM3002.pso") || !_stricmp(Name, "SM3003.pso"))

@@ -911,7 +911,12 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 		if (!MergeCopies::MaterialWOf) MergeCopies::MaterialWOf = [](const void* pass, float& w) -> bool { return MaterialWFor(pass, w, true); };	// (batch 3: c211.w a key part)
 		if (MergeCopies::BeginFrame(TheRenderManager->device)) CapturedNormals::Hook(TheRenderManager->device);
 	}
-	ObjectMotion::BeginFrame();	// UNOFFICIAL 2026-10-29 ObjectMotion
+	{	// UNOFFICIAL 2026-10-29 ObjectMotion (2026-11-28: only while an effect that reads it is on)
+		const auto& fx = TheShaderManager->Effects;
+		const bool readers = (fx.TAA && fx.TAA->Enabled) || (fx.Reflections && fx.Reflections->Enabled) ||
+			(fx.AmbientLight && fx.AmbientLight->Enabled);	// (WetnessReflections never reads the buffer: Reflections' temporal pass does)
+		ObjectMotion::BeginFrame(readers);
+	}
 	ViewModelMotion::BeginFrame();	// UNOFFICIAL 2026-11-21 ViewModelMotion
 	GrassShaders::CheckTstg(TheRenderManager->device);	// UNOFFICIAL 2026-11-21 TSTG c248-c249 guard
 	// UNOFFICIAL 2026-10-30 [Main.Main.Performance] NvrDxvkMixCheck (core/MixCheck.h): the setup line at the first frame; with the check on

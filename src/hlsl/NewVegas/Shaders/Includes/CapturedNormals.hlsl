@@ -247,7 +247,9 @@
     // have no NVR_SpecFade: no per-draw radius), and a normal with the camera distance. `written` 0 (the game's vertex shader: no position; a
     // texel below half coverage) gives alpha 0 on all three: unwritten on an opaque draw, and under the grass's SRCALPHA / INVSRCALPHA blend
     // the texel is left as it was. The targets are bound for them only while the path tracer replaces the picture.
-    #if CAPTURED_NORMALS_ON >= 3
+    // UNOFFICIAL 2026-11-28 (native D3D9 fork, grass optimization): FOLIAGE_RECORDS_OFF (ShaderRecord::BuildDefines: native D3D9 with the
+    // game's MSAA, where CapturedNormals::BeginSpan never binds the records' targets) leaves the records out: nothing could receive them.
+    #if CAPTURED_NORMALS_ON >= 3 && !defined(FOLIAGE_RECORDS_OFF)
         #define CAPTURED_FOLIAGE 1
         #define CAPTURED_FOLIAGE_OUTPUTS float4 capturedPad1 : COLOR1; float4 capturedPad2 : COLOR2; float4 capturedNormal : COLOR3;
         #define CapturedFoliageAlbedo(rgb, written) float4((rgb), (written))

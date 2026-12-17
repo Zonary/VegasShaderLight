@@ -169,12 +169,27 @@ PixResult main(PixVaryings pa, float2 vpos_s : VPOS) {
     // flow control.
     float3 dp1 = ddx(pa.f_shadow_world_pos.xyz), dp2 = ddy(pa.f_shadow_world_pos.xyz);
     float2 duv1 = ddx(pa.f_uv), duv2 = ddy(pa.f_uv);
+    // UNOFFICIAL 2026-11-28 (native D3D9 fork, grass optimization: unseen pixels skip the light): the texture and
+    // the fade's dither first (both as before, only earlier and still at top level: the same sample, the same mip), so that the pixels
+    // that cannot show skip the light below: the ones the dither's clip removes, and in this TMS build the cut-out's empty texels too
+    // (alpha 0: no coverage, nothing blended under SRCALPHA / INVSRCALPHA, and the alpha test removes them). Their colour was thrown
+    // away; every pixel that shows is lit exactly as before. With the foliage records compiled in every pixel is lit (they take the light).
+    float4 base_rgb = tex2D(DiffuseMap, pa.f_uv.xy);
+    // UNOFFICIAL grass fade: the game fades grass by scaling its alpha with distance (TEXCOORD5.w from the VS,
+    // fGrassStartFadeDistance / fGrassFadeRange), but grass is alpha-TESTED, so a tuft keeps its full cut-out until
+    // the scaled alpha crosses the test threshold and then vanishes in one step: the pop at the fade distance.
+    // Dissolve with a screen-space dither instead: the share of pixels that survive follows the fade, so a tuft
+    // thins out across the whole fade range. The cut-out alpha itself is unchanged.
+    float dither_v = frac(52.9829189f * frac(dot(vpos_s, float2(0.06711056f, 0.00583715f))));
+#if defined(CAPTURED_FOLIAGE)
+    const bool grass_seen = true;
+#elif defined(GRASS_ALPHA_TEST)
+    const bool grass_seen = !(pa.f_sun.w - dither_v < 0.0f);
+#else
+    const bool grass_seen = !(pa.f_sun.w - dither_v < 0.0f) && base_rgb.a > 0.0f;
+#endif
     float4 normal = float4(normalize(pa.f_light_normal.xyz), 1.0f);   // w the specular mask
     float sun_base = pa.f_amount.y;
-    [branch] if (GrassMaterial.x > 0.0f && nvr_vs) {
-        normal = GrassMappedNormal(normal.xyz, pa.f_uv, dp1, dp2, duv1, duv2);
-        sun_base = pa.f_amount.z * (saturate(dot(pa.f_sun_dir, normal.xyz)) + pa.f_amount.w);
-    }
 
     // Outside the guard: the skylight needs this normal whether or not forward shadows
     // are compiled in, and ForwardShadows is a live setting that can switch them off.
@@ -190,44 +205,48 @@ PixResult main(PixVaryings pa, float2 vpos_s : VPOS) {
     // ddx/ddy must stay at top level, outside dynamic flow control.
     sun_shadow = nvr_vs ? GetSunShadow(pa.f_shadow_world_pos.xyz, lookup_normal) : 1.0f;
 #endif
-    float sun_amount = sun_base * sun_shadow;
-
     // Same split getSunLighting/getAmbientLighting apply on the object path.
     // UNOFFICIAL linear lighting (2026-10-14): only the colours are decoded; the amounts multiply after (see the VS).
     // UNOFFICIAL 2026-10-27 SkyLightScale (tester: grass in shadow a little too bright): the game darkens each tuft's ambient by its
     // own light scale (0.25-1, IN.f_amount.x, packed per tuft), but the sky light NVR adds took the full amount. In shadow the sky is
     // most of what is left, so shaded tufts came out brighter than the game's own balance. Off: the full sky light, as before.
     float sky_scale = TESR_GrassScale.w > 1.5f ? pa.f_amount.x : 1.0f;
-    float3 light_term = PBRLight(pa.f_sun.xyz) * sun_amount + PBRAmbient(pa.f_ambient.xyz) * pa.f_amount.x + SkyAmbient(shadow_normal, nvr_vs ? sky_scale : 0.0f);
+    [branch] if (grass_seen) {
+        [branch] if (GrassMaterial.x > 0.0f && nvr_vs) {
+            normal = GrassMappedNormal(normal.xyz, pa.f_uv, dp1, dp2, duv1, duv2);
+            sun_base = pa.f_amount.z * (saturate(dot(pa.f_sun_dir, normal.xyz)) + pa.f_amount.w);
+        }
+        float sun_amount = sun_base * sun_shadow;
+        float3 light_term = PBRLight(pa.f_sun.xyz) * sun_amount + PBRAmbient(pa.f_ambient.xyz) * pa.f_amount.x + SkyAmbient(shadow_normal, nvr_vs ? sky_scale : 0.0f);
 
-    // The sun's highlight (Blinn-Phong), masked by the normal map's alpha where there is one. The camera sits at the origin of the
-    // camera-relative position, which only NVR's VS hands over.
-    float3 specular = 0.0f;
-    [branch] if (GrassMaterial.z > 0.0f && nvr_vs) {
-        float3 L = normalize(pa.f_sun_dir);
-        float3 H = normalize(L - normalize(pa.f_shadow_world_pos.xyz));
-        float highlight = pow(saturate(dot(normal.xyz, H)), GrassMaterial.w) * saturate(dot(normal.xyz, L));
-        specular = PBRLight(pa.f_sun.xyz) * (pa.f_amount.z * sun_shadow * highlight * GrassMaterial.z * normal.w);
+        // The sun's highlight (Blinn-Phong), masked by the normal map's alpha where there is one. The camera sits at the origin of the
+        // camera-relative position, which only NVR's VS hands over.
+        float3 specular = 0.0f;
+        [branch] if (GrassMaterial.z > 0.0f && nvr_vs) {
+            float3 L = normalize(pa.f_sun_dir);
+            float3 H = normalize(L - normalize(pa.f_shadow_world_pos.xyz));
+            float highlight = pow(saturate(dot(normal.xyz, H)), GrassMaterial.w) * saturate(dot(normal.xyz, L));
+            specular = PBRLight(pa.f_sun.xyz) * (pa.f_amount.z * sun_shadow * highlight * GrassMaterial.z * normal.w);
+        }
+
+        // The night brightness ([Shaders.Grass.Main] NightBrightness), on the sun/moon and ambient only: lamps keep theirs.
+        light_term *= TESR_GrassBrightness.y;
+        specular *= TESR_GrassBrightness.y;
+        [branch] if (TESR_GrassLightData.x > 0.0f && nvr_vs)
+            light_term += GrassLamps(pa.f_shadow_world_pos.xyz, normal.xyz) * pa.f_amount.x;
+        [branch] if (TESR_GrassSpot[0].w > 0.0f && nvr_vs)	// (linear light already: no PBRLight)
+            light_term += GrassSpot(pa.f_shadow_world_pos.xyz, normal.xyz);
+
+        float3 lit_color = LinEncode((light_term * LinColor(base_rgb.rgb) + specular) * TESR_GrassBrightness.x);	// UNOFFICIAL linear lighting: decoded albedo, encoded result (PBRScale.hlsl decodes the light)
+
+        pr.f_color.rgb = lerp(lit_color, pa.f_fog.rgb, pa.f_fog.w);
     }
-
-    // The night brightness ([Shaders.Grass.Main] NightBrightness), on the sun/moon and ambient only: lamps keep theirs.
-    light_term *= TESR_GrassBrightness.y;
-    specular *= TESR_GrassBrightness.y;
-    [branch] if (TESR_GrassLightData.x > 0.0f && nvr_vs)
-        light_term += GrassLamps(pa.f_shadow_world_pos.xyz, normal.xyz) * pa.f_amount.x;
-    [branch] if (TESR_GrassSpot[0].w > 0.0f && nvr_vs)	// (linear light already: no PBRLight)
-        light_term += GrassSpot(pa.f_shadow_world_pos.xyz, normal.xyz);
-
-    float4 base_rgb = tex2D(DiffuseMap, pa.f_uv.xy);
-    float3 lit_color = LinEncode((light_term * LinColor(base_rgb.rgb) + specular) * TESR_GrassBrightness.x);	// UNOFFICIAL linear lighting: decoded albedo, encoded result (PBRScale.hlsl decodes the light)
-
-    pr.f_color.rgb = lerp(lit_color, pa.f_fog.rgb, pa.f_fog.w);
-    // UNOFFICIAL grass fade: the game fades grass by scaling its alpha with distance (TEXCOORD5.w from the VS,
-    // fGrassStartFadeDistance / fGrassFadeRange), but grass is alpha-TESTED, so a tuft keeps its full cut-out until
-    // the scaled alpha crosses the test threshold and then vanishes in one step: the pop at the fade distance.
-    // Dissolve with a screen-space dither instead: the share of pixels that survive follows the fade, so a tuft
-    // thins out across the whole fade range. The cut-out alpha itself is unchanged.
-    float dither_v = frac(52.9829189f * frac(dot(vpos_s, float2(0.06711056f, 0.00583715f))));
+    else {
+        // (2026-11-28) A pixel nobody sees, its colour thrown away; it takes the derivatives and the sun shadow, so that they are taken
+        // above, before the branch, for every pixel of the 2x2 quad, as before: used in the branch alone the compiler moves them into
+        // it, where the quad's skipped pixels take no part and a blade's edge pixels would get wrong derivatives.
+        pr.f_color.rgb = saturate(abs(dp1 + dp2) + float3(abs(duv1 + duv2), sun_shadow));
+    }
     clip(pa.f_sun.w - dither_v);
 #ifdef GRASS_ALPHA_TEST
     pr.f_color.a = base_rgb.a > AlphaTestRef.x ? 1.0f : 0.0f;	// the game's cut (its fade is the dither above, as in the TMS build)
