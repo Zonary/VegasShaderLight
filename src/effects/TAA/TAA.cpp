@@ -570,15 +570,24 @@ void TAAEffect::Render(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget
 	}
 
 	auto timer = TimeLogger();
-	// UNOFFICIAL (as in the pr/nvr-optimizations merge of #78): this path renders into the game target and copies it into
+	// UNOFFICIAL 2026-10-26 (NVR DXVK): FSR 2 as the resolve when [Shaders.TAA.FSR] Enabled and the extension is there. Each path
+	// keeps its own history, so switching between them starts from scratch. (2026-11-28: before the sync below, which depends on it)
+	const bool useFSR = !afterUpscale && !RenderScaleTempSkipped() && FSRWanted();	// (SmoothEffects / temporary RenderScale skip: TAA's own resolve avoids reallocating native FSR buffers)
+	// UNOFFICIAL 2026-11-28 (native D3D9 fork, TAA optimization): copy-free through the frame chain. On plain Direct3D 9 (no FSR, no
+	// Vulkan passes, no debug view) with the chain on, the resolve reads the current image where the chain holds it (TESR_RenderedBuffer's
+	// texture, bound on s0 in place of TESR_SourceBuffer) and the output renders into the chain's spare buffer, which then becomes the
+	// current image (Commit), as every chained effect does. Three full-screen copies a frame are left out: the Sync into the game
+	// target, the copy into TESR_SourceBuffer and the copy of the output back into TESR_RenderedBuffer. The same passes and inputs; the
+	// resolve now reads the 8-bit image itself instead of its copy in the 16-bit source buffer (the same values to well under an 8-bit step).
+	const bool chainDirect = !useFSR && Settings.DebugView <= 0 && (ExtFailed || !DxvkCompute::PassesOn()) &&
+		TheShaderManager->Chain.Owns(RenderTarget, TheTextureManager->RenderedSurface);
+	// UNOFFICIAL (as in the pr/nvr-optimizations merge of #78): otherwise this path renders into the game target and copies it into
 	// RenderedSurface itself. With the copy-free frame chain the current image may sit in a chain texture instead, so hand
 	// it to the game target first and use the current RenderedSurface, which the sync can move.
-	TheShaderManager->Chain.Sync();
+	if (!chainDirect) TheShaderManager->Chain.Sync();
 	RenderedSurface = TheTextureManager->RenderedSurface;
-
-	// UNOFFICIAL 2026-10-26 (NVR DXVK): FSR 2 as the resolve when [Shaders.TAA.FSR] Enabled and the extension is there. Each path
-	// keeps its own history, so switching between them starts from scratch.
-	const bool useFSR = !afterUpscale && !RenderScaleTempSkipped() && FSRWanted();	// (SmoothEffects / temporary RenderScale skip: TAA's own resolve avoids reallocating native FSR buffers)
+	IDirect3DSurface9* const chainInput = chainDirect ? TheTextureManager->RenderedSurface : nullptr;	// (chainDirect: the image before TAA)
+	IDirect3DTexture9* const chainInputTexture = chainDirect ? TheTextureManager->RenderedTexture : nullptr;
 	const bool hadHistory = historyValid;	// UNOFFICIAL 2026-11-01 (Diag)
 	if (useFSR != lastPathFSR || lastPathPreTonemap) { if (historyValid) SessionLog::HistoryReset("TAA", "path switch (TAA / FSR)"); historyValid = false; }
 
@@ -603,7 +612,7 @@ void TAAEffect::Render(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget
 	Constants.Weapon.y = ViewModelMotion::Ready() ? 1.0f : 0.0f;
 	Constants.Weapon.z = TheRenderManager->IsReversedDepth() ? 1.0f : 0.0f;
 
-	if (SourceBuffer) Device->StretchRect(RenderTarget, NULL, SourceBuffer, NULL, D3DTEXF_NONE);
+	if (SourceBuffer && !chainDirect) Device->StretchRect(RenderTarget, NULL, SourceBuffer, NULL, D3DTEXF_NONE);
 
 	// UNOFFICIAL 2026-10-13: the two FP16 buffers take turns. Last frame's result (historyIndex) is read as the history
 	// (TESR_TAAHistoryBuffer) and this frame's resolve goes into the other one, which Output then shows and which is next
@@ -625,6 +634,10 @@ void TAAEffect::Render(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget
 	}
 	else {
 		SetCT();
+		if (chainDirect) {	// (2026-11-28) the current image itself on s0, TESR_SourceBuffer's register in TAA.fx.hlsl (SetCT set its POINT / CLAMP states)
+			Device->SetTexture(0, chainInputTexture);
+			TheRenderManager->renderState->NoteDeviceTexture(0, chainInputTexture);
+		}
 		IDirect3DTexture9* const buffers[2] = { Textures.ResolveTexture, Textures.HistoryTexture };
 		IDirect3DSurface9* const surfaces[2] = { Textures.ResolveSurface, Textures.HistorySurface };
 		Device->SetTexture(1, buffers[historyIndex]);
@@ -633,12 +646,18 @@ void TAAEffect::Render(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget
 
 		// A debug view goes to the screen reading the same last frame the resolve read (stage 1 still holds it), so the view
 		// sees exactly what the resolve saw, and the debug picture never becomes next frame's input.
-		Device->SetRenderTarget(0, RenderTarget);
+		Device->SetRenderTarget(0, chainDirect ? TheShaderManager->Chain.Output() : RenderTarget);	// (2026-11-28 chainDirect: the chain's spare buffer)
 		bool debugDrawn = resolved && Settings.DebugView > 0 && DrawTechnique("Debug");
 
 		if (resolved) Device->SetTexture(1, buffers[write]);	// Output shows this frame's resolve
 
 		shown = resolved && (debugDrawn || DrawTechnique("Output"));
+		if (chainDirect) {	// (2026-11-28) the output is the current image; s0 lets go of the buffer the next effect renders into
+			if (shown) TheShaderManager->Chain.Commit();
+			Device->SetTexture(0, nullptr);
+			TheRenderManager->renderState->NoteDeviceTexture(0, nullptr);
+			Device->SetRenderTarget(0, RenderTarget);
+		}
 	}
 
 	// UNOFFICIAL 2026-11-01 (core/EffectStatus.h): the resolve this frame and its history
@@ -665,13 +684,13 @@ void TAAEffect::Render(IDirect3DDevice9* Device, IDirect3DSurface9* RenderTarget
 		if (fsrShown && Diag.output) Diag.output->GetSurfaceLevel(0, &probeOut);
 		else if (!fsrShown && Settings.DebugView <= 0) { probeOut = (historyIndex ^ 1) ? Textures.HistorySurface : Textures.ResolveSurface; if (probeOut) probeOut->AddRef(); }
 		if (probeOut) {
-			Diagnostics::HistoryProbe("TAA / upscaler at native resolution", SourceBuffer, 0, 0, probeOut, &TAAEffect::DiagTextStatic);
+			Diagnostics::HistoryProbe("TAA / upscaler at native resolution", chainDirect ? chainInput : SourceBuffer, 0, 0, probeOut, &TAAEffect::DiagTextStatic);
 			probeOut->Release();
 		}
 	}
 	EffectStatus::History(StatusSlot, Name, Constants.Data.z > 0.5f ? "kept" : "reset: no history (cut, path switch, first frame)");
 	if (shown) {
-		if (RenderedSurface) Device->StretchRect(RenderTarget, NULL, RenderedSurface, NULL, D3DTEXF_NONE);
+		if (RenderedSurface && !chainDirect) Device->StretchRect(RenderTarget, NULL, RenderedSurface, NULL, D3DTEXF_NONE);	// (chainDirect: Commit did it)
 		RememberCamera();
 		historyValid = true;
 		if (!fsrShown) historyIndex = write;	// FSR keeps its own ping-pong resources
