@@ -46,8 +46,23 @@ past 27 minutes): a ray stops once the cloud in front is opaque (transmittance u
 horizon, so the horizon is drawn as before. The only light left out is what came through an already opaque cloud (under 1 %).
 No setting: FixedMarchExit and the storm techniques are unchanged. Not checked pixel by pixel; measured in game with F10.
 
-## Composite cloud shadow (native D3D9 fork, 2026-11-28)
+## Composite cloud shadow (native D3D9 fork)
 
-The facing average over the pixel and its eight neighbours turns the sun into the normals' space once (`dot(V n, s) = dot(n, s V)`)
-instead of each neighbour's normal into world space, and skips the centre's second read. The same values (to float rounding): 24
-fewer arithmetic slots in the compiled Composite.
+This fork has no SunFar, RT sun or ForwardCloudShadows, the paths that took the cloud shadow upstream (the composite's own apply was
+switched off while one of them ran: `Constants.Extra.x = 0`). So the composite's apply is always the one in use: it darkens the whole
+pixel under a cloud's shadow, weighted by how much the surface faces the sun (`smoothstep(0, 0.25, N.L)`: surfaces turned away keep
+their light).
+
+- 2026-11-28: the sun is turned into the normals' space once (`dot(V n, s) = dot(n, s V)`) instead of each normal into world space.
+- 2026-11-29 (user's report: "checkered" shadows on faces, coats and a tent wall, gone with VolumetricClouds off): the normals
+  here are rebuilt from the depth (CapturedNormals writes none with Skin and PBR off), one flat normal per triangle, so the test
+  pixel by pixel (or over a 3 x 3 block, as before) lit or shaded whole triangles on either side of the line turned from the sun.
+  `SunFacing` now reads the normal averaged over the surface round the pixel: 12 points on a disc of 6 game units (at most 256
+  pixels across up close, at least 1.5 far off), turned per pixel by the blue noise, each weighted by its 3D distance (nothing
+  past three radii: no background past an outline, no sky). Curved meshes read as smooth surfaces; a flat wall or the ground reads
+  its own normal as before; noisy foliage outlines are averaged as the 3 x 3 block did.
+- Same day: the cloud shadow and the sun's height are worked out first, and a pixel with no cloud over it (or the sun too low)
+  is left as it is before any normal but its own (the water test) is read.
+- Look: a mesh with triangles larger than the disc (a tent's big panels) can still show a soft edge where two panels straddle the
+  line. Cost: up to 24 more reads per pixel, only where a cloud's shadow falls (check "Clouds composite" with F10 under a cloud).
+- The Vulkan composite (`Compute/VolumetricCloudsComposite.frag`, the DXVK fork only) is not changed.

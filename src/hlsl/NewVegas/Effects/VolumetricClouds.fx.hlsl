@@ -669,6 +669,38 @@ float CloudShadowAt(float3 world) {
 	return lerp(1.0, tex2Dlod(TESR_CloudShadow, float4(suv, 0, 0)).r, inside);
 }
 
+// UNOFFICIAL 2026-11-29 (native D3D9 fork): how much the surface at a pixel faces the sun, for the cloud shadow (1 facing it, 0 turned
+// away). The normals here are rebuilt from the depth, so each triangle has one flat normal: tested pixel by pixel, the triangles of a
+// face or a coat on either side of the line turned from the sun took the shadow or not, a checkerboard of light and dark triangles
+// (the user's 'checkered' shadows; upstream drew the cloud shadow through SunFar instead, which this fork does not have). The test
+// now reads the normal averaged over the surface round the pixel: FacingRadius game units (a disc of FacingTaps points, turned per
+// pixel by the blue noise), only from points on the same surface (within three radii in 3D: no background past an outline, no sky).
+// A curved mesh then reads as the smooth surface its triangles stand for; a flat wall or the ground reads its own normal, as before.
+// The disc is at most FacingMaxPixels across up close, at least 1.5 pixels far off.
+static const float FacingRadius = 6.0;        // game units (about 9 cm): wider than a character's triangles
+static const float FacingMaxPixels = 256.0;
+static const int FacingTaps = 12;
+
+float SunFacing(float2 uv, float2 vpos, float depth, float3 eye, float3 centreNormal, float3 sunView) {
+	float pixel = depth * 2.0 * TESR_ReciprocalResolution.x / TESR_ProjectionTransform[0][0];   // one pixel's width there, game units
+	float radius = clamp(FacingRadius / max(pixel, 1.0e-5), 1.5, FacingMaxPixels);               // pixels
+	float reach = 3.0 * radius * pixel;                                                          // game units: the same surface
+	float3 centre = eye * depth;
+	float angle = tex2Dlod(TESR_BlueNoiseSampler, float4(vpos / 256.0, 0, 0)).r * 6.2831853;
+	float2 dir = float2(cos(angle), sin(angle));
+	const float2x2 golden = float2x2(-0.7373688, -0.6754904, 0.6754904, -0.7373688);   // turns by the golden angle (2.39996 rad)
+	float3 sum = centreNormal;
+	[loop] for (int i = 0; i < FacingTaps; i++) {
+		float2 tuv = uv + dir * (sqrt((i + 0.5) / FacingTaps) * radius) * TESR_ReciprocalResolution.xy;
+		float td = readDepthLod(tuv);
+		float3 n = tex2Dlod(TESR_NormalsBuffer, float4(tuv, 0, 0)).xyz * 2.0 - 1.0;
+		float w = 1.0 - saturate(length(toWorld(tuv) * td - centre) / reach);
+		sum += n * w;   // (stored unit length: no normalize per point, and nothing to turn into NaN where w is 0)
+		dir = mul(dir, golden);
+	}
+	return smoothstep(0.0, 0.25, dot(normalize(sum), sunView));
+}
+
 // ---- 0: Composite, full resolution ----
 // The clouds of this pixel from the history: rgb the light they send, a how much of the sky shows through.
 float4 CloudsHere(float2 huv) {
@@ -744,7 +776,8 @@ float4 CompositePS(VSOUT IN) : COLOR0 {
 		[branch] if (ShadowStrength <= 0.0) return color;
 		float3 eye = toWorld(uv);                                  // camera-relative world per unit of depth
 		float3 world = (TESR_CameraPosition.xyz + eye * depth) * MetresPerUnit;
-		float3 normal = mul((float3x3)TESR_ViewTransform, normalize(tex2Dlod(TESR_NormalsBuffer, float4(uv, 0, 0)).xyz * 2.0 - 1.0));
+		float3 normalView = tex2Dlod(TESR_NormalsBuffer, float4(uv, 0, 0)).xyz * 2.0 - 1.0;   // view space (also SunFacing's centre)
+		float3 normal = mul((float3x3)TESR_ViewTransform, normalize(normalView));
 		float height = TESR_CameraPosition.z + eye.z * depth;
 		bool water = normal.z > 0.7 && abs(height - TESR_WaterSettings.x) < max(2.0, depth * 0.002);
 		// Water is not shaded: what it shows is the reflection of things far off, not sunlight on its surface (2026-10-12: at
@@ -754,29 +787,21 @@ float4 CompositePS(VSOUT IN) : COLOR0 {
 			// keep their light. In the open ground and roofs take the full strength.
 			float3 sunDir = normalize(TESR_SunDirection.xyz);
 			float day = saturate(TESR_SunAmount.x);
-			// UNOFFICIAL 2026-10-21: only the surfaces turned (nearly) away from the sun are let off. The normal here is rebuilt from
-			// depth (flat per triangle, striped by the depth's precision): weighting every surface by it (the old square root of N.L)
-			// drew triangles and stripes on rocks. (With SunFar running, the shadow is put on the land there instead.)
-			float facing = smoothstep(0.0, 0.25, dot(normal, sunDir));
-			// UNOFFICIAL 2026-11-04: averaged over the pixel and its eight neighbours. On alpha-tested foliage the normal rebuilt from depth is
-			// noise, worst on the outline (and on the extra pixel of depth round every outline that the game's MSAA leaves: the nearest
-			// sample's): there it mostly read as facing the sun, full shadow on the rim and part of it inside, a dark outline round every
-			// bush under a cloud. The average makes the rim match what is round it; on solid surfaces it moves an edge by a pixel at most.
-			// UNOFFICIAL 2026-11-28 (native D3D9 fork, performance): the sun is turned into the normals' space once, instead of each of the
-			// eight neighbours' normals into world space: dot(V n, s) = dot(n, s V), the same value. The centre is not read again.
-			float3 sunView = mul(sunDir, (float3x3)TESR_ViewTransform);
-			[unroll] for (int ny = -1; ny <= 1; ny++) {
-				[unroll] for (int nx = -1; nx <= 1; nx++) {
-					if (nx != 0 || ny != 0) {
-						float3 n = normalize(tex2Dlod(TESR_NormalsBuffer, float4(uv + float2(nx, ny) * TESR_ReciprocalResolution.xy, 0, 0)).xyz * 2.0 - 1.0);
-						facing += smoothstep(0.0, 0.25, dot(n, sunView));
-					}
-				}
-			}
-			facing /= 9.0;
-			float strength = ShadowStrength * lerp(0.3, 1.0, day) * smoothstep(0.08, 0.35, sunDir.z) * facing;   // fades with a low sun
+			// UNOFFICIAL 2026-10-21: only the surfaces turned (nearly) away from the sun are let off (smoothstep 0 .. 0.25 of N.L).
+			// Weighting every surface by N.L (the old square root of it) drew triangles and stripes on rocks.
+			// UNOFFICIAL 2026-11-04: the facing was averaged over the pixel and its eight neighbours (alpha-tested foliage, whose
+			// rebuilt normal is noise, took a dark rim under a cloud). 2026-11-29: SunFacing's wider average (above) does that too.
+			// UNOFFICIAL 2026-11-29 (native D3D9 fork): the cloud shadow and the sun's height first: under a clear sky, or with the sun
+			// too low, the pixel is left as it is before any normal is read.
 			float shadow = CloudShadowAt(world);
-			[branch] if (TESR_CloudsExtra.w > 0.0) return float4(shadow.xxx * lerp(0.4, 1.0, facing), 1.0);   // ShadowDebug: white lit, black shaded
+			bool debug = TESR_CloudsExtra.w > 0.0;   // ShadowDebug
+			float strength = ShadowStrength * lerp(0.3, 1.0, day) * smoothstep(0.08, 0.35, sunDir.z);   // fades with a low sun
+			[branch] if (!debug && (shadow >= 1.0 || strength <= 0.0)) return color;
+			// The sun in the normals' (view) space: dot(V n, s) = dot(n, s V).
+			float3 sunView = mul(sunDir, (float3x3)TESR_ViewTransform);
+			float facing = SunFacing(uv, uv / TESR_ReciprocalResolution.xy, depth, eye, normalize(normalView), sunView);
+			strength *= facing;
+			[branch] if (debug) return float4(shadow.xxx * lerp(0.4, 1.0, facing), 1.0);   // ShadowDebug: white lit, black shaded
 			// UNOFFICIAL 2026-10-13: the colour's trip into linear light and back only where the shadow changes it. With no
 			// cloud overhead, or a surface turned from the sun (strength 0), the factor is exactly 1: the pixel is left as it
 			// was (most of the screen under a clear sky; the round trip cost two pows per channel per pixel for nothing).
