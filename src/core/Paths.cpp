@@ -17,16 +17,6 @@ namespace {
 		return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 	}
 
-	// The last write time, 0 if the file is missing.
-	ULONGLONG WriteTime(const std::string& path) {
-		WIN32_FILE_ATTRIBUTE_DATA data;
-		if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &data)) return 0;
-		return (ULONGLONG(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
-	}
-
-	// The user's own files: a newer old-named one is read over ours (a preset made for New Vegas Reloaded, copied in later).
-	bool NewerOldWins(File file) { return file == File::UserSettings || file == File::MaxQualityUser; }
-
 	struct Folder {
 		std::string path;	// relative to the game folder, trailing backslash
 		bool old = false;	// the old name is in use
@@ -61,12 +51,15 @@ namespace {
 		return state;
 	}
 
+	// old: the New Vegas Reloaded name read when the new file is missing; nullptr: none. The settings files (.toml) have none: only
+	// the Vegas Shaders names are read, so an old NewVegasReloaded.dll.toml (or its defaults, Max Quality and Max Quality user
+	// files) left in the plugins folder, by an old install or another mod, never stands in for ours.
 	struct Names { const char* now; const char* old; };
 	const Names FileNames[] = {
-		{ "VegasShaders.toml", "NewVegasReloaded.dll.toml" },
-		{ "VegasShaders.defaults.toml", "NewVegasReloaded.dll.defaults.toml" },
-		{ "VegasShaders.maxquality.toml", "NewVegasReloaded.dll.maxquality.toml" },
-		{ "VegasShaders.maxquality.user.toml", "NewVegasReloaded.dll.maxquality.user.toml" },
+		{ "VegasShaders.toml", nullptr },
+		{ "VegasShaders.defaults.toml", nullptr },
+		{ "VegasShaders.maxquality.toml", nullptr },
+		{ "VegasShaders.maxquality.user.toml", nullptr },
 		{ "VegasShaders.materials.txt", "NewVegasReloaded.dll.materials.txt" },
 		{ "VegasShaders.imgui.ini", "NewVegasReloaded.imgui.ini" },
 	};
@@ -183,23 +176,17 @@ const std::vector<std::string>& OldFilesNotices() { return gNotices; }
 const char* NewName(File file) { return FileNames[(int)file].now; }
 const char* OldName(File file) { return FileNames[(int)file].old; }
 
-bool OldIsNewer(const std::string& folder, File file) {
-	if (!NewerOldWins(file)) return false;
-	const std::string now = folder + NewName(file), old = folder + OldName(file);
-	return FileExists(now) && FileExists(old) && WriteTime(old) > WriteTime(now);
-}
-
 std::string ReadPath(const std::string& folder, File file) {
 	const std::string now = folder + NewName(file);
+	if (FileExists(now) || !OldName(file)) return now;
 	const std::string old = folder + OldName(file);
-	if (FileExists(now)) return OldIsNewer(folder, file) ? old : now;
-	if (FileExists(old)) return old;
-	return now;
+	return FileExists(old) ? old : now;
 }
 
 std::string WritePath(const std::string& folder, File file) { return folder + NewName(file); }
 
 std::string OldPathIfRead(const std::string& folder, File file) {
+	if (!OldName(file)) return std::string();
 	const std::string old = folder + OldName(file);
 	return ReadPath(folder, file) == old ? old : std::string();
 }

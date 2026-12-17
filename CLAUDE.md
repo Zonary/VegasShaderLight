@@ -8,8 +8,8 @@ Built as a 32-bit DLL, `VegasShaders.dll` (project NewVegasReloaded.vcxproj, `Ta
 | New | Old (still read when the new one is missing) |
 |---|---|
 | `Data\NVSE\Plugins\VegasShaders.dll` (+ `.pdb`) | `NewVegasReloaded.dll` (an old copy left beside the new one is logged as an error: two plugins) |
-| `VegasShaders.toml` (user settings; always written under this name) | `NewVegasReloaded.dll.toml` (read only; never changed or deleted) |
-| `VegasShaders.defaults.toml`, `.maxquality.toml`, `.maxquality.user.toml`, `.materials.txt`, `.imgui.ini` | `NewVegasReloaded.dll.<same>` / `NewVegasReloaded.imgui.ini` |
+| `VegasShaders.toml` (user settings), `VegasShaders.defaults.toml`, `.maxquality.toml`, `.maxquality.user.toml` | none: the settings files are read only under these names (2026-12-17); an old `NewVegasReloaded.dll.toml` (or `.defaults/.maxquality/.maxquality.user.toml`) is never read |
+| `VegasShaders.materials.txt`, `VegasShaders.imgui.ini` | `NewVegasReloaded.dll.materials.txt` / `NewVegasReloaded.imgui.ini` |
 | `Data\Shaders\VegasShaders\` (Shaders, Effects, Compute, caches) | `Data\Shaders\NewVegasReloaded\` |
 | `Data\Textures\VegasShaders\` (LUTs) | `Data\Textures\NewVegasReloaded\` |
 | `Data\VegasShaders\` (Presets, Variants, Keywords, Skins, EnabledVariants.ini) | `Data\NVR\` |

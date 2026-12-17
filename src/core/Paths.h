@@ -5,7 +5,8 @@
 // 2026-11-02 Vegas Shaders: every file and folder the plugin reads or writes at run time, in one place. The project was New Vegas
 // Reloaded; its old names are still read as a fallback, so an install that only copies the new DLL in keeps working:
 //   folders      the new one if it exists, else the old one if it exists, else the new one (decided once, logged in one line);
-//   plugin files read the new name, else the old one; always write the new name. An old file is never changed or deleted;
+//   plugin files read the new name, else the old one; always write the new name. An old file is never changed or deleted.
+//                The settings files (.toml) have no fallback: only the VegasShaders.* names are read (2026-12-17);
 //   logs         new folder and names only (a log is only ever written).
 // Kept as they were, on purpose: the NVSE plugin name (Main.cpp, mods check for it), the console prefix NVR, the legacy .config
 // file's name (only read), settings sections and keys, TESR_* names and the log line tags.
@@ -49,25 +50,23 @@ namespace Paths {
 
 	// ---- files in the plugins folder ------------------------------------------------------------------------------------------
 	enum class File {
-		UserSettings,		// VegasShaders.toml                 (old: NewVegasReloaded.dll.toml)
-		Defaults,			// VegasShaders.defaults.toml        (old: NewVegasReloaded.dll.defaults.toml)
-		MaxQuality,			// VegasShaders.maxquality.toml      (old: NewVegasReloaded.dll.maxquality.toml)
-		MaxQualityUser,		// VegasShaders.maxquality.user.toml (old: NewVegasReloaded.dll.maxquality.user.toml)
+		UserSettings,		// VegasShaders.toml                 (no old name: NewVegasReloaded.dll.toml is not read)
+		Defaults,			// VegasShaders.defaults.toml        (no old name)
+		MaxQuality,			// VegasShaders.maxquality.toml      (no old name)
+		MaxQualityUser,		// VegasShaders.maxquality.user.toml (no old name)
 		Materials,			// VegasShaders.materials.txt        (old: NewVegasReloaded.dll.materials.txt)
 		ImGuiLayout,		// VegasShaders.imgui.ini            (old: NewVegasReloaded.imgui.ini)
 	};
 	const char* NewName(File file);
-	const char* OldName(File file);
+	const char* OldName(File file);	// nullptr for the settings files (no old name)
 
-	// folder ends with a backslash. ReadPath: the new name if that file exists, else the old name if that one exists, else the
-	// new name; for the user's own files (UserSettings, MaxQualityUser) the old name also when both exist and the old one was
-	// written later (2026-11-02: a New Vegas Reloaded preset copied in after our file was made, which was ignored before).
+	// folder ends with a backslash. ReadPath: the new name if that file exists, else the old name if there is one and that file
+	// exists, else the new name. (2026-12-17: the settings files have no old name, so they are read under the new name only; the
+	// newer-old-file rule of 2026-11-02, a NewVegasReloaded.dll.toml written after ours read over it, went with it.)
 	// WritePath: always the new name. OldPathIfRead: the old file's path when ReadPath takes it, else "".
 	std::string ReadPath(const std::string& folder, File file);
 	std::string WritePath(const std::string& folder, File file);
 	std::string OldPathIfRead(const std::string& folder, File file);
-	// Both names exist and the old one is read (it is newer): the case worth a log line.
-	bool OldIsNewer(const std::string& folder, File file);
 
 	// The game folder (the current folder at first use, without a trailing backslash: common dialogs can change the current
 	// folder later), its Data\NVSE\Plugins\ folder, and the folder this DLL was loaded from (usually the same plugins folder).

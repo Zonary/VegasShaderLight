@@ -8,9 +8,8 @@
 #include "UnsavedSettings.h"	// 2026-11-25 (unsaved marks): which settings the menu marks as not saved yet
 
 // A settings file in <game>\Data\NVSE\Plugins (the game folder is read once, Paths::GameRoot: common-dialog calls can change the
-// current directory later). 2026-11-02 Vegas Shaders: forWrite gives the new name (VegasShaders.toml...); a read takes the new
-// name if it exists, else the old New Vegas Reloaded one (NewVegasReloaded.dll.toml...), so an old install keeps its settings
-// and the first save writes them under the new name. The old file is never changed.
+// current directory later). Read and written under the Vegas Shaders names only (VegasShaders.toml...; 2026-12-17: the old New
+// Vegas Reloaded ones, NewVegasReloaded.dll.toml..., are no longer read, Paths.h).
 static void ConfigPathOf(char (&dest)[MAX_PATH], Paths::File file, bool forWrite = false) {
 	const std::string folder = Paths::PluginsDir();
 	const std::string path = forWrite ? Paths::WritePath(folder, file) : Paths::ReadPath(folder, file);
@@ -149,10 +148,6 @@ void SettingManager::Configuration::Init() {
 	else {
 		try {
 			Logger::Log("Loading settings from file %s", userFile);
-			if (Paths::OldIsNewer(Paths::PluginsDir(), Paths::File::UserSettings)) {	// 2026-11-02: a New Vegas Reloaded preset copied in later
-				Logger::Log("UNOFFICIAL settings: %s is newer than %s (a preset made for New Vegas Reloaded?): it is read; the next Save writes it as %s", Paths::OldName(Paths::File::UserSettings), Paths::NewName(Paths::File::UserSettings), Paths::NewName(Paths::File::UserSettings));
-				Paths::AddOldFilesNotice("Settings read from %s (newer than %s: a New Vegas Reloaded preset?). Save keeps them as %s.", Paths::OldName(Paths::File::UserSettings), Paths::NewName(Paths::File::UserSettings), Paths::NewName(Paths::File::UserSettings));
-			}
 			TomlConfig = toml::parse<toml::discard_comments, std::map>(std::string_view(userFile)).as_table();
 			userFileRead = true;
 		}

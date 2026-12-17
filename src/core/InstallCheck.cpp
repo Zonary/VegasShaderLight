@@ -233,15 +233,13 @@ void InstallCheck::OnPluginLoad(unsigned nvseVersion, unsigned gameVersion) {
 				"Copy the whole Shaders folder from the Vegas Shaders zip into Data again (let it replace the files).");
 	}
 
-	// The defaults file decides which settings exist: without ours, every new setting is missing (and an old one is NVR's)
+	// The defaults file decides which settings exist: without ours, every setting is missing (an old New Vegas Reloaded defaults file
+	// is not read in its place, Paths.h)
 	const std::string plugins = Paths::PluginsDir();
 	const std::string defaults = Paths::ReadPath(plugins, Paths::File::Defaults);
 	if (GetFileAttributesA(defaults.c_str()) == INVALID_FILE_ATTRIBUTES)
 		Add(Level::Problem, files, std::string("Settings defaults missing: Data\\NVSE\\Plugins\\") + Paths::NewName(Paths::File::Defaults) + " is not there",
 			std::string("Copy ") + Paths::NewName(Paths::File::Defaults) + " from the zip's NVSE\\Plugins folder into Data\\NVSE\\Plugins. Without it no setting can be read.");
-	else if (!Paths::OldPathIfRead(plugins, Paths::File::Defaults).empty())
-		Add(Level::Problem, files, std::string("Old settings defaults in use: ") + Paths::OldName(Paths::File::Defaults) + " (New Vegas Reloaded's)",
-			std::string("Copy ") + Paths::NewName(Paths::File::Defaults) + " from the zip's NVSE\\Plugins folder into Data\\NVSE\\Plugins.");
 
 	// The textures the effects load themselves
 	std::vector<std::string> missing;
@@ -270,8 +268,6 @@ void InstallCheck::OnSettingsRead(bool fileFound, const std::string& fileName, i
 		Add(Level::Info, group, std::string("No settings file yet: the defaults are used (") + Paths::NewName(Paths::File::UserSettings) + " is written when you Save)");
 		return;
 	}
-	if (fileName != Paths::NewName(Paths::File::UserSettings))
-		Add(Level::Info, group, "Settings read from " + fileName + " (New Vegas Reloaded's file name)");
 	if (settingsVersion == 0)
 		Add(Level::Warning, group, "Your settings file " + fileName + " was not saved by Vegas Shaders: a preset made for New Vegas Reloaded or by another tool",
 			"Old presets can wash the picture out or turn it white (they were tuned for the old effects). " + reset);

@@ -41,8 +41,8 @@ int main() {
 	s.Finish();
 
 	// The game folder, every spelling
-	Expect(s, "Loading settings from file C:\\Users\\John Smith\\Games\\Fallout New Vegas\\Data\\NVSE\\Plugins\\NewVegasReloaded.dll.toml",
-		"Loading settings from file <GAME>\\Data\\NVSE\\Plugins\\NewVegasReloaded.dll.toml");
+	Expect(s, "Loading settings from file C:\\Users\\John Smith\\Games\\Fallout New Vegas\\Data\\NVSE\\Plugins\\VegasShaders.toml",
+		"Loading settings from file <GAME>\\Data\\NVSE\\Plugins\\VegasShaders.toml");
 	Expect(s, "D3D9 runtime: DXVK (c:/users/john smith/games/fallout new vegas/d3d9.dll)", "D3D9 runtime: DXVK (<GAME>/d3d9.dll)");
 	Expect(s, "Shader compiled: C:\\Users\\JOHNSM~1\\Games\\FALLOU~1\\Shaders\\x.pso", "Shader compiled: <GAME>\\Shaders\\x.pso");
 	Expect(s, "C:\\Users\\John Smith\\Games\\Fallout New Vegas", "<GAME>");
