@@ -20,6 +20,9 @@ Every change is its own commit in this repository's history, with the reasons in
     underwater, water lens and the water surface shaders (the game draws its own water).
 - **Cheaper:** the volumetric clouds and the sky layers, the grass, the object and first-person motion buffers, TAA
   (it resolves through the frame chain without full-screen copies) and the ambient occlusion.
+- **Lighter on the main thread** (1.1): an object's material rule, class and `_rmaos` map, and a texture's plant, tree
+  and `_rmaos` answers, are worked out once a frame instead of at every lamp pass; shader constant uploads are
+  compared with SSE2; the menu does no work while closed; the ForwardLightKill test hooks are installed only when on.
 - **Fixed:** the checkered cloud shadow on faces, coats and other curved surfaces.
 - **Settings** are read only from the `VegasShaders.*.toml` files, never from an old `NewVegasReloaded.dll.toml`.
 
@@ -75,7 +78,9 @@ which maps to `Data\Shaders\VegasShaders\`. Each effect's code, settings default
 
 ## Versions
 
-- **1.0** (tag `v1.0`): the native Direct3D 9 build of Vegas Shaders 1.1.5 described above.
+- **1.0** (tag `v1.0`): the native Direct3D 9 build of Vegas Shaders 1.1.5: the removals, the cheaper clouds, sky,
+  grass, motion buffers, TAA and ambient occlusion, the cloud shadow fix and the settings file names.
+- **1.1** (tag `v1.1`): the main-thread savings for scenes with many draws (lamp-heavy interiors).
 
 ## Credits
 
