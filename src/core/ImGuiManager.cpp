@@ -776,6 +776,7 @@ struct RestartSetting { const char* Section; const char* Key; RestartRule Rule; 
 static const RestartSetting kRestartSettings[] = {
 	{ "Main.Main.Misc",                       "MoreLampsPerObject", RestartRule::Changed },	// engine patch + SPECULAR_LAMPS6
 	{ "Main.Main.Misc",                       "LampReachMargin",    RestartRule::Changed },	// engine patch (Hooks.cpp)
+	{ "Main.Main.Misc",                       "ForwardLightKill",   RestartRule::TurnOn },	// UNOFFICIAL 2026-12-03: detoured only when on at start (ForwardLightKill.h)
 	{ "Main.Main.Performance",                "ParallelShaderCompile", RestartRule::Changed },
 	{ "Main.Main.Performance",                "ShaderWarmUp",       RestartRule::Changed },	// runs once, at the main menu
 	{ "Main.Main.Performance",                "SlimDepthBuffer",    RestartRule::Changed },	// depth texture format (CombineDepth)

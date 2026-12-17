@@ -58,6 +58,13 @@ namespace ForwardLightKill {
 	// Hooks.cpp, inside AttachHooks' Detours transaction (test-tools builds only).
 	inline void Attach() {
 #if NVR_TEST_TOOLS
+		// UNOFFICIAL 2026-12-03 (perf, native fork): detoured only when the switch is on at startup. Off, the two detours still ran for
+		// every light of every lit pass (~9,400 calls a frame in a lamp-heavy room, ~0.26 ms of the main thread measured) to do nothing.
+		// Switched on later: it takes effect at the next start (ImGuiManager's restart list says so).
+		if (!TheSettingManager || TheSettingManager->GetSettingI("Main.Main.Misc", "ForwardLightKill") == 0) {
+			Logger::Log("UNOFFICIAL ForwardLightKill (test only, [Main.Main.Misc] ForwardLightKill): off at startup, not detoured");
+			return;
+		}
 		NoteHookSite(kSetLight1x2x, 8, "SetLight1x2x");
 		NoteHookSite(kSetLight30, 8, "SetLight30");
 		const LONG a = DetourAttach(&(PVOID&)SetLight1x2x, (PVOID)&SetLight1x2xHook);

@@ -83,6 +83,42 @@ void HdrOutputNoteDesktop() { HdrOutput::NoteDesktop(); }	// UNOFFICIAL 2026-10-
 
 namespace RmaosDraw { static void Upload(); }	// UNOFFICIAL _rmaos maps (below)
 
+// UNOFFICIAL 2026-12-03 ObjectFrameCache (perf, native fork). Measured in a lamp-heavy interior (Hoover Dam power plant, ~6,000 world
+// draws a frame, the frame bound by the main thread's draw loop): every shiny object with 3+ lamps is drawn in 5-7 passes, and the pass
+// hooks worked out the same things from the object's own data at each one -- its material rule (MaterialRulesDraw::RuleFor, twice a
+// pass), its material class (MaterialWFor: the cloth, plant, tree and SSS lookups, with a path compare each) and its _rmaos map
+// (RmaosDraw::ForObject: a lookup and a path compare) -- ~1.6 ms a frame there. Now the first pass of the frame works them out and the
+// object's other passes take them from here: a direct-mapped table by the geometry's address. A slot holds for one frame only (both
+// the game's frame number and BeginFrame's count must match; nothing an object is drawn with changes while the frame renders), and a
+// collision simply works the values out again. Main thread only (the pass hooks and MergeCopies' plan).
+namespace ObjectFrameCache {
+	enum : UInt8 { HasRule = 1, HasClass = 2, HasRmaos = 4 };
+	struct Slot {
+		const NiGeometry* geometry;
+		UInt32 gameFrame, frame;
+		UInt8 has;
+		int rule;							// MaterialRulesDraw::RuleFor
+		float materialClass;				// MaterialWFor's class (cloth 3 / plant 5 / SSS model / 2 skinned / 1)
+		BSShaderProperty* classProperty;	// MaterialWFor's shade property
+		size_t clothNoted;					// ClothWind::ByTexture's size when the class was worked out
+		void* rmaosMap;						// RmaosDraw::ForObject's map (a node of ByPath: never moved; one drawn this frame is never erased)
+		BSShaderProperty* rmaosProperty;	// RmaosDraw::ForObject's shade property
+	};
+	constexpr UInt32 kSlots = 8192;
+	static Slot Slots[kSlots] = {};
+	static UInt32 Frame = 1;
+	static void BeginFrame() { Frame++; }
+	static Slot& For(const NiGeometry* geometry) {
+		const UInt32 a = (UInt32)geometry;
+		Slot& s = Slots[((a >> 4) ^ (a >> 17)) & (kSlots - 1)];
+		const UInt32 gameFrame = TheFrameRateManager ? TheFrameRateManager->FrameNumber : 0;
+		if (s.geometry != geometry || s.frame != Frame || s.gameFrame != gameFrame) {
+			s.geometry = geometry; s.frame = Frame; s.gameFrame = gameFrame; s.has = 0;
+		}
+		return s;
+	}
+}
+
 // Everything from the start of the game's render call up to the world scene: NVR shadow maps,
 // the game's own pre-scene work (water reflection/refraction/depth maps and anything else).
 static GpuTimer PreSceneTimer("Pre-scene (to world scene)");
@@ -887,6 +923,7 @@ void __fastcall RenderHook(Main* This, UInt32 edx, BSRenderedTexture* RenderedTe
 	PbrPop::SpecFade::BeginFrame();	// UNOFFICIAL 2026-10-18 SpecularFade
 	PbrPop::SpecDistance::BeginFrame();	// UNOFFICIAL 2026-10-27 SpecularDistance (before the scene walk builds the objects' passes)
 	DustDraw::BeginFrame();	// 2026-11-04 dust: which object draws may take it (core/DustDraw.h)
+	ObjectFrameCache::BeginFrame();	// UNOFFICIAL 2026-12-03 (perf): last frame's per-object values are not used again
 	FoldHighlights::BeginFrame();	// UNOFFICIAL 2026-10-21 FoldHighlights
 	LinearScene::BeginFrame(TheRenderManager->device);	// UNOFFICIAL 2026-10-28 LinearScene
 	{	// UNOFFICIAL 2026-10-28 CapturedNormals: captured while a reader will use them this frame
@@ -1663,10 +1700,18 @@ namespace MaterialRulesDraw {
 		return rule;
 	}
 
+	// UNOFFICIAL 2026-12-03 ObjectFrameCache (top of this file): RuleFor once per object per frame, for the pass hooks (ForObject and
+	// MaterialWFor's SssModelFor asked it at every pass). Not for RtMaterialRuleOf (the RT scene's own walk).
+	static int RuleForCached(NiGeometry* geometry, bool log) {
+		ObjectFrameCache::Slot& slot = ObjectFrameCache::For(geometry);
+		if (!(slot.has & ObjectFrameCache::HasRule)) { slot.rule = RuleFor(geometry, log); slot.has |= ObjectFrameCache::HasRule; }
+		return slot.rule;
+	}
+
 	static int SssModelFor(NiGeometry* geometry) {
 		if (!geometry) return 0;
 		if (!Loaded) Load();
-		const int rule = RuleFor(geometry, false);
+		const int rule = RuleForCached(geometry, false);
 		return rule ? MaterialRules::SssModelId(Table.Get(rule).Sss) : 0;
 	}
 
@@ -1682,7 +1727,7 @@ namespace MaterialRulesDraw {
 			return;
 		}
 		if (!Loaded) Load();
-		const int index = pass && pass->geometry ? RuleFor(pass->geometry, pbr->MaterialRulesSettings.LogMatches) : 0;
+		const int index = pass && pass->geometry ? RuleForCached(pass->geometry, pbr->MaterialRulesSettings.LogMatches) : 0;
 		float values[12] = {
 			0.0f, 0.0f, 0.0f, 1.0f,
 			-1.0f, -1.0f, pbr->MaterialRough.z, 0.0f,
@@ -2170,9 +2215,14 @@ namespace RmaosDraw {
 			metalFromMap ? 1.0f : 0.0f };	// UNOFFICIAL 2026-10-28 w: MetalFromMap (Object.hlsl getDerivedMetallic)	// UNOFFICIAL 2026-10-18: Occlusion x the weather's AOScale
 		Map* map = nullptr;
 		NiGeometry* geometry = pass ? pass->geometry : nullptr;
-		BSShaderProperty* property = geometry ? (BSShaderProperty*)geometry->GetProperty(NiProperty::PropertyType::kType_Shade) : nullptr;
+		// UNOFFICIAL 2026-12-03 ObjectFrameCache (top of this file): the property and the map found at the object's first pass of the frame
+		ObjectFrameCache::Slot* cached = geometry ? &ObjectFrameCache::For(geometry) : nullptr;
+		const bool cachedRmaos = cached && (cached->has & ObjectFrameCache::HasRmaos);
+		BSShaderProperty* property = cachedRmaos ? cached->rmaosProperty :
+			geometry ? (BSShaderProperty*)geometry->GetProperty(NiProperty::PropertyType::kType_Shade) : nullptr;
 		const UInt32 vtable = property ? *(UInt32*)property : 0;
-		if ((vtable == 0x10AE0D0 || vtable == 0x10B9910) && !(property->ulFlags[0] & BSShaderProperty::Landscape)) {	// BSShaderPPLightingProperty, Lighting30ShaderProperty
+		if (cachedRmaos) map = (Map*)cached->rmaosMap;
+		else if ((vtable == 0x10AE0D0 || vtable == 0x10B9910) && !(property->ulFlags[0] & BSShaderProperty::Landscape)) {	// BSShaderPPLightingProperty, Lighting30ShaderProperty
 			BSShaderPPLightingProperty* lighting = (BSShaderPPLightingProperty*)property;
 			const NiSourceTexture* diffuse = lighting->ppTextures[0] ? lighting->ppTextures[0][0] : nullptr;
 			if (diffuse && diffuse->ddsPath1 && diffuse->ddsPath1[0]) {
@@ -2185,6 +2235,7 @@ namespace RmaosDraw {
 				}
 			}
 		}
+		if (cached && !cachedRmaos) { cached->rmaosProperty = property; cached->rmaosMap = map; cached->has |= ObjectFrameCache::HasRmaos; }
 		if (map) map->LastSeenMs = FrameNowMs;	// UNOFFICIAL 2026-11-12 (Forget)
 		// UNOFFICIAL 2026-11-12: only with the live switch on. The maps used to start loading with On off too (only their use below
 		// read it), filling memory for nothing. Switched on later, they load at the next draw, as at a first sight.
@@ -4070,20 +4121,37 @@ static bool MaterialWFor(const void* Pass, float& w, bool inSpan) {
 	if (!inSpan || !CapturedNormals::MaterialCompiled || !CapturedNormals::MaterialTexture) return false;
 	NiGeometry* geometry = ((const GamePass::RenderPassView*)Pass)->geometry;
 	if (!geometry) return false;
-	float materialClass = geometry->skinInstance ? 2.0f : 1.0f;
-	BSShaderProperty* property = (BSShaderProperty*)geometry->GetProperty(NiProperty::PropertyType::kType_Shade);
-	if (property && property->IsLightingProperty()) {
-		NiSourceTexture** textures = ((BSShaderPPLightingProperty*)property)->ppTextures[0];
-		const NiSourceTexture* diffuse = textures ? *textures : nullptr;
-		if (diffuse) {
-			auto cloth = ClothWind::ByTexture.find(diffuse);
-			if (cloth != ClothWind::ByTexture.end() && cloth->second.second) materialClass = 3.0f;
-			else if (!geometry->skinInstance && (PlantPass(geometry) || TreeFoliagePass(diffuse))) materialClass = 5.0f;
-		}
+	// UNOFFICIAL 2026-12-03 ObjectFrameCache (top of this file): the class and the property as the object's first pass of the frame worked
+	// them out. Worked out again if ClothWind noted or dropped a texture verdict since (the class reads them; its other inputs, the
+	// plant, tree and SSS answers, are fixed per texture).
+	ObjectFrameCache::Slot& slot = ObjectFrameCache::For(geometry);
+	const size_t clothNoted = ClothWind::ByTexture.size();
+	float materialClass;
+	BSShaderProperty* property;
+	if ((slot.has & ObjectFrameCache::HasClass) && slot.clothNoted == clothNoted) {
+		materialClass = slot.materialClass;
+		property = slot.classProperty;
 	}
-	if (materialClass < 2.5f) {
-		const int sssModel = MaterialRulesDraw::SssModelFor(geometry);
-		if (sssModel > 0) materialClass = (float)sssModel;
+	else {
+		materialClass = geometry->skinInstance ? 2.0f : 1.0f;
+		property = (BSShaderProperty*)geometry->GetProperty(NiProperty::PropertyType::kType_Shade);
+		if (property && property->IsLightingProperty()) {
+			NiSourceTexture** textures = ((BSShaderPPLightingProperty*)property)->ppTextures[0];
+			const NiSourceTexture* diffuse = textures ? *textures : nullptr;
+			if (diffuse) {
+				auto cloth = ClothWind::ByTexture.find(diffuse);
+				if (cloth != ClothWind::ByTexture.end() && cloth->second.second) materialClass = 3.0f;
+				else if (!geometry->skinInstance && (PlantPass(geometry) || TreeFoliagePass(diffuse))) materialClass = 5.0f;
+			}
+		}
+		if (materialClass < 2.5f) {
+			const int sssModel = MaterialRulesDraw::SssModelFor(geometry);
+			if (sssModel > 0) materialClass = (float)sssModel;
+		}
+		slot.materialClass = materialClass;
+		slot.classProperty = property;
+		slot.clothNoted = clothNoted;
+		slot.has |= ObjectFrameCache::HasClass;
 	}
 	const float radius = geometry->m_kWorldBound ? std::clamp(geometry->m_kWorldBound->Radius, 0.0f, 1.0e6f) : 0.0f;
 	// UNOFFICIAL 2026-11-12 (ptbump; core/CapturedNormals.h NoHighlightFlag, Includes/CapturedNormals.hlsl CapturedNoHighlight): while the

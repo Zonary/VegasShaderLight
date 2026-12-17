@@ -116,10 +116,21 @@ namespace ObjectMotion {
 		return rot * (std::max)(reach, 1.0f) > MinMove;
 	}
 
+	// UNOFFICIAL 2026-12-03 (perf, native fork): a geometry is noted at its first pass of the frame; its other passes (5-7 for a shiny
+	// object with several lamps) only found Map's entry already noted. Those are answered here, without the map: the geometries noted
+	// this frame, by address, in a direct-mapped table (a collision just takes the map's way, as before).
+	constexpr UInt32 kNotedSlots = 8192;
+	inline NiGeometry* NotedGeometry[kNotedSlots] = {};
+	inline UInt32 NotedFrame[kNotedSlots] = {};
+	inline UInt32 NotedSlot(const NiGeometry* geo) { const UInt32 a = (UInt32)geo; return ((a >> 4) ^ (a >> 17)) & (kNotedSlots - 1); }
+
 	// After a world-context RenderPassStandard (rigid geometry).
 	inline void NoteRigid(NiGeometry* geo) {
 		if (!Live || !geo) return;
 		const UInt32 frame = NoteFrame;
+		const UInt32 slot = NotedSlot(geo);
+		if (NotedGeometry[slot] == geo && NotedFrame[slot] == frame) return;	// (Map[geo].seen == frame: the same answer)
+		NotedGeometry[slot] = geo; NotedFrame[slot] = frame;
 		Entry& e = Map[geo];
 		if (e.seen == frame) return;
 		const bool reused = Reidentify(e, geo);	// UNOFFICIAL 2026-11-09 ObjectMotionIdentity
