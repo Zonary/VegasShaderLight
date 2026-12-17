@@ -36,6 +36,8 @@ namespace ViewModelMotion {
 	// x = 1 when TESR_ViewModelMotionBuffer holds this frame's data, y = drawn geometries, z = 1 when 1st-person camera was jittered.
 	inline D3DXVECTOR4 Data = { 0.0f, 0.0f, 0.0f, 0.0f };
 	inline UInt32 ReadyFrame = 0xFFFFFFFFu;
+	// (2026-11-28) The motion target holds zeros only: cleared, and nothing drawn into it since (a frame without a draw then skips the clear).
+	inline bool Zeroed = false;
 	inline UInt32 JitteredFrame = 0xFFFFFFFFu;
 
 	inline bool HooksInstalled = false;
@@ -215,6 +217,7 @@ namespace ViewModelMotion {
 		if (Surface) { Surface->Release(); Surface = nullptr; }
 		if (Texture) { Texture->Release(); Texture = nullptr; }
 		MadeW = MadeH = 0;
+		Zeroed = false;
 	}
 
 	inline void BeginFrame() {
@@ -532,13 +535,22 @@ namespace ViewModelMotion {
 			Logger::Log("UNOFFICIAL ViewModelMotion: %ux%u motion target ready", dd.Width, dd.Height);
 		}
 
-		d->ColorFill(Surface, NULL, 0);
+		// (2026-11-28, native D3D9 fork, performance) A frame with nothing to draw clears only a target that is not all zeros already; a
+		// frame that draws clears the colour with the scratch depth below (one Clear, the driver's clear path) when the draw covers the
+		// whole target, else with ColorFill here as before. The target's contents are the same in every case.
+		D3DVIEWPORT9 drawVP = { 0, 0, ViewportW, ViewportH, 0.0f, 1.0f };
+		if (!drawVP.Width || drawVP.Width > dd.Width) drawVP.Width = dd.Width;
+		if (!drawVP.Height || drawVP.Height > dd.Height) drawVP.Height = dd.Height;
+		const bool clearWithDepth = drawVP.Width == dd.Width && drawVP.Height == dd.Height;
 		if (PassDraws.empty()) {
+			if (!Zeroed) { d->ColorFill(Surface, NULL, 0); Zeroed = true; }
 			ReadyFrame = frame;
 			Data.x = 1.0f;
 			return;
 		}
 		if (!Compile(d)) return;
+		if (!clearWithDepth) d->ColorFill(Surface, NULL, 0);
+		Zeroed = false;
 		if (!Drawer) Drawer = new DrawPass();
 
 		NiDX9RenderState* state = TheRenderManager->renderState;
@@ -595,11 +607,13 @@ namespace ViewModelMotion {
 		d->SetRenderTarget(0, Surface);
 		for (DWORD i = 1; i < 4; i++) if (rt[i]) d->SetRenderTarget(i, nullptr);
 		d->SetDepthStencilSurface(ScratchDepth);
-		D3DVIEWPORT9 drawVP = { 0, 0, ViewportW, ViewportH, 0.0f, 1.0f };
-		if (!drawVP.Width || drawVP.Width > dd.Width) drawVP.Width = dd.Width;
-		if (!drawVP.Height || drawVP.Height > dd.Height) drawVP.Height = dd.Height;
 		d->SetViewport(&drawVP);
-		d->Clear(0, NULL, D3DCLEAR_ZBUFFER, 0, reversed ? 0.0f : 1.0f, 0);
+		{
+			static GpuTimer clearTimer("  Viewmodel motion clear");
+			GpuProfileScope gpuClear(clearTimer, d);
+			// (render targets 1-3 were unbound and the scissor test is off above: the colour clear is target 0's alone)
+			d->Clear(0, NULL, clearWithDepth ? (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER) : D3DCLEAR_ZBUFFER, 0, reversed ? 0.0f : 1.0f, 0);
+		}
 
 		state->SetVertexShader(VS, false);
 		state->SetPixelShader(PS, false);

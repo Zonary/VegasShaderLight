@@ -140,6 +140,24 @@ Target: the sky target, the AO size. G16R16F, or A16B16G16R16F when Reflections 
 - The random-sample kernel's exact form (which vector components form each one-dimensional estimate, and the rotation) is a reading of the spec's description.
 - The blue-noise sample offsets (37 and 71 texels per sample index) are chosen here.
 
+### Performance changes (2026-11-28, native D3D9 fork; same picture, not yet measured in game)
+
+- DedicatedGTAOFast estimate (`GTAOEstimateFast`, `GTAOValueFast`): the view positions come straight from the linear depth instead of
+  the projection round trip (`GTAOPositionLod` is gone). It took each tap's depth to the reversed projected depth and back through
+  `TESR_InvProjectionTransform`. For this projection that gives view z = max(depth x farZ, 1e-6) and view xy = (NDC - centre) / scale
+  x view z (as `Normals.fx.hlsl` `ViewPositionFromProjection`), folded into one multiply-add on the texture coordinate (`gtaoA`,
+  `gtaoB`, preshader constants). The centre pixel uses the same formula.
+  - The taps read the same texels (the same clamp, floor and texel centre). The positions differ only by rounding.
+  - Both sides of a step are worked out together.
+  - The second slice's direction is the first one turned by 90 degrees, and the tangent-plane horizons are -sin(n) and sin(n), so 5
+    of the 12 sincos are gone.
+  - A tap's length is its squared length times rsqrt, and 1 / max(length, 1e-4) = min(rsqrt, 1e4), floored so a zero length stays 0.
+  - Total: 1472 -> 1126 instruction slots; the horizon branch went from 760 to 460 instructions, with 34 rsq/rcp instead of 66.
+- `DedicatedBlurFast` (BlurX, BlurY): the centre's depth for the step is taken from the AO buffer's G instead of reading
+  `TESR_DepthBuffer`. Below 8000, G is the estimate's own read at the same coordinate (both passes use PackedVS and the same viewport),
+  stored at fp16, which changes the step by less than 1e-5. One texture read fewer per pixel per pass.
+- The Vulkan blur (`Compute/AmbientOcclusionBlur.frag`) is unchanged; it is not used on native D3D9.
+
 ## 7. Vulkan path
 
 - Not rewritten in this pass. The AmbientOcclusionEstimate, Blur, Combine and Sky frag files and their variant lines in Compute/variants.txt are not present, so the Vulkan AO path is not active and the D3D9 passes run. Compute/variants.txt still lists AmbientOcclusionEstimate g0 and g1, which makes a full compile-compute.sh run fail until those frags exist (it stops at the first missing file).

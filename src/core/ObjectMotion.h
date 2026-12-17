@@ -359,10 +359,11 @@ namespace ObjectMotion {
 			MadeW = dd.Width; MadeH = dd.Height;
 			Logger::Log("ObjectMotion: motion target %ux%u", dd.Width, dd.Height);
 		}
-		d->ColorFill(Surface, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));	// "moved with the world"
-		Data.x = 1.0f;
-		MadeFrame = TheFrameRateManager->FrameNumber;
-		if (Moving.empty() || !Compile(d)) { if (Failed) Data.x = 0.0f; return; }
+		// (2026-11-28, native D3D9 fork, performance) Nothing moved this frame: no buffer (Data.x stays 0) instead of a cleared one. Every
+		// reader takes Data.x 0 as "everything moved with the world" (this header's contract: the reprojection exactly as before), which
+		// is what the all-zero buffer said, so the picture is the same without the 40 MB clear (3440x1440 fp16) or the readers' fetch.
+		// A compile failure (Failed) leaves Data.x 0 too, as before.
+		if (Moving.empty() || !Compile(d)) return;
 		if (!Drawer) Drawer = new DrawPass();
 
 		const D3DXVECTOR4* scale = Constant("TESR_RenderScale");
@@ -390,6 +391,22 @@ namespace ObjectMotion {
 		d->GetPixelShaderConstantF(0, &savedPS[0][0], 2);
 
 		d->SetRenderTarget(0, Surface);
+		{
+			// "moved with the world" everywhere first. (2026-11-28) As the bound target's Clear (the whole target: SetRenderTarget reset
+			// the viewport, the scissor test is off above), the driver's clear path, instead of ColorFill; ColorFill as before if another
+			// render target is bound (Clear would clear it too).
+			static GpuTimer clearTimer("  Object motion clear");
+			GpuProfileScope gpuClear(clearTimer, d);
+			bool otherTargets = false;
+			for (DWORD i = 1; i < 4 && !otherTargets; i++) {
+				IDirect3DSurface9* other = nullptr;
+				if (SUCCEEDED(d->GetRenderTarget(i, &other)) && other) { otherTargets = true; other->Release(); }
+			}
+			if (otherTargets) d->ColorFill(Surface, NULL, D3DCOLOR_ARGB(0, 0, 0, 0));
+			else d->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_ARGB(0, 0, 0, 0), 1.0f, 0);
+		}
+		Data.x = 1.0f;
+		MadeFrame = TheFrameRateManager->FrameNumber;
 		// RenderScale v2: the world was drawn into the target's top-left share; draw where it drew (the depth texture is read per pixel).
 		D3DVIEWPORT9 drawn = { 0, 0, (DWORD)(dd.Width * (scale ? scale->x : 1.0f) + 0.5f), (DWORD)(dd.Height * (scale ? scale->y : 1.0f) + 0.5f), 0.0f, 1.0f };
 		if (!drawn.Width || drawn.Width > dd.Width) drawn.Width = dd.Width;

@@ -789,7 +789,9 @@ float4 DedicatedBlurFast(VSOUT IN, uniform float2 axis) : COLOR0
 {
 	float2 ctr = tex2D(NVR_AOBuffer, DedicatedUV(IN.UVCoord)).rg;
 	[branch] if (ctr.y >= fadeFar) return float4(1, ctr.y, 0, 1);
-	float rawD = projectedDepthFromLinear(tex2Dlod(TESR_DepthBuffer, float4(IN.UVCoord, 0, 0)).x);
+	// (2026-11-28, performance) The centre's depth from ctr.y, not a read of TESR_DepthBuffer: below fadeFar ctr.y is the estimate's
+	// readDepth at this same coordinate (the passes share PackedVS and the viewport), kept at fp16 (the blur step moves by under 1e-5).
+	float rawD = projectedDepthFromLinear(ctr.y / farZ);
 	if (invertedDepth) rawD = 1 - rawD;
 	float dTol = blurDropK * (0.5 + 2 * compress((tex2Dlod(TESR_NormalsBuffer, float4(IN.UVCoord, 0, 0)).xyz * 2 - 1).z));
 	float sumV = ctr.x * 0.114725602f;
@@ -814,17 +816,25 @@ technique DedicatedAOFast
 
 // UNOFFICIAL 2026-10-17 FastPaths for GTAO (DedicatedGTAOFast, picked with GTAO and FastPaths both on): the far-pixel return of
 // GTAOValue made real, as in DedicatedAOFast (the compiler had flattened it: every pixel ran the 2 x 8 horizon taps).
-float3 GTAOPositionLod(float2 uv)
+// (2026-11-28, native D3D9 fork, performance) The view positions without the projection round trip. GTAOPositionLod took each tap's
+// linear depth to the reversed projected depth (projectedDepthFromLinear) and back through TESR_InvProjectionTransform (4 dp4 and two
+// reciprocals a tap). For this projection (RenderManager::UpdateSceneCameraData: x/y scales and centre, reversed z) that round trip
+// gives view z = max(depth x farZ, 1e-6) and view xy = (NDC xy - centre) / scale x view z, the formula Normals.fx.hlsl
+// ViewPositionFromProjection uses; here folded into one multiply-add on the texture coordinate (gtaoA, gtaoB: preshader constants).
+// The taps' texels are the same (the same clamp, floor and texel centre), so are their depths; positions differ only by rounding.
+static const float gtaoRectOn = (TESR_RenderScale.x < 0.9999 || TESR_RenderScale.y < 0.9999) ? 1.0 : 0.0;
+// clampToRectIfOn as bounds: the drawn part with RenderScale v2, no bounds (the uv unchanged) without it
+static const float2 gtaoLo = gtaoRectOn > 0.5 ? 0.5 * TESR_ReciprocalResolution.xy : float2(-1.0e30, -1.0e30);
+static const float2 gtaoHi = gtaoRectOn > 0.5 ? TESR_RenderScale.xy - 0.5 * TESR_ReciprocalResolution.xy : float2(1.0e30, 1.0e30);
+// view xy / view z of a texture coordinate: rectToScreen, the NDC (y flipped), minus the projection's centre, over its scale
+static const float2 gtaoA = float2(2.0 * TESR_RenderScale.z / TESR_ProjectionTransform[0][0], -2.0 * TESR_RenderScale.w / TESR_ProjectionTransform[1][1]);
+static const float2 gtaoB = float2((-1.0 - TESR_ProjectionTransform[2][0]) / TESR_ProjectionTransform[0][0], (1.0 - TESR_ProjectionTransform[2][1]) / TESR_ProjectionTransform[1][1]);
+
+// reconstructPosition's result from the depth texel it reads (linear depth / farZ)
+float3 GTAOViewPosition(float2 uv, float linearDepth)
 {
-	uv = clampToRectIfOn(uv, TESR_ReciprocalResolution.xy);	// UNOFFICIAL 2026-10-27 RenderScale v2: no stale depth past the drawn part
-	float2 texel = (floor(uv / TESR_ReciprocalResolution.xy) + 0.5) * TESR_ReciprocalResolution.xy;
-	float2 s01 = rectToScreen(texel);	// (RenderScale v2: the ray from the screen position)
-	float x = s01.x * 2 - 1;
-	float y = (1 - s01.y) * 2 - 1;
-	float z = projectedDepthFromLinear(tex2Dlod(TESR_DepthBuffer, float4(texel, 0, 0)).x);
-	float4 viewSpace = mul(float4(x, y, z, 1.0f), TESR_InvProjectionTransform);
-	viewSpace /= viewSpace.w;
-	return viewSpace.xyz;
+	float viewZ = max(linearDepth * farZ, 1.0e-6);
+	return float3((uv * gtaoA + gtaoB) * viewZ, viewZ);
 }
 
 float GTAOValueFast(float2 uv, float3 P, float3 normalRaw, float3 noise)
@@ -838,9 +848,14 @@ float GTAOValueFast(float2 uv, float3 P, float3 normalRaw, float3 noise)
 	float falloffMul = -1.0 / (0.615 * radius);
 	float falloffAdd = (1.0 - 0.615) / 0.615 + 1.0;
 	float visibility = 0.0;
+	// (2026-11-28) The 4 steps' distances, the same in both slices: ((j + noise.y) / 4)^2.
+	float4 steps = (float4(0.0, 1.0, 2.0, 3.0) + noise.y) / 4.0;
+	steps *= steps;
+	// (2026-11-28) The second slice's angle is the first's plus 90 degrees: its direction is the first's turned, (-sin, cos).
+	float phi0 = noise.x * (PI / 2.0);
+	float2 omega0 = float2(cos(phi0), sin(phi0));
 	[unroll] for (int slice = 0; slice < 2; slice++) {
-		float phi = (slice + noise.x) * (PI / 2.0);
-		float2 omega = float2(cos(phi), sin(phi));
+		float2 omega = slice ? float2(-omega0.y, omega0.x) : omega0;
 		float3 direction = float3(omega, 0.0);
 		float2 stepUV = float2(omega.x, -omega.y) * radiusUV;
 		float3 orthoDirection = direction - dot(direction, V) * V;
@@ -849,22 +864,31 @@ float GTAOValueFast(float2 uv, float3 P, float3 normalRaw, float3 noise)
 		float projectedLength = length(projectedN);
 		float cosN = saturate(dot(projectedN, V) / max(projectedLength, 1e-4));
 		float n = (dot(orthoDirection, projectedN) < 0.0 ? -1.0 : 1.0) * acos(cosN);
-		float low0 = cos(n + PI / 2.0);
-		float low1 = cos(n - PI / 2.0);
-		float horizon0 = low0, horizon1 = low1;
-		[unroll] for (int j = 0; j < 4; j++) {
-			float t = (j + noise.y) / 4.0;
-			t *= t;
-			float2 offset = stepUV * t + float2(omega.x, -omega.y) * TESR_ReciprocalResolution.xy * 2.0;
-			float3 s0 = GTAOPositionLod(uv + offset) - P;
-			float3 s1 = GTAOPositionLod(uv - offset) - P;
-			float l0 = length(s0), l1 = length(s1);
-			horizon0 = max(horizon0, lerp(low0, dot(s0, V) / max(l0, 1e-4), saturate(l0 * falloffMul + falloffAdd)));
-			horizon1 = max(horizon1, lerp(low1, dot(s1, V) / max(l1, 1e-4), saturate(l1 * falloffMul + falloffAdd)));
-		}
-		float h0 = n + clamp(-acos(horizon1) - n, -PI / 2.0, PI / 2.0);
-		float h1 = n + clamp(acos(horizon0) - n, -PI / 2.0, PI / 2.0);
 		float sinN = sin(n);
+		// The tangent plane, the lowest each side's horizon can be: cos(n + pi/2) = -sin(n) along omega, cos(n - pi/2) = sin(n) against it.
+		float2 low = float2(-sinN, sinN);
+		float2 horizon = low;	// x along omega (the + taps), y against it (the - taps)
+		float2 minOffset = float2(omega.x, -omega.y) * TESR_ReciprocalResolution.xy * 2.0;	// at least one (half-res) texel out
+		[unroll] for (int j = 0; j < 4; j++) {
+			float2 offset = stepUV * steps[j] + minOffset;
+			// Both taps at once (xy the + tap, zw the - tap): GTAOPositionLod's texel, then its view position minus P.
+			float4 tap = clamp(uv.xyxy + float4(offset, -offset), gtaoLo.xyxy, gtaoHi.xyxy);
+			tap = (floor(tap / TESR_ReciprocalResolution.xyxy) + 0.5) * TESR_ReciprocalResolution.xyxy;
+			float2 viewZ = max(float2(tex2Dlod(TESR_DepthBuffer, float4(tap.xy, 0, 0)).x, tex2Dlod(TESR_DepthBuffer, float4(tap.zw, 0, 0)).x) * farZ, 1.0e-6);
+			float4 dxy = (tap * gtaoA.xyxy + gtaoB.xyxy) * viewZ.xxyy - P.xyxy;
+			float2 dz = viewZ - P.z;
+			float4 squares = dxy * dxy;
+			// length = squared x 1/sqrt (a multiply, not a second reciprocal); 1 / max(length, 1e-4) = min(1/sqrt, 1e4). The floor keeps
+			// a zero length 0 (not 0 x infinity), as the reciprocal did.
+			float2 lengthsSq = max(squares.xz + squares.yw + dz * dz, 1.0e-30);
+			float2 inverses = rsqrt(lengthsSq);
+			float2 lengths = lengthsSq * inverses;
+			float4 alongV = dxy * V.xyxy;
+			float2 cosines = (alongV.xz + alongV.yw + dz * V.z) * min(inverses, 1.0e4);
+			horizon = max(horizon, lerp(low, cosines, saturate(lengths * falloffMul + falloffAdd)));
+		}
+		float h0 = n + clamp(-acos(horizon.y) - n, -PI / 2.0, PI / 2.0);
+		float h1 = n + clamp(acos(horizon.x) - n, -PI / 2.0, PI / 2.0);
 		visibility += projectedLength * ((cosN + 2.0 * h0 * sinN - cos(2.0 * h0 - n)) + (cosN + 2.0 * h1 * sinN - cos(2.0 * h1 - n))) * 0.25;
 	}
 	visibility *= 0.5;
@@ -876,11 +900,12 @@ float GTAOValueFast(float2 uv, float3 P, float3 normalRaw, float3 noise)
 
 float4 GTAOEstimateFast(VSOUT IN) : COLOR0
 {
-	float3 skyOrigin = reconstructPosition(IN.UVCoord);
+	float linearDepth = tex2D(TESR_DepthBuffer, IN.UVCoord).x;	// (the one read reconstructPosition and readDepth made)
+	float3 skyOrigin = GTAOViewPosition(IN.UVCoord, linearDepth);
 	float3 skyNormal = GetNormal(IN.UVCoord);
 	float3 noise = noiseAt(IN.UVCoord);
 	float skyTurn = noise.y * 2.0f * PI;
-	float storedDepth = min(readDepth(IN.UVCoord), (float)fadeFar);
+	float storedDepth = min(linearDepth * farZ, (float)fadeFar);
 	float aoV = 1.0f;
 	[branch] if (!(skyOrigin.z > fadeFar)) aoV = GTAOValueFast(IN.UVCoord, skyOrigin, skyNormal, noise);
 	[branch] if (TESR_AmbientOcclusionSky.x > 0.0f && skyOrigin.z < fadeFar) aoV *= SkyVisibility(skyOrigin, skyNormal, skyTurn);
